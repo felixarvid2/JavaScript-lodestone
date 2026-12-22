@@ -249,6 +249,9 @@ const NOT_EMITTED: &[Opcode] = &[
     // `import()` needs the module host, which the corpus's scripts run
     // without; Test262's dynamic-import tests run it.
     Opcode::ImportCall,
+    // The start of a function compiled when it is called, which only the
+    // embedding API's entry points make: `tests/lazy_functions.rs` runs it.
+    Opcode::CompileLazy,
 ];
 
 /// The corpus and probes lower to every opcode the lowering can emit, so the
