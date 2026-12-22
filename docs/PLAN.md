@@ -1,6 +1,11 @@
 # Plan: JavaScript-motor för Lodestone
 
-Skriven 2026-12-22. Status: förslag, väntar på ägarens val av startpunkt (avsnitt 2).
+Skriven 2026-12-22. Ägaren valde B samma dag: forken av quickjs-oxide.
+
+**Status: fas 0 är klar och valet av B är bekräftat.** Fas 1a och 1b och det mesta av fas 2 är
+gjorda i förväg. Resultat, mätningar och vad som återstår till grind 1 står i
+[PHASE0.md](PHASE0.md). Avsnitten nedan är planen som den skrevs, med rättningar där arbetet
+visade något annat.
 
 ## 1. Kort version
 
@@ -15,8 +20,8 @@ Skriven 2026-12-22. Status: förslag, väntar på ägarens val av startpunkt (av
 - **Uppskattad tid till att kunna byta ut Boa:** 4–6 veckor i den takt Lodestone har haft.
   Från tom fil är min uppskattning 3–5 månader.
 
-Inget är byggt eller kört för den här planen. Siffrorna kommer från Lodestones egna mätningar,
-projektens publicerade resultat och läsning av källkoden. Fas 0 börjar därför med att mäta om dem.
+Siffrorna i avsnitt 2–4 är från före fas 0: Lodestones egna mätningar, projektens publicerade
+resultat och läsning av källkoden. De nya mätningarna står i PHASE0.md.
 
 ## 2. Val av startpunkt
 
@@ -38,7 +43,7 @@ webbläsarmotorer. C bryter det löftet, B gör det inte. B löser dessutom två
 |---|---|
 | Kan inte avbryta skript utifrån | Har avbrott från annan tråd. Långa inbyggda anrop avbryts dock fortfarande inte. |
 | Inget minnestak | Har tak för heapen och ger `OutOfMemory` |
-| Rekursiv parser kan spräcka stacken | Okänt, testas i fas 0 |
+| Rekursiv parser kan spräcka stacken | Har tak för nästling, testat i fas 0 |
 
 Det här är alltså ingen ny idé i projektet. Lodestones jämförelse från 2026-12-21 pekar redan ut
 quickjs-oxide som första alternativ om Boas fart blir ett hinder.
@@ -46,18 +51,18 @@ quickjs-oxide som första alternativ om Boas fart blir ett hinder.
 Fas 0 är också en kontroll av valet. Faller B på något av kraven där väljer vi A, och återanvänder
 då dess regex-motor och Unicode-tabeller.
 
-### Vad quickjs-oxide saknar
+### Vad quickjs-oxide saknade
 
-| Lucka | Betydelse för oss |
+| Lucka | Läge |
 |---|---|
-| `with` ger syntaxfel | Måste läggas till. Äldre mallbibliotek använder det. |
-| Direkt `eval` körs som indirekt | Måste läggas till. Koden kan annars få fel värden utan fel. |
-| `Symbol.species` och `Symbol.unscopables` läses inte | Läggs till |
-| En realm per runtime | **Inget hinder.** Lodestone har redan en separat kontext per dokument (D18). |
-| Värdobjekt spåras inte av skräpsamlaren | Måste läggas till, bindningarna använder det i 23 filer |
-| Hela skriptet kompileras direkt | Byts mot lat kompilering, se fas 2 |
-| Kräver Rust 1.99 | Lodestone kör 1.97, så en av dem måste ändras |
-| `Intl` och `Temporal` | Saknas även i Lodestone i dag, alltså ingen försämring |
+| `with` gav syntaxfel | Klart |
+| Direkt `eval` kördes som indirekt | Klart |
+| `Symbol.species` och `Symbol.unscopables` lästes inte | Klart |
+| En realm per runtime | Klart: hur många som helst |
+| Värdobjekt spårades inte av skräpsamlaren | Klart, i fasaden |
+| Hela skriptet kompilerades direkt | Klart: funktioner kompileras vid första anropet |
+| Krävde Rust 1.99 | Klart: bygger med 1.97, som Lodestone |
+| `Intl` och `Temporal` | Saknas. Lodestone har ett eget `Intl` i JavaScript som fungerar på båda motorerna. |
 
 ## 3. Vad LibJS har gjort
 
@@ -134,8 +139,9 @@ ungefär dubbelt så snabb.** Därför kommer JIT sist: den hjälper appar som k
 3. **Lat kompilering**, enligt avsnitt 3.
 4. **Kompilera på bakgrundstråd** medan sidan laddas.
 5. **Snabba vägar till DOM**: getters, `classList`, `childNodes` och liknande.
-6. **Skräpsamling med generationer.** quickjs-oxide har en färdig design men inget bygge. Splay
-   lägger i dag en tredjedel av tiden på skräpsamling där.
+6. **Skräpsamling med generationer.** quickjs-oxide har en färdig design men inget bygge.
+   *Rättning efter fas 0:* på verkliga sidor är skräpsamlingen bara 1–2 % av skripttiden i den här
+   motorn, så det här ligger lågt tills en sida visar motsatsen.
 7. **Bytecode-cache på disk** för andra besöket. Cachen måste vara låst till motorversion och ursprung,
    och får aldrig kunna skrivas av en renderare.
 8. **JIT**, om grind 2 säger ja.
@@ -204,17 +210,23 @@ Byter vi i slutet av januari eller början av februari 2027 hinner motorn med i 
 
 ## 7. Uppbyggnad
 
+Forkens egna mappar är kvar, så att rättningar uppifrån går att hämta. Allt som bara Lodestone
+behöver ligger i `lodestone/`.
+
 ```
 JavaScript-lodestone/
-  crates/ljs-syntax    lexer, parser, lat kompilering     (vår egen, fas 2)
-  crates/ljs-core      värden, heap, bytecode, interpreter, inbyggda funktioner
-  crates/ljs-regexp    regex och Unicode-tabeller
-  crates/ljs           API för den som bäddar in motorn
-  crates/ljs-boa       fasaden med Boas API, tas bort när bindningarna är flyttade
-  crates/ljs-jit       fas 4, enda craten med unsafe
-  conformance/         test262, jämförelse mot Boa och QuickJS
-  bench/               Octane, skript från livesajterna, start av kontext
+  core/                 värden, heap, bytecode, interpreter, inbyggda funktioner
+  regexp/               regex och Unicode-tabeller
+  src/engine/compiler   lexer, parser, lat kompilering
+  src/engine/api        API för den som bäddar in motorn
+  apps/cli              kommandot qjs
+  lodestone/boa         fasaden med Boas API, tas bort när bindningarna är flyttade
+  lodestone/port        ändringen som får Lodestone att använda motorn
+  lodestone/conformance test262
+  lodestone/bench       Octane, skript från npm, start av kontext, anrop
 ```
+
+En JIT i fas 4 får en egen crate, den enda med `unsafe`.
 
 **Koppling till Lodestone:** en git-submodul med sökvägsberoenden. Lodestones `deny.toml` tillåter inte
 beroenden direkt från git, och en submodul låser versionen till en bestämd commit.
@@ -235,12 +247,8 @@ licensfiler (quickjs-oxide, QuickJS, Unicode, libm).
 
 ## 9. Första veckan
 
-1. Importera quickjs-oxide i den här repon. Uppdatera licensfiler och lägg till CI.
-2. Kör Lodestones test262-lista mot motorn och skriv ner resultatet per mapp.
-3. Mät Octane, de 4 460 skripten och start av kontext, bredvid Boa på samma maskin.
-4. Testa fientlig indata: djup nästling, `s += s`, tunga regex, avbrott mitt i en loop.
-5. Bygg fasaden för ett enda litet område (`console` och `TextEncoder`) och mät anropskostnaden.
-6. Skriv beslutet som D21 i Lodestone. Det ersätter D11 först när grind 1 är godkänd.
+Punkterna 1–5 är gjorda, se [PHASE0.md](PHASE0.md). Punkt 6, beslutet som D21 i Lodestone, är
+ägarens. Ett utkast finns sist i PHASE0.md. Det ersätter D11 först när grind 1 är godkänd.
 
 ## 10. Källor
 

@@ -83,6 +83,11 @@ fn run() {
 }
 ```
 
+Inside a host function, `NativeCx::load_image` does the same for the running
+realm, so a page's own scripts can come as images. `lodestone/boa` takes
+them through its `images` module: Lodestone compiles its bindings' scripts
+in a build script and links the result.
+
 The returned function and completion are unrooted. Run the function
 immediately or keep it with `rt.hold(Value::object(script))`. Hold a
 nonprimitive completion across job draining or other allocations, then

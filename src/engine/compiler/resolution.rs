@@ -1197,7 +1197,23 @@ fn install_global_function_hoists(tree: &mut FunctionTree) -> Result<(), Error> 
             pc_site: None,
         });
     }
-    prepend_hoist_prefix(&mut tree.functions[0], prefix)
+    install_root_hoists(&mut tree.functions[0], prefix)
+}
+
+/// Puts the function declarations of a script or of `eval` code first. The
+/// lexical bindings of `eval` code are its own locals, which the functions
+/// may capture: they come after the entry of the scope that makes them.
+fn install_root_hoists(function: &mut FunctionIr, fragment: Vec<SpannedIrOp>) -> Result<(), Error> {
+    if !matches!(function.kind, FunctionKind::Eval(_)) {
+        return prepend_hoist_prefix(function, fragment);
+    }
+    let body = function.body_scope;
+    let entry = function
+        .ops
+        .iter()
+        .position(|operation| matches!(operation.op, IrOp::EnterScope(scope) if scope == body))
+        .ok_or_else(|| Error::internal("eval code has no scope entry"))?;
+    insert_hoist_fragment(function, entry + 1, fragment)
 }
 
 /// QuickJS's module function has two entry modes. Link-time calls it with a
@@ -1370,7 +1386,7 @@ fn install_eval_declaration_hoists(tree: &mut FunctionTree) -> Result<(), Error>
             });
         }
     }
-    prepend_hoist_prefix(function, prefix)?;
+    install_root_hoists(function, prefix)?;
     function.eval_declarations_installed = true;
     Ok(())
 }

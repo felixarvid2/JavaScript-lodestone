@@ -34,6 +34,8 @@ struct Local {
     initializers: u32,
     /// Its scope's entry resets it.
     reset: bool,
+    /// Something names it ahead of that.
+    early: bool,
     /// A child captures it: it lives in a cell.
     captured: bool,
 }
@@ -223,6 +225,30 @@ impl BindingFlow {
         }
         for instruction in function.code() {
             match *instruction {
+                Instruction::FClosure(constant) => {
+                    let child = function
+                        .constants()
+                        .get(constant as usize)
+                        .and_then(|constant| constant.as_child());
+                    for variable in child.into_iter().flat_map(|c| c.closure_variables()) {
+                        if let ClosureSource::ParentLocal(local) = variable.source
+                            && let Some(fact) = self.fact(local)
+                        {
+                            fact.early |= !fact.reset;
+                        }
+                    }
+                }
+                Instruction::GetLocal(local)
+                | Instruction::GetLocalCheck(local)
+                | Instruction::PutLocal(local)
+                | Instruction::PutLocalCheck(local)
+                | Instruction::SetLocal(local)
+                | Instruction::SetLocalCheck(local)
+                | Instruction::CloseLocal(local) => {
+                    if let Some(fact) = self.fact(local) {
+                        fact.early |= !fact.reset;
+                    }
+                }
                 Instruction::SetLocalUninitialized(local) => {
                     if let Some(fact) = self.fact(local) {
                         fact.reset = true;
@@ -564,7 +590,7 @@ impl BindingFlow {
     /// Whether entering `local`'s scope resets it, so that the function's
     /// entry need not.
     pub(super) fn is_reset(&self, local: u16) -> bool {
-        self.of(local).is_some_and(|fact| fact.reset)
+        self.of(local).is_some_and(|fact| fact.reset && !fact.early)
     }
 
     pub(super) fn is_dead_close(&self, pc: usize) -> bool {

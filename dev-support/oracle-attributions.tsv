@@ -18,6 +18,7 @@ binary_data/array_buffer / constructor coercion newTarget and QuickJS Int64 quir
 binary_data/array_buffer / resize transfer and fixed-length transfer state	QUICKJS-SPEC-010
 binary_data/array_buffer / detached getters brand errors and toStringTag fallback	QUICKJS-SPEC-010
 binary_data/data_view / detach preserves the DataView brand and buffer edge while invalidating access	QUICKJS-SPEC-011
+binary_data/data_view / fixed and tracking views become out of bounds and recover across RAB resize	QUICKJS-SPEC-110
 collections/map / groupBy / groupBy retains SameValueZero keys arrays callback indices and receiver independence	QUICKJS-SPEC-008
 collections/set / groupBy / Set.groupBy is a distinct static function which returns a strong Map	QUICKJS-SPEC-008
 iterator/helpers / numeric limits / huge finite helper limits use QuickJS signed low bits	QUICKJS-SPEC-018
@@ -163,3 +164,9 @@ object/bindings_cli / string property cannot take a nested pattern without a col
 object/bindings_cli / keyword property cannot take a nested pattern without a colon	QUICKJS-SPEC-096
 object/bindings_cli / computed property cannot take a nested pattern without a colon	QUICKJS-SPEC-096
 regexp/compile / RegExp compile accepts a genuine derived instance like pinned QuickJS	QUICKJS-SPEC-097
+control_flow/catch_destructuring / abrupt catch initialization closes its iterator but skips its own finally	QUICKJS-SPEC-106
+control_flow/with / direct eval imports with lookup without importing reference-call receiver rules	QUICKJS-SPEC-107
+control_flow/with / an eval-created closure imports with lookup but still calls with undefined receiver	QUICKJS-SPEC-107
+operators/optional_chaining / QuickJS with quirk / an optional call of a with-resolved identifier hits QuickJS stack verification	QUICKJS-SPEC-107
+control_flow/with / direct eval assignment resolves its imported with environment after the RHS	QUICKJS-SPEC-108
+templates/literals / substitutions evaluate before native concat coercion	QUICKJS-SPEC-109

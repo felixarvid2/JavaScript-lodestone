@@ -95,6 +95,8 @@ A source passes four stages:
 
 Debug positions follow the same path: the front end's pc-to-source table becomes the unit's sparse position table, from which errors take `stack`. `DebugInfoMode` (`Runtime::set_debug_info_mode`) chooses what a newly compiled function keeps: `Full`, `StripSource` (positions without source text) or `StripDebug` (neither). `Runtime::disassemble` (`qjs --disassemble`) prints the register code of a source.
 
+An expression that starts with `{` or `[` may be a literal or an assignment pattern. The parser decides at the first token hardly any pattern has, such as a call or a function (`looks_like_a_literal`), rather than reading to the closing bracket. A pattern it misjudges is followed by `=`, which no literal can be: the parse fails, and is repeated with every one read to its end.
+
 ### Functions compiled when they are called
 
 Scripts, modules, `eval` code and the `Function` constructors compile a function when it is first called (`compiler/lazy.rs`). The parser asks `compiler/preparse.rs` for each function of 128 bytes or more that is not called where it is written. That walk checks the function without building anything and answers where it ends and which names it takes from outside; when it meets anything unusual it gives up, and the parser reads the function as before, errors included.

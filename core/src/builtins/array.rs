@@ -13,11 +13,12 @@ use core::cmp::Ordering;
 
 use super::{
     Native, accessor, install_constructor, link_constructor, methods, plain_object, species,
-    string_units, this_object,
+    string_repr, string_units, this_object,
 };
 use crate::heap::HeapError;
 use crate::heap::atom::PropertyKey;
 use crate::heap::object::{ObjectKind, flags};
+use crate::heap::string::{StringRepr, UnitSlice};
 use crate::heap::values::Range;
 use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
@@ -945,33 +946,58 @@ pub(crate) fn join_with(
         return Err(error::stack_overflow(cx));
     }
     let result = (|| {
+        let narrow_separator: Option<Vec<u8>> = separator
+            .iter()
+            .map(|&unit| u8::try_from(unit).ok())
+            .collect();
+        // One byte a unit until something wide comes.
+        let mut narrow = narrow_separator.is_some().then(Vec::new);
         let mut joined: Vec<u16> = Vec::new();
         for index in 0..length {
             if index > 0 {
-                append_units(cx, &mut joined, separator, &[])?;
+                match (&mut narrow, &narrow_separator) {
+                    (Some(narrow), Some(separator)) => {
+                        joined_room(cx, narrow, separator.len(), &[])?;
+                        narrow.extend_from_slice(separator);
+                    }
+                    _ => append_units(cx, &mut joined, separator, &[])?,
+                }
             }
             let value = get_at(cx, object, index)?;
             if value.is_undefined() || value.is_null() {
                 continue;
             }
-            if let Some(string) = value.as_string() {
-                append_string(cx, &mut joined, string)?;
-                continue;
-            }
             // The text is copied out before anything else allocates.
-            let text = ops::to_string(cx, value)?;
-            append_string(cx, &mut joined, text.as_string().unwrap())?;
+            let string = match value.as_string() {
+                Some(string) => string,
+                None => ops::to_string(cx, value)?.as_string().unwrap(),
+            };
+            if let Some(bytes) = &mut narrow {
+                let length = cx.heap.string_len(string);
+                joined_room(cx, bytes, length, &[Value::string(string)])?;
+                if let UnitSlice::OneByte(more) = cx.heap.string(string).repr().view() {
+                    bytes.extend_from_slice(more);
+                    continue;
+                }
+                joined_room(cx, &mut joined, bytes.len(), &[Value::string(string)])?;
+                joined.extend(bytes.iter().map(|&byte| u16::from(byte)));
+                narrow = None;
+            }
+            append_string(cx, &mut joined, string)?;
         }
-        string_units(cx, &joined)
+        match narrow {
+            Some(bytes) => string_repr(cx, StringRepr::OneByte(bytes.into())),
+            None => string_units(cx, &joined),
+        }
     })();
     cx.heap.vm.leave_native();
     result
 }
 
 /// Room for `more` units of a joined text, which is a string at most.
-fn joined_room(
+fn joined_room<T>(
     cx: &mut Cx<'_>,
-    joined: &mut Vec<u16>,
+    joined: &mut Vec<T>,
     more: usize,
     keep: &[Value],
 ) -> Result<(), Throw> {
