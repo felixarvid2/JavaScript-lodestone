@@ -206,7 +206,7 @@ fn scoped_function_declarations_keep_entry_and_annex_closures_distinct() {
 }
 
 #[test]
-fn scoped_function_conflicts_and_global_annex_order_match_quickjs() {
+fn scoped_function_conflicts_and_global_lexicals_block_annex_vars() {
     for (source, message) in [
         (
             "(function(){{let conflict;function conflict(}})",
@@ -232,18 +232,17 @@ fn scoped_function_conflicts_and_global_annex_order_match_quickjs() {
         );
     }
 
-    let (runtime, context) = test_context();
-    let Err(RuntimeError::Exception(Value::Object(error))) =
-        context.eval("{function lateGlobalLexical(){}}let lateGlobalLexical;")
-    else {
-        panic!("Annex B global lexical collision did not throw an Error object");
-    };
-    let message = runtime.intern_property_key("message").unwrap();
+    // A later lexical keeps the block's function from getting a var
+    // (B.3.2.2); QuickJS makes both, and reading the name throws.
+    let (_runtime, context) = test_context();
     assert_eq!(
-        context.get_property(&error, &message).unwrap(),
-        Value::String(JsString::from_static(
-            "lateGlobalLexical is not initialized"
-        ))
+        context
+            .eval(
+                "{function lateGlobalLexical(){}}let lateGlobalLexical=6;\
+                 typeof globalThis.lateGlobalLexical+'|'+lateGlobalLexical"
+            )
+            .unwrap(),
+        Value::String(JsString::from_static("undefined|6"))
     );
 
     assert_eq!(

@@ -3,9 +3,11 @@
 //! Validation failures are internal errors of the lowering. Publication
 //! can additionally fail to reserve the runtime storage for a valid unit.
 
+use alloc::vec::Vec;
+use core::cmp::Reverse;
 use core::fmt;
 
-use super::{Capture, CodeUnit, Format, NO_SPILL, Opcode, flags};
+use super::{Capture, CodeUnit, Format, Handler, NO_SPILL, Opcode, flags};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidateErrorKind {
@@ -296,15 +298,83 @@ pub fn validate<'a>(
         if handler.register as u32 >= registers {
             return fail(at, E::Register(handler.register as u32));
         }
-        // Lookup takes the first covering entry, so an entry may only be
-        // followed by entries that are disjoint from it or enclose it.
-        for later in &handlers[index + 1..] {
-            let disjoint = later.end <= handler.start || handler.end <= later.start;
-            let encloses = later.start <= handler.start && handler.end <= later.end;
-            if !disjoint && !encloses {
-                return fail(at, E::HandlerNesting);
+    }
+    match misnested(handlers) {
+        Some(index) => fail(Some(index as u32), E::HandlerNesting),
+        None => Ok(()),
+    }
+}
+
+/// An entry that a later one overlaps without enclosing it. Lookup takes the
+/// first covering entry, so an entry may only be followed by entries that
+/// are disjoint from it or enclose it.
+fn misnested(handlers: &[Handler]) -> Option<usize> {
+    if handlers.len() < 2 {
+        return None;
+    }
+    // By start, the wider and then the later first, so that the ranges still
+    // open at an entry's start enclose each other.
+    let mut order: Vec<usize> = (0..handlers.len()).collect();
+    order.sort_unstable_by_key(|&index| {
+        let handler = &handlers[index];
+        (handler.start, Reverse(handler.end), Reverse(index))
+    });
+    let mut open: Vec<usize> = Vec::new();
+    for index in order {
+        let handler = &handlers[index];
+        while open
+            .last()
+            .is_some_and(|&outer| handlers[outer].end <= handler.start)
+        {
+            open.pop();
+        }
+        if let Some(&outer) = open.last()
+            && (handlers[outer].end < handler.end || outer < index)
+        {
+            return Some(outer.min(index));
+        }
+        open.push(index);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn misnested_agrees_with_comparing_every_pair() {
+        let mut state = 1_u32;
+        let mut random = |below: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % below
+        };
+        let (mut good, mut bad) = (0, 0);
+        for _ in 0..20_000 {
+            let handlers: Vec<Handler> = (0..random(5))
+                .map(|_| {
+                    let start = random(6);
+                    Handler {
+                        start,
+                        end: start + 1 + random(6),
+                        target: 0,
+                        register: 0,
+                    }
+                })
+                .collect();
+            let pairwise = handlers.iter().enumerate().all(|(index, handler)| {
+                handlers[index + 1..].iter().all(|later| {
+                    let disjoint = later.end <= handler.start || handler.end <= later.start;
+                    disjoint || (later.start <= handler.start && handler.end <= later.end)
+                })
+            });
+            assert_eq!(misnested(&handlers).is_none(), pairwise);
+            if pairwise {
+                good += 1;
+            } else {
+                bad += 1;
             }
         }
+        assert!(good > 1_000 && bad > 1_000);
     }
-    Ok(())
 }

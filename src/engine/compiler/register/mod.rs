@@ -1808,20 +1808,14 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 self.checked.clear();
                 // A Catch marker survives a join only above its region's
                 // handler; every other entry is canonical.
-                let markers: Vec<usize> = self
-                    .analysis
-                    .chain(pc)
-                    .map(|(_, region)| region)
-                    .filter(|region| !region.iterator)
-                    .map(|region| region.marker_depth as usize)
-                    .collect();
                 self.stack.clear();
-                for position in 0..depth as usize {
-                    self.stack.push(if markers.contains(&position) {
-                        Entry::Marker
-                    } else {
-                        Entry::Canon
-                    });
+                self.stack.resize(depth as usize, Entry::Canon);
+                for (_, region) in self.analysis.chain(pc) {
+                    if !region.iterator
+                        && let Some(entry) = self.stack.get_mut(region.marker_depth as usize)
+                    {
+                        *entry = Entry::Marker;
+                    }
                 }
             } else if self.stack.len() != depth as usize {
                 return Err(LowerError::Internal(format!(

@@ -170,3 +170,15 @@ control_flow/with / an eval-created closure imports with lookup but still calls 
 operators/optional_chaining / QuickJS with quirk / an optional call of a with-resolved identifier hits QuickJS stack verification	QUICKJS-SPEC-107
 control_flow/with / direct eval assignment resolves its imported with environment after the RHS	QUICKJS-SPEC-108
 templates/literals / substitutions evaluate before native concat coercion	QUICKJS-SPEC-109
+async_functions/generator_yield_star / delegated return awaits input and result and preserves FIFO requests	QUICKJS-SPEC-112
+function_declarations/block_functions / Program Annex update observes a later global lexical TDZ	QUICKJS-SPEC-111
+control_flow/annex_b_statements / first Annex global record lets a later label replace an initialized lexical	QUICKJS-SPEC-111
+control_flow/annex_b_statements / first Annex global record masks a later lexical for a block function	QUICKJS-SPEC-111
+control_flow/annex_b_statements / first Annex global record masks a later lexical for an if-arm function	QUICKJS-SPEC-111
+control_flow/annex_b_statements / first Annex global record masks repeated Program lexicals	QUICKJS-SPEC-111
+control_flow/annex_b_statements / first Annex global record masks a later Program var	QUICKJS-SPEC-111
+control_flow/annex_b_statements / first lexical kind controls mutation after masked duplicate declarations	QUICKJS-SPEC-111
+control_flow/annex_b_statements / executed Program if Annex write observes a later lexical TDZ	QUICKJS-SPEC-111
+control_flow/annex_b_statements / first Annex global record exposes a later const to the next Annex write	QUICKJS-SPEC-111
+control_flow/annex_b_statements / first masked const remains read-only after a duplicate let initializer	QUICKJS-SPEC-111
+control_flow/annex_b_statements / var initializer still observes a masked Program const	QUICKJS-SPEC-111
