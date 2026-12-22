@@ -410,6 +410,10 @@ opcode_table! {
         /// QuickJS `OP_to_propkey`: observable `ToPropertyKey` while retaining a
         /// canonical Int/String/Symbol value on the VM stack.
         ToPropKey = (1, 1), CALL;
+        /// A template substitution with another after it: converted to a
+        /// string (only an object or a symbol can show it) before the next
+        /// one is evaluated.
+        ToTemplateString = (1, 1), CALL;
         /// QuickJS `OP_insert2`: `base value -> value base value`.
         Insert2 = (2, 3), PURE;
         /// QuickJS `OP_insert3`: `base key value -> value base key value`.

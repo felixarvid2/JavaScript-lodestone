@@ -336,6 +336,15 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             let flags = PropertyFlags::accessor(true, true);
             return property::define_accessor(cx, object, insn.key(), function, setter, flags);
         }
+        Opcode::ToTemplateString => {
+            let value = reg(cx, insn.b);
+            let value = if value.as_object().is_some() || value.as_symbol().is_some() {
+                ops::to_string(cx, value)?
+            } else {
+                value
+            };
+            (insn.a, value)
+        }
         Opcode::NewSpill => (insn.a, new_spill(cx, insn.imm)?),
         Opcode::LoadSlot => {
             let spill = cell(reg(cx, insn.b));
@@ -3127,6 +3136,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::NewVarObject
                     | Opcode::DefineVar
                     | Opcode::ThrowRedeclaration
+                    | Opcode::ToTemplateString
                     | Opcode::Dispose => {
                         let frame = current_frame!();
                         rare_at(cx, &frame, unit, *insn, pc)

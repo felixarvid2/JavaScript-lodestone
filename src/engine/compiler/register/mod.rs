@@ -763,6 +763,7 @@ fn unary(instruction: &Instruction) -> Option<Opcode> {
         Instruction::Not => Opcode::Not,
         Instruction::TypeOf => Opcode::TypeOf,
         Instruction::ToPropKey => Opcode::ToPropertyKey,
+        Instruction::ToTemplateString => Opcode::ToTemplateString,
         Instruction::IsUndefinedOrNull => Opcode::IsUndefinedOrNull,
         _ => return None,
     })

@@ -544,6 +544,9 @@ opcodes! {
     ImportDefer: ABC,
     /// `ImportCall` for `import.source(b, c)`.
     ImportSource: ABC,
+    /// `a = b`, with an object or a symbol converted by `ToString`: a
+    /// template substitution that another follows.
+    ToTemplateString: AB,
 }
 
 /// The forms of [`Opcode::Dispose`].
