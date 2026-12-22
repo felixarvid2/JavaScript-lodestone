@@ -593,6 +593,8 @@ opcode_table! {
         /// QuickJS `OP_for_of_next`: retain the three-slot iterator record below
         /// `offset` intermediate operands and append `value`, `done`.
         ForOfNext(offset: u8) = (3, 5), CALL, state AdvanceIterator;
+        /// The step of an array pattern's elision on the record on top.
+        IteratorSkip = (0, 0), CALL;
         /// QuickJS `OP_for_await_of_next`: temporarily disable the async iterator
         /// unwind marker, call its cached `next` method without arguments, and
         /// append the raw result which the following [`Instruction::Await`] must

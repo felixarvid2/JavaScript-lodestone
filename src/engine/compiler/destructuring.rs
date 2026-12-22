@@ -1178,9 +1178,7 @@ impl<'source> Parser<'source> {
                 // QuickJS leaves an elision unmarked: a leading hole inherits
                 // the pattern opener, while a later hole retains the most
                 // recent target/default site.
-                self.emit_instruction(Instruction::ForOfNext(0))?;
-                self.emit_instruction(Instruction::Drop)?;
-                self.emit_instruction(Instruction::Drop)?;
+                self.emit_instruction(Instruction::IteratorSkip)?;
                 continue;
             } else {
                 self.parse_array_assignment_leaf(is_rest)?;
@@ -1713,9 +1711,7 @@ impl<'source> Parser<'source> {
             }
 
             if !is_rest && self.consume_punctuator(Punctuator::Comma)? {
-                self.emit_instruction(Instruction::ForOfNext(0))?;
-                self.emit_instruction(Instruction::Drop)?;
-                self.emit_instruction(Instruction::Drop)?;
+                self.emit_instruction(Instruction::IteratorSkip)?;
                 continue;
             }
 

@@ -547,6 +547,8 @@ opcodes! {
     /// `a = b`, with an object or a symbol converted by `ToString`: a
     /// template substitution that another follows.
     ToTemplateString: AB,
+    /// Steps record `a` without reading the value: an array pattern's hole.
+    IterSkip: A,
 }
 
 /// The forms of [`Opcode::Dispose`].

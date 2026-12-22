@@ -3150,6 +3150,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::IterCheckObject
                     | Opcode::IterStartAsync
                     | Opcode::IterNextRaw
+                    | Opcode::IterSkip
                     | Opcode::IterResult => {
                         let frame = current_frame!();
                         iter_at(cx, &frame, *insn, pc)
