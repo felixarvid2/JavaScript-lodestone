@@ -1,7 +1,7 @@
 From 80989f1a86f9d1301e38ac3dc0297418629aff23 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 02:28:12 +0000
-Subject: [PATCH] Run lode-js on the Lodestone JavaScript engine
+Subject: [PATCH 1/4] Run lode-js on the Lodestone JavaScript engine
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
@@ -4664,3 +4664,676 @@ index bc7e541..898ebdf 100644
          assert!(c.eval(&format!("deep({deepest})")).is_err());
          // ... and the install runs again from a shallower call.
          let ok = (0..deepest)
+-- 
+2.43.0
+
+
+From 94143cc907b5955c623348c5ac972b15055177b9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 10:22:09 +0000
+Subject: [PATCH 2/4] Build the gate example on the Lodestone JavaScript engine
+
+The context it returns names its lifetime, and it collects through the context:
+the engine has no context-free `boa_gc::force_collect`.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
+---
+ crates/lode-js/examples/gate.rs | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/crates/lode-js/examples/gate.rs b/crates/lode-js/examples/gate.rs
+index 6e4d342..969622f 100644
+--- a/crates/lode-js/examples/gate.rs
++++ b/crates/lode-js/examples/gate.rs
+@@ -244,7 +244,7 @@ fn unlimited(ctx: &mut Context) {
+     rt.set_recursion_limit(1000);
+ }
+ 
+-fn setup_native(n: u32) -> Context {
++fn setup_native(n: u32) -> Context<'static> {
+     let mut ctx = Context::default();
+     unlimited(&mut ctx);
+     ctx.register_global_class::<El>().unwrap();
+@@ -267,7 +267,7 @@ fn setup_native(n: u32) -> Context {
+     ctx
+ }
+ 
+-fn setup_plain(n: u32, populate: bool) -> Context {
++fn setup_plain(n: u32, populate: bool) -> Context<'static> {
+     let mut ctx = Context::default();
+     unlimited(&mut ctx);
+     ctx.eval(Source::from_bytes(
+@@ -439,7 +439,7 @@ fn mem(kind: &str, n: u32) {
+         "var K = []; for (var i = 0; i < N; i++) K.push(new PEl(i)); K.length"
+     };
+     ctx.eval(Source::from_bytes(script)).unwrap();
+-    boa_gc::force_collect();
++    ctx.collect_garbage();
+     let after = rss_kib();
+     let per = (after - setup) as f64 * 1024.0 / f64::from(n);
+     println!(
+@@ -454,7 +454,7 @@ fn mem(kind: &str, n: u32) {
+     }
+     // Drop the references and collect: how much comes back?
+     ctx.eval(Source::from_bytes("K = null;")).unwrap();
+-    boa_gc::force_collect();
++    ctx.collect_garbage();
+     println!(
+         "    after K = null and a forced collection: RSS {} KiB (allocator may keep freed pages)",
+         rss_kib()
+-- 
+2.43.0
+
+
+From d7d381ebea1be6b268e4233a17c6c46803af2aeb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 11:02:35 +0000
+Subject: [PATCH 3/4] Fix the panic and stack-text tests on the Lodestone
+ JavaScript engine
+
+- The panic containment tests asked for their panic through a Boa bug. They
+  now call `__lodePanic()`, which exists only with lode-js's `test-panic`
+  feature (on through lodestone's dev-dependencies, never in a normal build)
+  and only on a thread that armed it from Rust.
+- A module graph's evaluation is a job in this engine and started without the
+  script's location, so a policy report from a module had no source or
+  position. It now runs under the location of the script element.
+- Stack and position expectations follow the engine's format: a header line,
+  `<eval>`/`<anonymous>`, the column of `(` for a call or `new`, and
+  `Function` bodies on their third line.
+
+stacks_show_the_urls_of_page_scripts_and_nothing_of_cross_origin_ones still
+fails: the engine gives a call in `return` position the place of `return`.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
+---
+ crates/lode-js/Cargo.toml                |  5 +++
+ crates/lode-js/src/event_loop.rs         | 19 +++++++--
+ crates/lode-js/src/lib.rs                | 18 ++++++--
+ crates/lode-js/src/test_panic.rs         | 39 +++++++++++++++++
+ crates/lodestone/Cargo.toml              |  2 +
+ crates/lodestone/tests/blob_urls.rs      |  4 +-
+ crates/lodestone/tests/dom_events.rs     | 11 ++---
+ crates/lodestone/tests/engine_panic.rs   | 42 +++++++++----------
+ crates/lodestone/tests/iframe_scripts.rs | 22 +++++-----
+ crates/lodestone/tests/script_sources.rs | 53 +++++++++++-------------
+ 10 files changed, 138 insertions(+), 77 deletions(-)
+ create mode 100644 crates/lode-js/src/test_panic.rs
+
+diff --git a/crates/lode-js/Cargo.toml b/crates/lode-js/Cargo.toml
+index 296dccd..9b0e442 100644
+--- a/crates/lode-js/Cargo.toml
++++ b/crates/lode-js/Cargo.toml
+@@ -17,6 +17,11 @@ path = "tests/integration.rs"
+ [lints]
+ workspace = true
+ 
++[features]
++# A panic that page script can ask for (`src/test_panic.rs`), for the tests of the host's panic
++# containment. Off by default; only `lodestone`'s dev-dependencies turn it on.
++test-panic = []
++
+ [dependencies]
+ # Newest 0.x on crates.io at the time of the gate (D11). The default features (float16, xsum,
+ # temporal) are off: the gate needs only the core language. `annex-b` (web-legacy built-ins such
+diff --git a/crates/lode-js/src/event_loop.rs b/crates/lode-js/src/event_loop.rs
+index 1556197..62450d6 100644
+--- a/crates/lode-js/src/event_loop.rs
++++ b/crates/lode-js/src/event_loop.rs
+@@ -178,7 +178,10 @@ pub(crate) enum Stop {
+ /// Boa timers and cleanup jobs stay disabled.
+ #[derive(Debug)]
+ pub(crate) struct Microtasks {
+-    queue: RefCell<VecDeque<PromiseJob>>,
++    /// Each job with the location it starts under, when it has one of its own (see
++    /// [`Microtasks::set_enqueue_location`]).
++    queue: RefCell<VecDeque<(PromiseJob, Option<ScriptLocation>)>>,
++    enqueue_location: RefCell<Option<ScriptLocation>>,
+     max_queued: usize,
+     max_per_checkpoint: usize,
+     deadline: Cell<Option<Instant>>,
+@@ -200,6 +203,7 @@ impl Microtasks {
+     fn new(limits: &LoopLimits) -> Self {
+         Self {
+             queue: RefCell::new(VecDeque::new()),
++            enqueue_location: RefCell::new(None),
+             max_queued: limits.max_microtasks,
+             max_per_checkpoint: limits.max_microtasks_per_checkpoint,
+             deadline: Cell::new(None),
+@@ -214,6 +218,13 @@ impl Microtasks {
+         self.error.take()
+     }
+ 
++    /// Jobs enqueued from now on start under `location` instead of the checkpoint's, until
++    /// this is called with `None`. For the evaluation of a module graph, which the engine
++    /// makes a job: it is the script element's own run, not a reaction.
++    pub(crate) fn set_enqueue_location(&self, location: Option<ScriptLocation>) {
++        *self.enqueue_location.borrow_mut() = location;
++    }
++
+     /// Starts a checkpoint under the task's `deadline`.
+     pub(crate) fn begin(&self, deadline: Option<Instant>) {
+         self.deadline.set(deadline);
+@@ -242,7 +253,7 @@ impl JobExecutor for Microtasks {
+         if q.len() >= self.max_queued {
+             self.stop.set(Some(Stop::QueueFull));
+         } else {
+-            q.push_back(job);
++            q.push_back((job, self.enqueue_location.borrow().clone()));
+         }
+     }
+ 
+@@ -256,7 +267,7 @@ impl JobExecutor for Microtasks {
+         let base = crate::origin::current(context);
+         loop {
+             // The borrow ends here: a job may enqueue more jobs.
+-            let Some(job) = self.queue.borrow_mut().pop_front() else {
++            let Some((job, own_location)) = self.queue.borrow_mut().pop_front() else {
+                 break;
+             };
+             ran += 1;
+@@ -270,7 +281,7 @@ impl JobExecutor for Microtasks {
+                 self.queue.borrow_mut().clear();
+                 break;
+             }
+-            crate::origin::set_current(context, base.clone());
++            crate::origin::set_current(context, own_location.or_else(|| base.clone()));
+             context.set_deadline(self.deadline.get());
+             let result = job.call(context);
+             context.set_deadline(None);
+diff --git a/crates/lode-js/src/lib.rs b/crates/lode-js/src/lib.rs
+index b4a2681..34fc2bc 100644
+--- a/crates/lode-js/src/lib.rs
++++ b/crates/lode-js/src/lib.rs
+@@ -50,6 +50,9 @@ pub mod event_loop;
+ pub mod modules;
+ mod origin;
+ mod sort;
++#[cfg(feature = "test-panic")]
++#[doc(hidden)]
++pub mod test_panic;
+ 
+ /// The scripts in this crate as build.rs compiled them.
+ static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
+@@ -283,6 +286,8 @@ impl JsContext {
+         dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
+         origin::install(&mut ctx);
+         sort::install(&mut ctx).expect("the sort methods install on a fresh context");
++        #[cfg(feature = "test-panic")]
++        test_panic::install(&mut ctx).expect("the test global installs on a fresh context");
+         ctx.insert_data(PaddingLeft(std::cell::Cell::new(MAX_START_PADDING)));
+         let rt = ctx.runtime_limits_mut();
+         rt.set_loop_iteration_limit(limits.loop_iteration_limit);
+@@ -400,9 +405,16 @@ impl JsContext {
+             .module(key, meta_url, padded.as_deref(), &mut self.ctx)
+             .map_err(convert_error)?;
+         let deadline = self.limits.deadline.map(|d| Instant::now() + d);
+-        let promise = self
+-            .on_base(move |ctx| module.load_link_evaluate(ctx))
+-            .map_err(convert_error)?;
++        // The engine evaluates the graph in a job; it runs under this script's location, as
++        // the module's own code (stacks, policy reports, what it registers).
++        if let Some(micro) = &self.micro {
++            micro.set_enqueue_location(origin::current(&self.ctx));
++        }
++        let promise = self.on_base(move |ctx| module.load_link_evaluate(ctx));
++        if let Some(micro) = &self.micro {
++            micro.set_enqueue_location(None);
++        }
++        let promise = promise.map_err(convert_error)?;
+         let drained = self.drain_jobs(deadline);
+         let result = match promise.state(&mut self.ctx) {
+             PromiseState::Rejected(reason) => {
+diff --git a/crates/lode-js/src/test_panic.rs b/crates/lode-js/src/test_panic.rs
+new file mode 100644
+index 0000000..b93f3c0
+--- /dev/null
++++ b/crates/lode-js/src/test_panic.rs
+@@ -0,0 +1,39 @@
++//! A panic that page script can ask for, for the tests of the host's panic containment
++//! (`ScriptHost::guarded` in `lodestone`: a panic under a document's context ends scripting for
++//! that document only).
++//!
++//! No web page can reach this in a shipped build, for two separate reasons:
++//!
++//! - it is compiled only with the `test-panic` feature, which is off by default and which only
++//!   `lodestone`'s *dev*-dependencies turn on (so tests, never a normal build of the library or
++//!   an application);
++//! - even then the global exists only in contexts made on a thread that called [`arm`], which is
++//!   a Rust call that script cannot make. Other tests of the same binary see no new global.
++
++use std::cell::Cell;
++
++use boa_engine::{Context, JsResult, JsValue, NativeFunction, js_string};
++
++thread_local! {
++    static ARMED: Cell<bool> = const { Cell::new(false) };
++}
++
++/// Contexts made on this thread from now on have the global `__lodePanic()`, which panics.
++pub fn arm() {
++    ARMED.with(|armed| armed.set(true));
++}
++
++pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
++    if ARMED.with(Cell::get) {
++        ctx.register_global_builtin_callable(
++            js_string!("__lodePanic"),
++            0,
++            NativeFunction::from_fn_ptr(panic_now),
++        )?;
++    }
++    Ok(())
++}
++
++fn panic_now(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
++    panic!("__lodePanic was called (a test's panic)")
++}
+diff --git a/crates/lodestone/Cargo.toml b/crates/lodestone/Cargo.toml
+index 0025374..837d9c4 100644
+--- a/crates/lodestone/Cargo.toml
++++ b/crates/lodestone/Cargo.toml
+@@ -35,6 +35,8 @@ unicode-segmentation.workspace = true
+ icu_normalizer.workspace = true
+ 
+ [dev-dependencies]
++# `tests/engine_panic.rs`: a panic on request, in test builds only.
++lode-js = { workspace = true, features = ["test-panic"] }
+ image.workspace = true
+ png.workspace = true
+ gif = "0.14"
+diff --git a/crates/lodestone/tests/blob_urls.rs b/crates/lodestone/tests/blob_urls.rs
+index c22e671..d7330eb 100644
+--- a/crates/lodestone/tests/blob_urls.rs
++++ b/crates/lodestone/tests/blob_urls.rs
+@@ -402,7 +402,7 @@ add("errors",js("try{null.x}catch(e){console.log('caught')}throw new Error('own'
+ const dep=js("export const v='dep'");
+ add("importer",js(`import {v} from "${dep}";console.log("static "+v);
+     import("${dep}").then(m=>console.log("dynamic "+m.v))`),{type:"module"});
+-onerror=(m,f)=>{console.log("window "+m.replace(f,"FILE")+" "+f.startsWith("blob:https://a.test/"));return true};
++onerror=(m,f,l,c)=>{console.log("window "+m+" "+l+":"+c+" "+f.startsWith("blob:https://a.test/"));return true};
+ </script>"#;
+ 
+ fn blob_scripts(csp: &str, lines: usize) -> Vec<String> {
+@@ -433,7 +433,7 @@ fn blob_scripts_run_from_the_own_store_under_csp_types_and_sri() {
+                 "untyped",
+                 // Same-origin with the document: the error is not muted, and its position
+                 // names the script's `blob:` URL (its `filename`).
+-                "window Error: own (FILE:1:49) true",
++                "window Error: own 1:58 true",
+             ]
+         );
+         // `'self'`, `*` and `default-src` without `blob:` refuse every one of them.
+diff --git a/crates/lodestone/tests/dom_events.rs b/crates/lodestone/tests/dom_events.rs
+index bc901b9..2d0c4c9 100644
+--- a/crates/lodestone/tests/dom_events.rs
++++ b/crates/lodestone/tests/dom_events.rs
+@@ -4293,9 +4293,10 @@ fn picked_files_restyle_controls_and_owners_without_attribute_records() {
+ fn errors_of_a_clicked_handler_attribute_have_its_place_in_the_document() {
+     big_stack(|| {
+         // The handler's error carries the document's URL and the line and column of the
+-        // attribute value in `ErrorEvent` and `stack`; a value script set counts as before.
++        // attribute value in `ErrorEvent` and `stack`; a value script set counts as before: it
++        // is compiled by `Function`, whose text has the body on its third line.
+         let page = "<script>onerror = function (m, f, l, c, e) {\
+-                    console.log(m.split(' (')[0], f, l, c, e.stack.split('\\n')[0]); return true; };\
++                    console.log(m.split(' (')[0], f, l, c, e.stack.split('\\n')[1]); return true; };\
+                     </script>\n\
+                     <div onclick=\"null.x\"></div>\n\
+                     <div id=s onclick=\"null.y\"></div>\
+@@ -4307,8 +4308,8 @@ fn errors_of_a_clicked_handler_attribute_have_its_place_in_the_document() {
+         assert_eq!(
+             messages(&events),
+             [
+-                "TypeError: cannot convert 'null' or 'undefined' to object https://a.test/ 2 20     \
+-              at anonymous (https://a.test/:2:20)"
++                "TypeError: cannot read property 'x' of null https://a.test/ 2 19     \
++              at anonymous (https://a.test/:2:19)"
+             ]
+         );
+         click_row(&mut v, 1);
+@@ -4316,7 +4317,7 @@ fn errors_of_a_clicked_handler_attribute_have_its_place_in_the_document() {
+         let got = messages(&events);
+         assert_eq!(got.len(), 1, "{events:?}");
+         assert!(
+-            got[0].ends_with("at anonymous (unknown at :2:6)"),
++            got[0].ends_with("at anonymous (unknown at :3:5)"),
+             "{got:?}"
+         );
+     });
+diff --git a/crates/lodestone/tests/engine_panic.rs b/crates/lodestone/tests/engine_panic.rs
+index a7a95b9..e79df4a 100644
+--- a/crates/lodestone/tests/engine_panic.rs
++++ b/crates/lodestone/tests/engine_panic.rs
+@@ -1,6 +1,8 @@
+-//! A panic inside the JavaScript engine (a Boa 0.22 bug a page can reach) never escapes to the
+-//! embedder: the context that panicked is dropped, scripting ends for its document only, and the
+-//! view keeps pumping and rendering (`ScriptHost::guarded`).
++//! A panic under a document's JavaScript context (an engine or binding bug a page can reach)
++//! never escapes to the embedder: the context that panicked is dropped, scripting ends for its
++//! document only, and the view keeps pumping and rendering (`ScriptHost::guarded`). The tests
++//! ask for the panic with `__lodePanic()`, which exists in test builds only
++//! (`lode_js::test_panic`), so they do not depend on any particular engine bug.
+ 
+ use std::{
+     sync::Arc,
+@@ -16,29 +18,23 @@ use lodestone::{
+ const PAGE: &str = "https://a.test/page";
+ const HTML: (&str, &str) = ("Content-Type", "text/html");
+ 
+-/// A stale prototype slot after a lazy global was installed: the reviewer's trigger. The global
+-/// is `o`'s prototype; the flush at the checkpoint after `ImageData` (canvas, a lazy binding)
+-/// redefines its placeholders.
+-const LAZY_GLOBAL: &str = "const o = Object.create(window); window.zzz = 1; \
+-    const f = () => o.zzz; f(); f(); ImageData; setTimeout(f);";
++/// Panics in a timer task.
++const IN_TIMER: &str = "setTimeout(__lodePanic);";
+ 
+-/// The same Boa bug with no lazy binding: the page turns its own prototype accessor into a data
+-/// property after a site cached a property found after it.
+-const OWN_ACCESSOR: &str = "const p = { get a() { return 1 } }; \
+-    for (let i = 0; i < 20; i++) p['k' + i] = i; \
+-    const o = Object.create(p); const f = () => o.k19; f(); \
+-    Object.defineProperty(p, 'a', { value: 2 }); f();";
++/// Panics while the script runs.
++const AT_ONCE: &str = "__lodePanic();";
+ 
+-/// `boom()` panics in Boa when called (the [`OWN_ACCESSOR`] bug inside one function).
+-const BOOM: &str = "function boom() { const p = { get a() { return 1 } }; \
+-    for (let i = 0; i < 20; i++) p['k' + i] = i; \
+-    const o = Object.create(p); const f = () => o.k19; f(); \
+-    Object.defineProperty(p, 'a', { value: 2 }); return f(); }";
++/// `boom()` panics when called.
++const BOOM: &str = "function boom() { __lodePanic() }";
+ 
+ fn big_stack(body: impl FnOnce() + Send + 'static) {
+     std::thread::Builder::new()
+         .stack_size(256 << 20)
+-        .spawn(body)
++        .spawn(|| {
++            // The page's and the frames' contexts are made on this thread.
++            lode_js::test_panic::arm();
++            body()
++        })
+         .expect("script thread")
+         .join()
+         .unwrap_or_else(|e| std::panic::resume_unwind(e));
+@@ -148,12 +144,12 @@ fn check_page_panic(script: &str) {
+ 
+ #[test]
+ fn a_panic_in_a_page_timer_ends_the_pages_scripting_only() {
+-    big_stack(|| check_page_panic(LAZY_GLOBAL));
++    big_stack(|| check_page_panic(IN_TIMER));
+ }
+ 
+ #[test]
+ fn a_panic_while_the_page_is_parsed_ends_the_pages_scripting_only() {
+-    big_stack(|| check_page_panic(OWN_ACCESSOR));
++    big_stack(|| check_page_panic(AT_ONCE));
+ }
+ 
+ #[test]
+@@ -162,7 +158,7 @@ fn a_panic_in_a_frame_ends_that_frames_scripting_only() {
+         let html = format!(
+             r#"<iframe srcdoc="{}"></iframe>{}
+             <script>let n = 0; setInterval(() => console.log('page ' + n++), 5)</script>"#,
+-            srcdoc(&format!("<script>{LAZY_GLOBAL}</script>")),
++            srcdoc(&format!("<script>{IN_TIMER}</script>")),
+             ticking_frame()
+         );
+         let mut v = view(&html);
+diff --git a/crates/lodestone/tests/iframe_scripts.rs b/crates/lodestone/tests/iframe_scripts.rs
+index 6f06960..765ab66 100644
+--- a/crates/lodestone/tests/iframe_scripts.rs
++++ b/crates/lodestone/tests/iframe_scripts.rs
+@@ -877,13 +877,13 @@ fn a_frame_s_inline_scripts_count_positions_from_its_own_source() {
+         ));
+         let (_v, events) = run(mock);
+         assert!(errors(&events).is_empty(), "{events:?}");
+-        // Line 3, where the code starts at column 17 (`new` at 29).
++        // Line 3, where the code starts at column 17 (`new` at 29, its `(` at 38).
+         assert_eq!(
+             console(&events)
+                 .iter()
+                 .map(|l| l.trim_end())
+                 .collect::<Vec<_>>(),
+-            ["3:29)"],
++            ["3:38)"],
+             "{events:?}"
+         );
+     });
+@@ -893,19 +893,19 @@ fn a_frame_s_inline_scripts_count_positions_from_its_own_source() {
+ fn a_frame_s_inline_modules_count_positions_from_its_own_source() {
+     big_stack(|| {
+         // Like its classic scripts: lines and columns of the frame document's source.
+-        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[0].split(':').slice(-2).join(':'))</script>";
++        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[1].split(':').slice(-2).join(':'))</script>";
+         // A frame loaded from its own URL.
+         let mock = page("<p>page</p>\n<iframe src=\"https://a.test/frame.html\"></iframe>");
+         mock.respond("https://a.test/frame.html", 200, &[HTML], frame.as_bytes());
+         let (_v, events) = run(mock);
+         assert!(errors(&events).is_empty(), "{events:?}");
+-        // Line 3, where the code starts at column 29 (`new` at 41).
++        // Line 3, where the code starts at column 29 (`new` at 41, its `(` at 50).
+         assert_eq!(
+             console(&events)
+                 .iter()
+                 .map(|l| l.trim_end())
+                 .collect::<Vec<_>>(),
+-            ["3:41)"],
++            ["3:50)"],
+             "{events:?}"
+         );
+     });
+@@ -914,7 +914,7 @@ fn a_frame_s_inline_modules_count_positions_from_its_own_source() {
+ #[test]
+ fn a_srcdoc_frame_s_inline_modules_count_positions_from_its_own_source() {
+     big_stack(|| {
+-        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[0].split(':').slice(-2).join(':'))</script>";
++        let frame = "<p>frame</p>\n\n<b>x</b><script type=module>console.log(new Error().stack.split('\\n')[1].split(':').slice(-2).join(':'))</script>";
+         let mock = page(&format!(
+             "<p>page</p>\n<iframe srcdoc=\"{}\"></iframe>",
+             srcdoc(frame)
+@@ -926,7 +926,7 @@ fn a_srcdoc_frame_s_inline_modules_count_positions_from_its_own_source() {
+                 .iter()
+                 .map(|l| l.trim_end())
+                 .collect::<Vec<_>>(),
+-            ["3:41)"],
++            ["3:50)"],
+             "{events:?}"
+         );
+     });
+@@ -1009,9 +1009,9 @@ fn a_sandboxed_frames_fetch_and_xhr_reach_nothing_even_with_cors_allowed() {
+ fn a_handler_attribute_in_a_srcdoc_frame_counts_positions_from_the_frame_source() {
+     big_stack(|| {
+         let frame = "<!doctype html>\n\
+-            <button id=b onclick=\"console.log(new Error().stack.split('\\n')[0])\">b</button>\n\
++            <button id=b onclick=\"console.log(new Error().stack.split('\\n')[1])\">b</button>\n\
+             <script>document.getElementById('b').click();\n\
+-            console.log(new Error().stack.split('\\n')[0])</script>";
++            console.log(new Error().stack.split('\\n')[1])</script>";
+         let mock = page(&format!(
+             "<!doctype html>\n<iframe srcdoc=\"{}\"></iframe>",
+             srcdoc(frame)
+@@ -1029,8 +1029,8 @@ fn a_handler_attribute_in_a_srcdoc_frame_counts_positions_from_the_frame_source(
+         assert_eq!(
+             console(&events),
+             [
+-                "    at anonymous (https://a.test/page:2:35)",
+-                "    at <main> (https://a.test/page:4:13)"
++                "    at anonymous (https://a.test/page:2:44)",
++                "    at <eval> (https://a.test/page:4:22)"
+             ]
+         );
+     });
+diff --git a/crates/lodestone/tests/script_sources.rs b/crates/lodestone/tests/script_sources.rs
+index d3ccc49..b61fea8 100644
+--- a/crates/lodestone/tests/script_sources.rs
++++ b/crates/lodestone/tests/script_sources.rs
+@@ -1144,22 +1144,23 @@ fn stacks_show_the_urls_of_page_scripts_and_nothing_of_cross_origin_ones() {
+         // Inline scripts show the document's URL, with lines and columns in the document.
+         assert_eq!(
+             got[0],
+-            format!("    at <main> ({PAGE}:1:46)\n    at <main> ({PAGE}:8:33)\n")
++            format!("Error\n    at <anonymous> ({PAGE}:1:55)\n    at <eval> ({PAGE}:8:33)\n")
+         );
+         assert_eq!(
+             got[1],
+-            format!("    at <main> ({SOURCE}:1:35)\n    at <main> ({PAGE}:9:30)\n")
++            format!("Error\n    at <anonymous> ({SOURCE}:1:44)\n    at <eval> ({PAGE}:9:30)\n")
+         );
+         assert_eq!(
+             got[2],
+-            format!("    at <main> ({CDN}?cors:1:38)\n    at <main> ({PAGE}:10:33)\n")
++            format!("Error\n    at <anonymous> ({CDN}?cors:1:47)\n    at <eval> ({PAGE}:10:33)\n")
+         );
+         // The muted frame shows no URL and no position, and is the same for all three.
+         assert_eq!(
+             got[3],
+             format!(
+-                "    at <main> (cross-origin script)\n    at <main> ({PAGE}:11:74)\n    \
+-                 at map (native)\n    at <main> ({PAGE}:11:50)\n"
++                "Error\n    at <anonymous> (cross-origin script)\n    \
++                 at <anonymous> ({PAGE}:11:74)\n    at map (native)\n    \
++                 at <eval> ({PAGE}:11:50)\n"
+             )
+         );
+         assert_eq!(got[4], "true");
+@@ -1224,11 +1225,11 @@ fn inline_script_positions_count_from_the_document_source() {
+         assert_eq!(
+             lines(&events),
+             [
+-                format!("    at <main> ({PAGE}:6:30)\n"),
++                format!("Error\n    at <eval> ({PAGE}:6:39)\n"),
+                 "EvalError".to_owned(),
+-                format!("error true {PAGE} 9 9"),
+-                format!("    at <main> ({PAGE}:1:13)\n"),
+-                "    at <main> (cross-origin script)\n".to_owned(),
++                format!("error true {PAGE} 9 18"),
++                format!("Error\n    at <eval> ({PAGE}:1:22)\n"),
++                "Error\n    at <eval> (cross-origin script)\n".to_owned(),
+                 "error false  0 0".to_owned(),
+                 "csp 8 13".to_owned(),
+             ],
+@@ -1236,16 +1237,12 @@ fn inline_script_positions_count_from_the_document_source() {
+     });
+ }
+ 
+-/// The frame a module body's `stack` ends with.
+-const NATIVE: &str = "    at  (native)\n";
+-
+ #[test]
+ fn inline_module_positions_count_from_the_document_source() {
+     big_stack(|| {
+         // An inline module the parser inserts counts lines and columns from the document's
+         // source like a classic script, in `stack`, `ErrorEvent` and a policy report; the
+         // modules it imports and a module another script inserts count from their own start.
+-        // A module's body is called from a native frame.
+         let mock = setup(
+             concat!(
+                 "<!doctype html>\r\n",
+@@ -1269,7 +1266,7 @@ fn inline_module_positions_count_from_the_document_source() {
+             "https://a.test/dir/dep.js",
+             200,
+             &[JS],
+-            b"\n  export function top() { return new Error().stack.split('\\n')[0]; }",
++            b"\n  export function top() { return new Error().stack.split('\\n')[1]; }",
+         );
+         let mut v = view(mock, None);
+         let mut events = settle(&mut v);
+@@ -1288,11 +1285,11 @@ fn inline_module_positions_count_from_the_document_source() {
+         assert_eq!(
+             rest,
+             [
+-                format!("    at <main> ({PAGE}:6:42)\n{NATIVE}"),
+-                "    at top (https://a.test/dir/dep.js:2:34)".to_owned(),
++                format!("Error\n    at <anonymous> ({PAGE}:6:51)\n"),
++                "    at top (https://a.test/dir/dep.js:2:43)".to_owned(),
+                 "EvalError".to_owned(),
+-                format!("error true {PAGE} 10 9"),
+-                format!("    at <main> ({PAGE}:1:13)\n{NATIVE}"),
++                format!("error true {PAGE} 10 18"),
++                format!("Error\n    at <anonymous> ({PAGE}:1:22)\n"),
+             ],
+         );
+     });
+@@ -1315,9 +1312,7 @@ fn inline_modules_under_another_base_url_count_from_their_own_start() {
+         let events = settle(&mut v);
+         assert_eq!(
+             lines(&events),
+-            [format!(
+-                "    at <main> (https://a.test/other/:1:13)\n{NATIVE}"
+-            )]
++            ["Error\n    at <anonymous> (https://a.test/other/:1:22)\n"]
+         );
+     });
+ }
+@@ -1336,14 +1331,14 @@ fn handler_attributes_count_positions_from_the_document_source() {
+                 "  console.log('error', m.includes('late'), f, l, c); return true; };\n",
+                 "document.addEventListener('securitypolicyviolation',\n",
+                 "  e => console.log('csp', e.lineNumber, e.columnNumber));</script>\n",
+-                "<b>\u{e9}</b> <button id=a onclick=\"console.log(new Error().stack.split('\\n')[0])\"></button>\n",
++                "<b>\u{e9}</b> <button id=a onclick=\"console.log(new Error().stack.split('\\n')[1])\"></button>\n",
+                 "<button id=b onclick=\"\n",
+                 "  try { eval('1') } catch (e) { console.log(e.name) }\n",
+                 "  throw new Error('late')\"></button>\n",
+-                "<button id=c onclick=\"console.log(new Error().stack.split('\\n')[0])\"></button>\n",
++                "<button id=c onclick=\"console.log(new Error().stack.split('\\n')[1])\"></button>\n",
+                 "<script>document.getElementById('a').click(); document.getElementById('b').click();\n",
+                 "  document.body.insertAdjacentHTML('beforeend',\n",
+-                "    '<button id=d onclick=\"console.log(new Error().stack.split(&quot;\\\\n&quot;)[0])\"></button>');\n",
++                "    '<button id=d onclick=\"console.log(new Error().stack.split(&quot;\\\\n&quot;)[1])\"></button>');\n",
+                 "  document.getElementById('d').click()</script>\n",
+                 "<script src=\"https://b.test/cdn\"></script>\n",
+             ),
+@@ -1363,12 +1358,12 @@ fn handler_attributes_count_positions_from_the_document_source() {
+         assert_eq!(
+             lines(&events),
+             [
+-                format!("    at anonymous ({PAGE}:6:44)"),
++                format!("    at anonymous ({PAGE}:6:53)"),
+                 "EvalError".to_owned(),
+-                format!("error true {PAGE} 9 9"),
+-                // `Function` code: positions inside its own text (after a line feed).
+-                "    at anonymous (unknown at :2:13)".to_owned(),
+-                "    at anonymous (unknown at :2:13)".to_owned(),
++                format!("error true {PAGE} 9 18"),
++                // `Function` code: positions inside its own text, the body on its third line.
++                "    at anonymous (unknown at :3:22)".to_owned(),
++                "    at anonymous (unknown at :3:22)".to_owned(),
+                 // As for the same text in an inline script.
+                 "csp 8 13".to_owned(),
+             ],
+-- 
+2.43.0
+
+
+From 7fac60f646e5e8d304308712a0e819071dc9236a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 11:43:40 +0000
+Subject: [PATCH 4/4] Expect a returned call's own position
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
+---
+ crates/lode-js/tests/function_origins.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/crates/lode-js/tests/function_origins.rs b/crates/lode-js/tests/function_origins.rs
+index 6a13f8f..8d5e1be 100644
+--- a/crates/lode-js/tests/function_origins.rs
++++ b/crates/lode-js/tests/function_origins.rs
+@@ -599,7 +599,7 @@ fn names_and_source_url_comments_cannot_make_a_frame_show_another_url() {
+             b,
+             format!(
+                 "    at inner ({PAGE}:3:124)\n    at m (cross-origin script)\n    \
+-                 at b (lodestone:muted:1:1)\n    at m (https://b.test/cdn.js:9:9) ({PAGE}:3:80)\n    \
++                 at b (lodestone:muted:1:1)\n    at m (https://b.test/cdn.js:9:9) ({PAGE}:3:88)\n    \
+                  at <eval> (unknown at :1:72)\n"
+             )
+         );
+-- 
+2.43.0
+

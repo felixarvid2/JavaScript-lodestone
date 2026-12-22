@@ -42,7 +42,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
           rustup default "$RUST_VERSION"
       # For scripts/checks/check-rust-only.sh, which a test runs.
       - run: sudo apt-get update -q && sudo apt-get install -y -q ripgrep
@@ -65,7 +65,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
           rustup default "$RUST_VERSION"
       - run: cargo test --locked --features gc-stress ${{ matrix.tests }}
 
@@ -78,7 +78,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
           rustup default "$RUST_VERSION"
       - name: Fetch the pinned suite
         run: |
