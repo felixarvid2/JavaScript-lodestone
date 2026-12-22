@@ -124,8 +124,9 @@ impl ModuleLoader for Fixtures {
                 let literal = serde_json::to_string(&text).unwrap_or_default();
                 Ok(ModuleSource::source(format!("export default {literal};")))
             }
+            // The proposal's value: a view of an immutable buffer.
             Some("bytes") => Ok(ModuleSource::source(format!(
-                "export default new Uint8Array({bytes:?});"
+                "export default new Uint8Array(new Uint8Array({bytes:?}).buffer.transferToImmutable());"
             ))),
             Some(kind) => Err(type_error(scope, &format!("unknown module type '{kind}'"))),
         }
