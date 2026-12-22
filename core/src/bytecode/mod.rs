@@ -217,6 +217,55 @@ pub struct EvalEnvironment {
     pub descriptor: Box<[u8]>,
 }
 
+/// A part of a text its holders share: the functions of one script each keep
+/// their range of the script's one text.
+#[derive(Clone)]
+pub struct SourceSlice {
+    text: alloc::rc::Rc<[u8]>,
+    start: usize,
+    end: usize,
+}
+
+impl SourceSlice {
+    /// Bytes `start..end` of `text`, if it has them.
+    pub fn new(text: alloc::rc::Rc<[u8]>, start: usize, end: usize) -> Option<Self> {
+        text.get(start..end)?;
+        Some(SourceSlice { text, start, end })
+    }
+}
+
+impl From<&[u8]> for SourceSlice {
+    fn from(text: &[u8]) -> Self {
+        SourceSlice {
+            start: 0,
+            end: text.len(),
+            text: text.into(),
+        }
+    }
+}
+
+impl core::ops::Deref for SourceSlice {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.text[self.start..self.end]
+    }
+}
+
+impl PartialEq for SourceSlice {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for SourceSlice {}
+
+impl core::fmt::Debug for SourceSlice {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(&**self, f)
+    }
+}
+
 /// Tables needed by the exception paths, diagnostics and dynamic code.
 /// A stripped function can keep its name without allocating any of these.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -234,14 +283,33 @@ pub struct UnitMetadata {
     /// The function's source text, for `Function.prototype.toString`, in
     /// WTF-8 (a lone surrogate of `Function` constructor source is kept as
     /// its three-byte form, as QuickJS's `JS_ToCStringLen2` keeps it).
-    pub source: Option<Box<[u8]>>,
+    pub source: Option<SourceSlice>,
     /// The scopes visible at the unit's direct `eval` calls.
     pub eval_environments: Box<[EvalEnvironment]>,
     /// The atoms a dynamic unit keeps alive ([`CodeUnit::key_atoms`]), set
     /// when it is published; empty for a static unit, whose atoms are
     /// pinned.
     pub atoms: Box<[crate::value::StringId]>,
+    /// What the unit is a stub of, for the embedder's compiler. A stub
+    /// starts with [`Opcode::CompileLazy`], keeps the actual arguments
+    /// ([`flags::ARGUMENTS`], without parameters) and `new.target`
+    /// ([`flags::NEW_TARGET`]), and leaves the receiver as it is
+    /// ([`flags::STRICT`]).
+    pub lazy: Option<LazyCode>,
 }
+
+/// The embedder's description of a function it has not compiled yet; equal
+/// to itself alone.
+#[derive(Clone, Debug)]
+pub struct LazyCode(pub alloc::rc::Rc<dyn core::any::Any>);
+
+impl PartialEq for LazyCode {
+    fn eq(&self, other: &Self) -> bool {
+        alloc::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LazyCode {}
 
 /// A one-based source line and column, from instruction `pc` on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,7 +327,8 @@ impl UnitMetadata {
             || self.definition.is_some()
             || self.source.is_some()
             || !self.eval_environments.is_empty()
-            || !self.atoms.is_empty())
+            || !self.atoms.is_empty()
+            || self.lazy.is_some())
         .then(|| Box::new(self))
     }
 

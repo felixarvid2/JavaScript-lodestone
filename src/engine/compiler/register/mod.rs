@@ -132,29 +132,7 @@ pub(crate) fn lower_script_into(
     runtime: &mut Compiler<'_>,
     script: &UnlinkedFunction,
 ) -> Result<LoweredScript, LowerError> {
-    lower_script_with(runtime, script, TreeCache::default())
-}
-
-/// [`lower_script_into`] for a script the caller no longer needs: each
-/// function's source text moves into its unit instead of being copied.
-pub(crate) fn lower_owned_script_into(
-    runtime: &mut Compiler<'_>,
-    mut script: UnlinkedFunction,
-) -> Result<LoweredScript, LowerError> {
-    let mut sources = Vec::new();
-    script.take_sources(&mut sources);
-    let tree = TreeCache {
-        sources: Some(sources.into_iter()),
-        ..TreeCache::default()
-    };
-    lower_script_with(runtime, &script, tree)
-}
-
-fn lower_script_with(
-    runtime: &mut Compiler<'_>,
-    script: &UnlinkedFunction,
-    mut tree: TreeCache,
-) -> Result<LoweredScript, LowerError> {
+    let mut tree = TreeCache::default();
     // BigInt constants are heap records but not atoms, which the compilation
     // keeps: they stay on the root stack until `instantiate` attaches the
     // constant tables.
@@ -169,6 +147,47 @@ fn lower_script_with(
     })();
     runtime.heap_mut().roots().truncate(mark);
     result
+}
+
+/// Lowers the only child of `root`, the function `stub` stands for, and
+/// instantiates it.
+pub(crate) fn lower_lazy_into(
+    runtime: &mut Compiler<'_>,
+    root: &UnlinkedFunction,
+    stub: &CodeUnit,
+) -> Result<ObjectId, LowerError> {
+    let function = root
+        .constants()
+        .iter()
+        .find_map(|constant| constant.as_child())
+        .ok_or_else(|| LowerError::Internal("a lazy function's tree is empty".into()))?;
+    let mut tree = TreeCache {
+        stub: Some(StubParts {
+            captures: stub.captures.clone(),
+            name: stub.debug_name.clone(),
+            name_atom: stub.name_atom,
+        }),
+        ..TreeCache::default()
+    };
+    let mark = runtime.heap_mut().roots().mark();
+    let result = (|| {
+        let mut constants = FxHashMap::default();
+        // Its captures are its stub's, so nothing reads the layout.
+        let parent = Some(Layout::EMPTY);
+        let root = lower_tree(runtime, &mut tree, function, parent, None, &mut constants)?;
+        let order = runtime.units().tree(root);
+        let tables: Vec<&[CoreValue]> = order.iter().map(|id| constants[id].as_slice()).collect();
+        Ok(runtime.instantiate(root, &tables)?)
+    })();
+    runtime.heap_mut().roots().truncate(mark);
+    result
+}
+
+/// What a function compiled later has from its stub.
+struct StubParts {
+    captures: Box<[Capture]>,
+    name: Box<str>,
+    name_atom: Option<StringId>,
 }
 
 /// What `module` imports, in order.
@@ -352,6 +371,7 @@ fn lower_tree(
     inferred: Option<&JsString>,
     constants: &mut FxHashMap<CodeUnitId, Vec<CoreValue>>,
 ) -> Result<CodeUnitId, LowerError> {
+    let stub = tree.stub.take();
     let mut analysis = tree.analyses.pop().unwrap_or_default();
     analyze_into(function.code(), &mut analysis, &mut tree.analysis_scratch)?;
     let layout = Layout::of(function, &analysis)?;
@@ -371,9 +391,14 @@ fn lower_tree(
         }
     }
     let named = names.iter().map(Option::is_some).collect();
-    let (unit, pool) = lower_function(
+    let (mut unit, pool) = lower_function(
         runtime, tree, function, analysis, layout, parent, children, inferred, named,
     )?;
+    if let Some(stub) = stub {
+        unit.captures = stub.captures;
+        unit.debug_name = stub.name;
+        unit.name_atom = stub.name_atom;
+    }
     let id = runtime.publish(unit)?;
     constants.insert(id, pool);
     Ok(id)
@@ -473,9 +498,8 @@ struct TreeCache {
     analyses: Vec<Analysis>,
     analysis_scratch: analysis::Scratch,
     lowering: LowerScratch,
-    /// Each function's source text moved out of an owned tree, in the order
-    /// the functions lower (children first); `None` copies it from the tree.
-    sources: Option<std::vec::IntoIter<Option<Box<[u8]>>>>,
+    /// Set for the root of a function compiled later.
+    stub: Option<StubParts>,
 }
 
 /// A [`Lowerer`]'s buffers between functions, empty.
@@ -538,6 +562,16 @@ const SPILLED: u32 = 1 << 20;
 const SCRATCH: u32 = 8;
 
 impl Layout {
+    const EMPTY: Layout = Layout {
+        first_local: 1,
+        window_locals: 0,
+        spill: None,
+        temp_base: 1,
+        temp_registers: u32::MAX,
+        first_temp_slot: 0,
+        new_target: None,
+    };
+
     fn of(function: &UnlinkedFunction, analysis: &Analysis) -> Result<Layout, LowerError> {
         let metadata = function.metadata();
         let new_target = uses_new_target(function).then(|| 1 + u32::from(metadata.argument_count));
@@ -1638,6 +1672,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     // ---- function entry ----
 
     fn prologue(&mut self) -> Result<(), LowerError> {
+        if self.function.lazy().is_some() {
+            self.emit(|b| b.op(Opcode::CompileLazy));
+        }
         // An async function returns its promise; the body runs
         // as a resumption from here.
         if self.function.metadata().function_kind == FunctionKind::Async {
@@ -3779,6 +3816,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         if metadata.class_private_brand {
             unit_flags |= flags::BRAND;
         }
+        let lazy = self.function.lazy();
+        if lazy.is_some() {
+            unit_flags |= flags::ARGUMENTS | flags::STRICT;
+        }
         let this_slots = if metadata.constructor_kind == ConstructorKind::Base {
             self.this_keys.len() as u16
         } else {
@@ -3794,15 +3835,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             })?),
             _ => None,
         };
-        let source = match &mut self.tree.sources {
-            Some(sources) => sources.next().flatten(),
-            None => self
-                .function
-                .debug()
-                .and_then(|debug| debug.source.as_deref())
-                .map(Box::from),
-        }
-        .filter(|_| !self.is_script);
+        let source = self
+            .function
+            .debug()
+            .and_then(|debug| debug.source.clone())
+            .filter(|_| !self.is_script);
         let captures = self.captures(parent)?;
         let name = self
             .function
@@ -3853,7 +3890,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             captures,
             name,
             name_atom,
-            length: metadata.defined_argument_count,
+            length: lazy.map_or(metadata.defined_argument_count, |lazy| lazy.length()),
             source,
             filename,
         });
@@ -3867,6 +3904,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             metadata.positions = positions;
             metadata.definition = definition;
             metadata.eval_environments = eval_environments;
+        }
+        if let Some(lazy) = lazy {
+            unit.metadata_mut().lazy =
+                Some(oxide_core::bytecode::LazyCode(std::rc::Rc::clone(lazy) as _));
         }
         let tree = &mut *self.tree;
         tree.analyses.push(self.analysis);

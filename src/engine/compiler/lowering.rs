@@ -1,4 +1,8 @@
 //! Lower resolved IR to verified bytecode and source debug information.
+
+use std::rc::Rc;
+
+use crate::engine::compiler::lazy;
 use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
 use crate::engine::compiler::model::ir::function::FunctionIr;
 use crate::engine::compiler::model::ir::function::FunctionKind;
@@ -42,7 +46,6 @@ use crate::engine::compiler::optimize::{
 };
 use crate::engine::compiler::relocation::relocate_lowered_instruction;
 use crate::engine::value::JsString;
-use crate::engine::value::JsStringError;
 use crate::engine::value::PrimitiveValue as Value;
 use crate::source::QuickJsSourceLocator;
 use crate::source::SourceOffset;
@@ -269,16 +272,30 @@ pub(super) fn lower_unlinked_tree(
         module: _,
         pending_unsupported: _,
         path_scratch: _,
+        lazy,
+        needs_whole: _,
+        part,
     } = tree;
     let source_index = if debug_info == DebugInfoMode::StripDebug {
         None
     } else {
-        Some(
-            QuickJsSourceLocator::from_bytes(source.raw_bytes())
-                .index()
-                .map_err(|error| Error::internal(error.to_string()))?,
-        )
+        let locator = QuickJsSourceLocator::from_bytes(source.raw_bytes());
+        // The lazy functions of the source share the index.
+        let known = lazy.as_ref().and_then(|lazy| lazy.checkpoints.get());
+        Some(match known {
+            Some(checkpoints) => locator.with_checkpoints(Rc::clone(checkpoints)),
+            None => {
+                let index = locator
+                    .index()
+                    .map_err(|error| Error::internal(error.to_string()))?;
+                if let Some(lazy) = &lazy {
+                    let _ = lazy.checkpoints.set(Rc::clone(index.checkpoints()));
+                }
+                index
+            }
+        })
     };
+    let part = part.unwrap_or(0..source.raw_bytes().len());
     // Every function's definition and source sites, located together.
     let located = source_index.as_ref().map(|index| {
         let sites = tree_functions.iter().flat_map(|function| {
@@ -289,7 +306,7 @@ pub(super) fn lower_unlinked_tree(
                     .filter_map(|operation| operation.pc_site),
             )
         });
-        index.locate_all(sites)
+        index.locate_all(part, sites)
     });
     let function_count = tree_functions.len();
     let captured_locals = captured_locals_by_function(&tree_functions)?;
@@ -348,6 +365,16 @@ pub(super) fn lower_unlinked_tree(
                 }
             }
         }
+        let lazy_function = match (function.lazy.take(), &lazy) {
+            (Some(stub), Some(shared)) => Some(lazy::lazy_function(
+                shared,
+                *stub,
+                &function.closure_variables,
+                &function.constants,
+            )?),
+            (None, _) => None,
+            _ => return Err(Error::internal("a stub in a tree without lazy functions")),
+        };
         let argument_definitions = function
             .parameters
             .iter()
@@ -650,7 +677,8 @@ pub(super) fn lower_unlinked_tree(
         )
         .with_parameter_environment(parameter_environment)
         .with_eval_environments(function.eval_environments)
-        .with_name(func_name);
+        .with_name(func_name)
+        .with_lazy(lazy_function);
         lowered[function_id] = Some(match debug {
             Some(debug) => unlinked.with_debug(debug),
             None => unlinked,
@@ -1505,10 +1533,7 @@ fn build_unlinked_debug(
             {
                 return Err(Error::internal("function source range is invalid"));
             }
-            source
-                .try_range_to_raw_bytes(start..end)
-                .map_err(|_| Error::from(JsStringError::OutOfMemory))?
-                .map(Vec::into_boxed_slice)
+            oxide_core::bytecode::SourceSlice::new(source.shared_raw_bytes(), start, end)
                 .ok_or_else(|| Error::internal("function source range is invalid"))
         })
         .transpose()?;
@@ -1591,7 +1616,7 @@ mod tests {
             let offsets = std::iter::once(definition).chain(sites.iter().flatten().copied());
             build_unlinked_debug(
                 source,
-                &index.locate_all(offsets),
+                &index.locate_all(0..usize::MAX, offsets),
                 JsString::from_static("cache.js"),
                 definition,
                 range,
@@ -1656,7 +1681,7 @@ mod tests {
         let error = build(&source, &locator, offset(9), None, &[Some(offset(1))]).unwrap_err();
         assert_eq!(error.message(), "source offset is out of bounds");
         // An offset the table does not hold is located through the index.
-        let located = locator.locate_all(Vec::new());
+        let located = locator.locate_all(0..usize::MAX, Vec::new());
         assert_eq!(located.locate(offset(3)), Ok(LineColumn::new(0, 2)));
         assert_eq!(
             located.locate(offset(1)),

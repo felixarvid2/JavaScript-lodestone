@@ -2,6 +2,8 @@
 
 use std::error::Error;
 use std::fmt;
+use std::ops::Range;
+use std::rc::Rc;
 
 /// A byte offset into the original UTF-8 source buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -125,10 +127,18 @@ impl<'source> QuickJsSourceLocator<'source> {
             position = advance_position(position, chunk)?;
             checkpoints.push(position);
         }
-        Ok(QuickJsSourceIndex {
+        Ok(self.with_checkpoints(checkpoints.into()))
+    }
+
+    /// The index of a source indexed before.
+    pub(crate) fn with_checkpoints(
+        self,
+        checkpoints: Rc<[LineColumn]>,
+    ) -> QuickJsSourceIndex<'source> {
+        QuickJsSourceIndex {
             locator: self,
             checkpoints,
-        })
+        }
     }
 }
 
@@ -141,10 +151,14 @@ const SOURCE_CHECKPOINT_BYTES: usize = 256;
 #[derive(Debug)]
 pub struct QuickJsSourceIndex<'source> {
     locator: QuickJsSourceLocator<'source>,
-    checkpoints: Vec<LineColumn>,
+    checkpoints: Rc<[LineColumn]>,
 }
 
 impl<'source> QuickJsSourceIndex<'source> {
+    pub(crate) fn checkpoints(&self) -> &Rc<[LineColumn]> {
+        &self.checkpoints
+    }
+
     pub fn locate(&self, offset: SourceOffset) -> Result<LineColumn, DebugMetadataError> {
         self.locate_byte_offset(offset.as_usize())
     }
@@ -164,18 +178,23 @@ impl<'source> QuickJsSourceIndex<'source> {
 
     /// Locate every offset in `offsets` in one forward pass: each source
     /// byte is scanned at most once, however the offsets are ordered. The
-    /// offsets are kept as one bit per source byte, so collecting them is
-    /// linear and [`QuickJsLocatedOffsets::locate`] takes constant time.
+    /// offsets are kept as one bit per byte of `range`, the part of the
+    /// source they are in, so collecting them is linear and
+    /// [`QuickJsLocatedOffsets::locate`] takes constant time.
     pub(crate) fn locate_all(
         &self,
+        range: Range<usize>,
         offsets: impl IntoIterator<Item = SourceOffset>,
     ) -> QuickJsLocatedOffsets<'_, 'source> {
-        let len = self.locator.source.len();
-        let mut words = vec![0_u64; len / 64 + 1];
+        let end = range.end.min(self.locator.source.len());
+        let first = range.start.min(end) / 64;
+        let mut words = vec![0_u64; end / 64 + 1 - first];
         for offset in offsets {
             let offset = offset.as_usize();
-            if offset <= len {
-                words[offset / 64] |= 1 << (offset % 64);
+            if offset <= end
+                && let Some(word) = (offset / 64).checked_sub(first)
+            {
+                words[word] |= 1 << (offset % 64);
             }
         }
         let mut cursor = self.cursor();
@@ -186,7 +205,7 @@ impl<'source> QuickJsSourceIndex<'source> {
             ranks.push(positions.len());
             let mut bits = word;
             while bits != 0 {
-                let offset = word_index * 64 + bits.trailing_zeros() as usize;
+                let offset = (first + word_index) * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 let at = positions.len();
                 positions.push(cursor.locate_byte_offset(offset).unwrap_or_else(|error| {
@@ -197,6 +216,7 @@ impl<'source> QuickJsSourceIndex<'source> {
         }
         QuickJsLocatedOffsets {
             index: self,
+            first,
             words,
             ranks,
             positions,
@@ -264,6 +284,8 @@ impl QuickJsSourceCursor<'_, '_> {
 /// An offset outside the set is located through the index.
 pub(crate) struct QuickJsLocatedOffsets<'index, 'source> {
     index: &'index QuickJsSourceIndex<'source>,
+    /// The word of source offsets `words` starts with.
+    first: usize,
     /// One bit per source byte offset: set for the located offsets.
     words: Vec<u64>,
     /// The located offsets before each word of `words`.
@@ -278,14 +300,14 @@ impl QuickJsLocatedOffsets<'_, '_> {
     pub(crate) fn locate(&self, offset: SourceOffset) -> Result<LineColumn, DebugMetadataError> {
         let byte_offset = offset.as_usize();
         let bit = 1_u64 << (byte_offset % 64);
-        let Some(&word) = self
-            .words
-            .get(byte_offset / 64)
-            .filter(|&&word| word & bit != 0)
+        let Some((at, &word)) = (byte_offset / 64)
+            .checked_sub(self.first)
+            .and_then(|at| Some((at, self.words.get(at)?)))
+            .filter(|&(_, &word)| word & bit != 0)
         else {
             return self.index.locate(offset);
         };
-        let at = self.ranks[byte_offset / 64] + (word & (bit - 1)).count_ones() as usize;
+        let at = self.ranks[at] + (word & (bit - 1)).count_ones() as usize;
         match self.errors.binary_search_by_key(&at, |&(at, _)| at) {
             Ok(error) => Err(self.errors[error].1),
             Err(_) => Ok(self.positions[at]),
@@ -298,20 +320,23 @@ fn advance_position(
     mut position: LineColumn,
     bytes: &[u8],
 ) -> Result<LineColumn, DebugMetadataError> {
-    for &byte in bytes {
-        if byte == b'\n' {
-            position.line = position
-                .line
-                .checked_add(1)
-                .ok_or(DebugMetadataError::LineOrColumnOverflow)?;
-            position.column = 0;
-        } else if byte & 0xc0 != 0x80 {
-            position.column = position
-                .column
-                .checked_add(1)
-                .ok_or(DebugMetadataError::LineOrColumnOverflow)?;
-        }
+    let overflow = DebugMetadataError::LineOrColumnOverflow;
+    let count = |counted: usize| u32::try_from(counted).map_err(|_| overflow);
+    let mut last_line = bytes;
+    if let Some(newline) = bytes.iter().rposition(|&byte| byte == b'\n') {
+        let lines = bytes.iter().filter(|&&byte| byte == b'\n').count();
+        position.line = position.line.checked_add(count(lines)?).ok_or(overflow)?;
+        position.column = 0;
+        last_line = &bytes[newline + 1..];
     }
+    let columns = last_line
+        .iter()
+        .filter(|&&byte| byte & 0xc0 != 0x80)
+        .count();
+    position.column = position
+        .column
+        .checked_add(count(columns)?)
+        .ok_or(overflow)?;
     Ok(position)
 }
 
@@ -385,7 +410,7 @@ mod tests {
         ] {
             let index = QuickJsSourceIndex {
                 locator: QuickJsSourceLocator::from_bytes(bytes),
-                checkpoints: vec![position],
+                checkpoints: vec![position].into(),
             };
             let mut cursor = index.cursor();
             assert_eq!(cursor.locate_byte_offset(0), Ok(position));

@@ -1230,6 +1230,13 @@ impl Heap {
         CodeUnitId(self.payloads.bytecode.get(bytecode.0).unit)
     }
 
+    /// Exchanges what two bytecode records hold.
+    pub(crate) fn swap_bytecode(&mut self, a: BytecodeId, b: BytecodeId) {
+        let record = *self.payloads.bytecode.get(a.0);
+        let other = core::mem::replace(self.payloads.bytecode.get_mut(b.0), record);
+        *self.payloads.bytecode.get_mut(a.0) = other;
+    }
+
     pub fn bytecode_constants(&self, bytecode: BytecodeId) -> &[Value] {
         let record = self.payloads.bytecode.get(bytecode.0);
         &self.values.slice(record.constants)[..record.constant_count as usize]

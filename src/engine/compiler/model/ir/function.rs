@@ -15,6 +15,7 @@ use crate::engine::code::function::metadata::FunctionKind as BytecodeFunctionKin
 use crate::engine::code::function::metadata::ParameterDefaultSource;
 use crate::engine::compiler::EVAL_RET_LOCAL_NAME;
 use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+use crate::engine::compiler::lazy;
 use crate::engine::compiler::lexer::Span;
 use crate::engine::compiler::model::bindings::BindingId;
 use crate::engine::compiler::model::bindings::BindingKind;
@@ -77,6 +78,8 @@ pub(in crate::engine::compiler) struct IrParameterPatternBinding {
 
 #[derive(Debug)]
 pub(in crate::engine::compiler) struct FunctionIr {
+    /// Set for the stub of a function that is not compiled yet.
+    pub(in crate::engine::compiler) lazy: Option<Box<lazy::LazyStub>>,
     /// Completed body boundary, retained for suspension metadata validation.
     pub(in crate::engine::compiler) body_parsed: bool,
     /// Parent function plus the scope which was current at this function's
@@ -434,6 +437,7 @@ impl FunctionIr {
             });
         }
         let mut function = Self {
+            lazy: None,
             body_parsed: false,
             parent,
             kind,
@@ -788,4 +792,11 @@ pub(in crate::engine::compiler) struct FunctionTree<'source> {
     pub(in crate::engine::compiler) pending_unsupported: Option<Error>,
     /// A buffer identifier resolution reuses for ancestor paths.
     pub(in crate::engine::compiler) path_scratch: Vec<FunctionId>,
+    /// What the tree's lazy functions share, when it may have some.
+    pub(in crate::engine::compiler) lazy: Option<std::rc::Rc<lazy::LazySource>>,
+    /// Whether a stub reads a name it cannot capture: the source is to be
+    /// compiled again without stubs.
+    pub(in crate::engine::compiler) needs_whole: bool,
+    /// The part of the source the tree is made from, if not all of it.
+    pub(in crate::engine::compiler) part: Option<std::ops::Range<usize>>,
 }

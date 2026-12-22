@@ -11,6 +11,7 @@ use crate::engine::value::{JsString, JsStringError, decode_quickjs_utf8};
 use std::collections::TryReserveError;
 use std::iter::FusedIterator;
 use std::ops::Range;
+use std::rc::Rc;
 
 const HIGH_SURROGATE_START: u16 = 0xd800;
 const LOW_SURROGATE_END: u16 = 0xdfff;
@@ -56,8 +57,8 @@ impl SurrogateMarker {
 pub struct SourceText {
     /// Present only when carrier substitution made `carrier.as_bytes()` differ
     /// from the original input.
-    raw: Option<Box<[u8]>>,
-    carrier: Box<str>,
+    raw: Option<Rc<[u8]>>,
+    carrier: Rc<str>,
     surrogates: Box<[SurrogateMarker]>,
     invalid_bytes: Box<[u32]>,
 }
@@ -79,6 +80,27 @@ pub struct SourceTextUtf16Units<'a> {
     surrogates: &'a [SurrogateMarker],
     marker_index: usize,
     pending_low_surrogate: Option<u16>,
+}
+
+/// The most units read without the String length check.
+const PLAIN_UNITS: usize = 1 << 28;
+
+/// `units` as text, if they are well formed and there is room for it.
+fn plain_text(units: &[u16]) -> Option<String> {
+    let ascii = units.iter().fold(0, |seen, &unit| seen | unit) < 0x80;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(units.len()).ok()?;
+    if ascii {
+        bytes.extend(units.iter().map(|&unit| unit as u8));
+        return String::from_utf8(bytes).ok();
+    }
+    let mut text = String::from_utf8(bytes).ok()?;
+    for char in char::decode_utf16(units.iter().copied()) {
+        let char = char.ok()?;
+        text.try_reserve(char.len_utf8()).ok()?;
+        text.push(char);
+    }
+    Some(text)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -121,10 +143,11 @@ impl SourceText {
         // Well-formed UTF-8 has no surrogate or malformed sequence, so it is
         // its own carrier.
         if let Ok(text) = std::str::from_utf8(source) {
-            carrier.push_str(text);
+            // The reservation was only to see that the text has room.
+            drop(carrier);
             let result = Self {
                 raw: None,
-                carrier: carrier.into_boxed_str(),
+                carrier: text.into(),
                 surrogates: Box::default(),
                 invalid_bytes: Box::default(),
             };
@@ -182,11 +205,11 @@ impl SourceText {
             raw.try_reserve_exact(source.len())
                 .map_err(|_| JsStringError::OutOfMemory)?;
             raw.extend_from_slice(source);
-            Some(raw.into_boxed_slice())
+            Some(raw.into())
         };
         let result = Self {
             raw,
-            carrier: carrier.into_boxed_str(),
+            carrier: carrier.into(),
             surrogates: surrogates.into_boxed_slice(),
             invalid_bytes: invalid_bytes.into_boxed_slice(),
         };
@@ -213,8 +236,18 @@ impl SourceText {
     ///
     /// # Errors
     /// Propagates the QuickJS String length limit and allocation errors.
-    pub fn try_from_utf16(units: impl IntoIterator<Item = u16>) -> Result<Self, JsStringError> {
-        let source = JsString::try_from_utf16(units)?;
+    pub fn try_from_utf16(units: &[u16]) -> Result<Self, JsStringError> {
+        if units.len() <= PLAIN_UNITS
+            && let Some(source) = plain_text(units)
+        {
+            return Ok(Self {
+                raw: None,
+                carrier: source.into(),
+                surrogates: Box::default(),
+                invalid_bytes: Box::default(),
+            });
+        }
+        let source = JsString::try_from_utf16(units.iter().copied())?;
         Self::try_from_js_string(&source)
     }
 
@@ -226,6 +259,15 @@ impl SourceText {
     #[must_use]
     pub fn raw_bytes(&self) -> &[u8] {
         self.raw.as_deref().unwrap_or(self.carrier.as_bytes())
+    }
+
+    /// [`Self::raw_bytes`], shared.
+    #[must_use]
+    pub fn shared_raw_bytes(&self) -> Rc<[u8]> {
+        match &self.raw {
+            Some(raw) => Rc::clone(raw),
+            None => Rc::clone(&self.carrier).into(),
+        }
     }
 
     #[must_use]
@@ -614,7 +656,7 @@ mod tests {
     fn valid_surrogate_pairs_become_scalars_and_lone_neighbors_remain_marked() {
         let units = [0xd800, 0xd83d, 0xde80, 0xdc00, 0xdbff, 0xdfff];
         let original = JsString::try_from_utf16(units).unwrap();
-        let source = SourceText::try_from_utf16(units).unwrap();
+        let source = SourceText::try_from_utf16(&units).unwrap();
 
         assert_eq!(source.carrier().chars().count(), 4);
         assert_eq!(
@@ -640,7 +682,7 @@ mod tests {
     #[test]
     fn semantic_slices_recover_original_units_and_wtf8() {
         let units = [0x61, 0xd800, 0x62, 0xe000, 0xd83d, 0xde80, 0xdc00, 0x63];
-        let source = SourceText::try_from_utf16(units).unwrap();
+        let source = SourceText::try_from_utf16(&units).unwrap();
         let slice = source.slice(1..15).unwrap();
 
         assert_eq!(slice.base_byte_offset(), 1);

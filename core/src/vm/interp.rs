@@ -1220,7 +1220,8 @@ fn make_closure(
     index: u32,
 ) -> Result<Value, Throw> {
     let child = cx.heap.bytecode_child(frame.bytecode, index);
-    let child_unit = cx.unit(unit.children[index as usize]);
+    // Not `unit.children`'s, which a stub's code can have replaced.
+    let child_unit = cx.unit(cx.heap.bytecode_unit(child));
     let mark = cx.heap.roots().mark();
     let result = (|| {
         let scope = if child_unit.captures.is_empty() {
@@ -1400,9 +1401,8 @@ pub(crate) fn closure_over_captures(
         .heap
         .function_bytecode(root)
         .expect("a bytecode function");
-    let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
     let child = cx.heap.bytecode_child(bytecode, index);
-    let child_unit = cx.unit(unit.children[index as usize]);
+    let child_unit = cx.unit(cx.heap.bytecode_unit(child));
     let mark = cx.heap.roots().mark();
     let result = (|| {
         let scope = if child_unit.captures.is_empty() {
@@ -3170,7 +3170,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     Opcode::Throw => Err(Throw(reg!(insn.a))),
 
                     // ---- suspension, out of line ----
-                    Opcode::InitialYield
+                    Opcode::CompileLazy
+                    | Opcode::InitialYield
                     | Opcode::AsyncStart
                     | Opcode::Yield
                     | Opcode::YieldStar
@@ -3573,7 +3574,42 @@ enum Returned {
     Resume(Resume),
 }
 
-/// The suspension opcodes. Each saves the running frame into its activation
+/// `CompileLazy`: the running frame, a stub's, becomes one over the code the
+/// stub stands for, at its start.
+#[cold]
+#[inline(never)]
+fn enter_compiled(cx: &mut Cx<'_>, frame: &Frame, stub: &CodeUnit) -> Result<Returned, Throw> {
+    let (base, argc) = (frame.base as usize, frame.argc as usize);
+    super::compile::compile_stub(cx, frame.bytecode, stub, frame.unit.is_dynamic())?;
+    let id = cx.heap.bytecode_unit(frame.bytecode);
+    let unit = cx.unit(id);
+    let vm = &mut cx.heap.vm;
+    vm.frames.last_mut().expect("the stub's frame").unit = id;
+    let this = vm.registers[base];
+    let new_target = vm.registers[base + 1];
+    // The arguments, kept above the stub's registers, return to where the
+    // call put them.
+    let arguments = base + stub.register_count as usize;
+    vm.registers
+        .copy_within(arguments..arguments + argc, base + 1);
+    match prepare_frame_slow(cx, &unit, base, argc, this, frame.function) {
+        Ok(end) => {
+            cx.heap.vm.top = end;
+            write_new_target(cx, base, &unit, new_target);
+            Ok(Returned::Resume(Resume {
+                pc: 0,
+                dst: frame.base,
+                value: cx.heap.vm.registers[base],
+            }))
+        }
+        Err(throw) => {
+            let promise = entry_failed(cx, &unit, throw, false)?;
+            Ok(finish_return(cx, promise))
+        }
+    }
+}
+
+/// The suspension opcodes, and `CompileLazy`. Each saves the running frame into its activation
 /// record and leaves it: `InitialYield` returns the new generator to the
 /// caller, `AsyncStart` runs the body and returns the promise, `Yield`,
 /// `YieldStar` and `Await` leave the nested loop of the resumption (their frame
@@ -3589,6 +3625,7 @@ fn suspend_op(
     use super::suspend;
     use crate::heap::object::InternalTag;
     match insn.op {
+        Opcode::CompileLazy => enter_compiled(cx, frame, unit),
         Opcode::InitialYield => {
             let asynchronous = unit.has(flags::ASYNC);
             let prototype = suspend::generator_prototype(cx, frame.function, asynchronous)?;

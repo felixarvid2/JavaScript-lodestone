@@ -539,6 +539,10 @@ opcodes! {
     /// Explicit resource management, `imm` a [`dispose`] form over the
     /// registers `a` and `b`.
     Dispose: ABInt,
+    /// The start of a stub ([`UnitMetadata::lazy`](super::UnitMetadata)):
+    /// compiles the function, puts its unit in the stub's place and enters
+    /// it with the call's own window.
+    CompileLazy: None,
 }
 
 /// The forms of [`Opcode::Dispose`].

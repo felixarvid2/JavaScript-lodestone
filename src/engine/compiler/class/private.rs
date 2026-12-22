@@ -364,6 +364,8 @@ mod tests {
             pending_unsupported: None,
             lookahead: Default::default(),
             stack_guard: crate::engine::compiler::stack_guard::ParserStackGuard::new(),
+            lazy: None,
+            whole_first: false,
         };
         parser.push_scope(ScopeKind::ClassPrivate);
         parser

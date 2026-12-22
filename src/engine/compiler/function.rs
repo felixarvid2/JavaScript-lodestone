@@ -4,6 +4,7 @@ use crate::engine::compiler::parser::diagnostics::source_offset;
 use crate::engine::api::error::Error;
 use crate::engine::code::bytecode::{DefineMethodKind, Instruction};
 use crate::engine::code::function::metadata::FunctionKind as BytecodeFunctionKind;
+use crate::engine::compiler::lazy::LazyKind;
 use crate::engine::compiler::lexer::Identifier;
 use crate::engine::compiler::lexer::LexContext;
 use crate::engine::compiler::lexer::Punctuator;
@@ -33,20 +34,20 @@ pub(super) struct FunctionDefinitionHeader<'source> {
     pub(super) span: Span,
     pub(super) name: Option<(Identifier<'source>, Span)>,
     pub(super) execution_kind: BytecodeFunctionKind,
-    parent_context: LexContext,
+    pub(super) parent_context: LexContext,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FunctionDefinitionOptions {
-    kind: FunctionKind,
-    execution_kind: BytecodeFunctionKind,
-    private_name_binding: bool,
-    class_constructor: bool,
-    derived_class_constructor: bool,
-    reject_duplicate_parameters: bool,
-    allow_trailing_parameter_comma: bool,
-    object_method_kind: Option<DefineMethodKind>,
-    accessor_parameter_count: Option<usize>,
+pub(super) struct FunctionDefinitionOptions {
+    pub(super) kind: FunctionKind,
+    pub(super) execution_kind: BytecodeFunctionKind,
+    pub(super) private_name_binding: bool,
+    pub(super) class_constructor: bool,
+    pub(super) derived_class_constructor: bool,
+    pub(super) reject_duplicate_parameters: bool,
+    pub(super) allow_trailing_parameter_comma: bool,
+    pub(super) object_method_kind: Option<DefineMethodKind>,
+    pub(super) accessor_parameter_count: Option<usize>,
 }
 
 impl FunctionDefinitionOptions {
@@ -395,7 +396,7 @@ impl<'source> Parser<'source> {
         )
     }
 
-    fn parse_function_definition_tail_with_options(
+    pub(super) fn parse_function_definition_tail_with_options(
         &mut self,
         header: FunctionDefinitionHeader<'source>,
         options: FunctionDefinitionOptions,
@@ -410,6 +411,31 @@ impl<'source> Parser<'source> {
             return Err(Error::internal(
                 "function header and definition execution kinds disagree",
             ));
+        }
+        let lazy = self.lazy_function_ahead(
+            function_span,
+            parent_context,
+            options,
+            function_name_token.as_ref().map(|(identifier, span)| {
+                (
+                    identifier.raw,
+                    span.start.byte_offset,
+                    identifier.has_escape || identifier.keyword_hint.is_some(),
+                )
+            }),
+        );
+        if let Some(body) = lazy {
+            let name = function_name_token.as_ref().map(|(_, span)| span.start);
+            let kind = LazyKind::Function { options, name };
+            let child = self.parse_lazy_function(&body, kind, function_span, parent_context)?;
+            let name = function_name_token
+                .map(|(identifier, span)| (self.intern_identifier(&identifier), span));
+            self.functions[child].function_name = name.map(|(name, _)| name);
+            return Ok(ParsedFunctionDefinition {
+                constant: self.add_constant(IrConstant::Child(child))?,
+                child,
+                name,
+            });
         }
         let parent = self.current_function;
         let parent_strict = self.functions[parent].strict;

@@ -468,7 +468,7 @@ fn read_unit(
     let line = reader.u32()?;
     let column = reader.u32()?;
     let source = reader.blob()?;
-    let source = (!source.is_empty()).then(|| Box::from(source));
+    let source = (!source.is_empty()).then(|| crate::bytecode::SourceSlice::from(source));
 
     let code = stream.read(reader, keys)?;
     if ic_count as usize > code.len() || flags & !((flags::EVAL << 1) - 1) != 0 {
@@ -530,6 +530,7 @@ fn read_unit(
             source,
             eval_environments: eval_environments.into(),
             atoms: Box::new([]),
+            lazy: None,
         }
         .into_optional(),
     };

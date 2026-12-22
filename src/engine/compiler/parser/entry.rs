@@ -1,5 +1,7 @@
 //! Root compilation and consuming parser completion.
 
+use std::rc::Rc;
+
 use crate::engine::api::error::Error;
 use crate::engine::code::function::metadata::EvalCallerProfile;
 use crate::engine::code::function::metadata::EvalCallerVariableTarget;
@@ -8,9 +10,11 @@ use crate::engine::code::function::metadata::EvalRootBinding;
 use crate::engine::code::function::metadata::FunctionKind as BytecodeFunctionKind;
 use crate::engine::compiler::EvalCompileContext;
 
+use crate::engine::compiler::lazy::LazySource;
 use crate::engine::compiler::lexer::LexContext;
 use crate::engine::compiler::lexer::Lexer;
 use crate::engine::compiler::lexer::LexerOptions;
+use crate::engine::compiler::lexer::Position;
 use crate::engine::compiler::model::ir::function::FunctionIrOptions;
 use crate::engine::compiler::model::ir::function::FunctionKind;
 use crate::engine::compiler::model::ir::function::FunctionSourceInfo;
@@ -34,38 +38,14 @@ impl<'source> Parser<'source> {
         source: &'source str,
         filename: JsString,
     ) -> Result<FunctionTree<'source>, Error> {
-        Self::parse_root(source, None, filename, RootCompileContext::Script)
+        Self::parse_root(source, None, filename, RootCompileContext::Script, None)
     }
 
     pub(in crate::engine::compiler) fn parse_module(
         source: &'source str,
         filename: JsString,
     ) -> Result<FunctionTree<'source>, Error> {
-        Self::parse_root(source, None, filename, RootCompileContext::Module)
-    }
-
-    pub(in crate::engine::compiler) fn parse_module_source(
-        source: &'source SourceText,
-        filename: JsString,
-    ) -> Result<FunctionTree<'source>, Error> {
-        Self::parse_root(
-            source.carrier(),
-            Some(source),
-            filename,
-            RootCompileContext::Module,
-        )
-    }
-
-    pub(in crate::engine::compiler) fn parse_script_source(
-        source: &'source SourceText,
-        filename: JsString,
-    ) -> Result<FunctionTree<'source>, Error> {
-        Self::parse_root(
-            source.carrier(),
-            Some(source),
-            filename,
-            RootCompileContext::Script,
-        )
+        Self::parse_root(source, None, filename, RootCompileContext::Module, None)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -74,20 +54,22 @@ impl<'source> Parser<'source> {
         filename: JsString,
         context: EvalCompileContext,
     ) -> Result<FunctionTree<'source>, Error> {
-        Self::parse_root(source, None, filename, RootCompileContext::Eval(context))
-    }
-
-    pub(in crate::engine::compiler) fn parse_eval_source(
-        source: &'source SourceText,
-        filename: JsString,
-        context: EvalCompileContext,
-    ) -> Result<FunctionTree<'source>, Error> {
         Self::parse_root(
-            source.carrier(),
-            Some(source),
+            source,
+            None,
             filename,
             RootCompileContext::Eval(context),
+            None,
         )
+    }
+
+    pub(in crate::engine::compiler) fn parse_source(
+        source: &'source SourceText,
+        filename: JsString,
+        context: RootCompileContext,
+        lazy: Option<Rc<LazySource>>,
+    ) -> Result<FunctionTree<'source>, Error> {
+        Self::parse_root(source.carrier(), Some(source), filename, context, lazy)
     }
 
     pub(in crate::engine::compiler) fn parse_root(
@@ -95,8 +77,28 @@ impl<'source> Parser<'source> {
         source_text: Option<&'source SourceText>,
         filename: JsString,
         context: RootCompileContext,
+        lazy: Option<Rc<LazySource>>,
     ) -> Result<FunctionTree<'source>, Error> {
+        let mut parser = Self::root(source, source_text, context, None)?;
+        parser.lazy = lazy;
+        if parser.module.is_some() {
+            parser.parse_module_body()?;
+        } else {
+            parser.parse_script_body()?;
+        }
+        parser.into_tree(source_text, filename)
+    }
+
+    /// A parser at the start of a root's body, or at `start` in it.
+    pub(in crate::engine::compiler) fn root(
+        source: &'source str,
+        source_text: Option<&'source SourceText>,
+        context: RootCompileContext,
+        start: Option<Position>,
+    ) -> Result<Self, Error> {
         validate_source_length(source.len())?;
+        let function_constructor =
+            matches!(&context, RootCompileContext::Eval(context) if context.function_constructor);
         let is_module = matches!(&context, RootCompileContext::Module);
         let (
             root_kind,
@@ -180,6 +182,9 @@ impl<'source> Parser<'source> {
             Some(source) => Lexer::with_source_text(source, lexer_options),
             None => Lexer::with_options(source, lexer_options),
         };
+        if let Some(start) = start {
+            lexer.seek(start);
+        }
         let first_token = lexer.next_token().map_err(lex_error)?;
         let source_span = first_token.span;
         // Resolution and lowering read these names back through `lookup`, so
@@ -244,6 +249,8 @@ impl<'source> Parser<'source> {
             pending_unsupported: None,
             lookahead: Default::default(),
             stack_guard: crate::engine::compiler::stack_guard::ParserStackGuard::new(),
+            lazy: None,
+            whole_first: function_constructor,
             module: is_module.then(module::IrModule::default),
             module_declaration_export: ModuleDeclarationExport::None,
             module_declaration_export_target: None,
@@ -273,11 +280,16 @@ impl<'source> Parser<'source> {
         parser.relex_current_with_strict(strict)?;
         parser.functions[0].strict = strict;
         parser.functions[0].arguments_forbidden = arguments_forbidden;
-        if is_module {
-            parser.parse_module_body()?;
-        } else {
-            parser.parse_script_body()?;
-        }
+        Ok(parser)
+    }
+
+    pub(in crate::engine::compiler) fn into_tree(
+        self,
+        source_text: Option<&'source SourceText>,
+        filename: JsString,
+    ) -> Result<FunctionTree<'source>, Error> {
+        let parser = self;
+        let source = parser.lexer.source();
         Ok(FunctionTree {
             functions: parser
                 .functions
@@ -293,6 +305,9 @@ impl<'source> Parser<'source> {
             module: parser.module,
             pending_unsupported: parser.pending_unsupported,
             path_scratch: Vec::new(),
+            lazy: parser.lazy,
+            needs_whole: false,
+            part: None,
         })
     }
 }

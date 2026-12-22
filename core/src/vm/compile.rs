@@ -22,7 +22,7 @@ use crate::bytecode::{CodeStore, CodeUnit, CodeUnitId, Units, ValidateError, val
 use crate::heap::hash::FxHashMap;
 use crate::heap::{AtomMode, BytecodeTemplate, Heap, HeapError};
 use crate::runtime::{Intrinsic, Realm};
-use crate::value::{ObjectId, Value};
+use crate::value::{BytecodeId, ObjectId, Value};
 
 /// The code store and where a compilation publishes.
 enum Store<'a> {
@@ -408,6 +408,13 @@ pub enum CompileKind<'s> {
     /// [`descriptor`](crate::bytecode::EvalEnvironment): the root's first
     /// captures are that environment's.
     DirectEval(&'s [u8]),
+    /// The function `code` describes, whose captures, name and length are
+    /// those of its stub: the result is a function over its unit. The
+    /// request has no source.
+    Lazy {
+        code: &'s crate::bytecode::LazyCode,
+        stub: &'s CodeUnit,
+    },
 }
 
 /// A compilation request.
@@ -513,6 +520,44 @@ pub(crate) fn compile_named(
     );
     match result {
         Ok(function) => Ok(function),
+        Err(failure) => Err(throw_failure(cx, failure)),
+    }
+}
+
+/// Compiles the function `bytecode` is the stub of, and puts its code in the
+/// record's place: every closure over the record then runs it. The code goes
+/// where the stub is.
+pub(crate) fn compile_stub(
+    cx: &mut Cx<'_>,
+    bytecode: BytecodeId,
+    stub: &CodeUnit,
+    dynamic: bool,
+) -> Result<(), Throw> {
+    let compile = cx.host.compile.expect("the compiler that made the stub");
+    let code = stub.metadata().and_then(|metadata| metadata.lazy.as_ref());
+    let code = code.expect("a stub's function");
+    let bytes = stub.source().map_or(0, <[u8]>::len) * SOURCE_BYTES;
+    error::scratch(cx, bytes, &[])?;
+    cx.heap.vm.work(bytes);
+    let request = CompileRequest {
+        source: &[],
+        kind: CompileKind::Lazy { code, stub },
+        filename: "",
+    };
+    let mut compiler = if dynamic {
+        Compiler::new(cx.heap, cx.static_code, cx.realm)
+    } else {
+        Compiler::late(cx.heap, cx.static_code, cx.realm)
+    };
+    let result = compile(&mut compiler, &request);
+    drop(compiler);
+    match result {
+        Ok(function) => {
+            let compiled = cx.heap.function_bytecode(function);
+            cx.heap
+                .swap_bytecode(bytecode, compiled.expect("a bytecode function"));
+            Ok(())
+        }
         Err(failure) => Err(throw_failure(cx, failure)),
     }
 }
@@ -701,6 +746,9 @@ pub(crate) fn function_source(cx: &Cx<'_>, function: ObjectId) -> Option<Vec<u16
 /// sequence gives one U+FFFD, skipping its continuation bytes, the next
 /// byte and that byte's continuation bytes.
 fn wtf8_units(bytes: &[u8]) -> Vec<u16> {
+    if bytes.is_ascii() {
+        return bytes.iter().map(|&byte| u16::from(byte)).collect();
+    }
     let continuation = |byte: u8| (0x80..0xc0).contains(&byte);
     let mut units = Vec::with_capacity(bytes.len());
     let mut index = 0;
