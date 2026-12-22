@@ -1,16 +1,23 @@
 //! Error objects the loop and the natives throw: an ordinary object flagged
 //! `ERROR`, with the kind's prototype and an own `message`; `name` lives on the
-//! prototype. Each carries QuickJS's `stack` backtrace.
+//! prototype. Each keeps QuickJS's backtrace text, captured when it is made,
+//! under a private key that the `Error.prototype.stack` accessor reads.
 
-use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
+use alloc::{
+    borrow::{Cow, ToOwned},
+    format,
+    string::String,
+    vec::Vec,
+};
 use core::fmt::Write;
 
 use super::embedder::ShownFile;
 use super::{Cx, Throw, frame_flags};
-use crate::heap::HeapError;
+use crate::heap::atom::PropertyKey;
+use crate::heap::{Heap, HeapError};
 use crate::runtime::{Intrinsic, Names, Realm};
 use crate::shape::PropertyFlags;
-use crate::value::{ObjectId, Value};
+use crate::value::{ObjectId, StringId, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
@@ -121,7 +128,7 @@ pub(crate) fn new_error_at(
     result
 }
 
-/// An error object of `kind` with neither message nor `stack`: QuickJS's
+/// An error object of `kind` with neither message nor backtrace: QuickJS's
 /// internal `AggregateError` of `Promise.any`, made by
 /// `JS_NewObjectProtoClass` without a backtrace.
 pub(crate) fn new_bare_error(cx: &mut Cx<'_>, kind: ErrorKind) -> Result<Value, HeapError> {
@@ -174,19 +181,23 @@ pub(crate) fn new_suppressed(
     Ok(Value::object(object))
 }
 
-/// Most frames a backtrace lists.
-const BACKTRACE_FRAMES: usize = 64;
+/// The lines a backtrace lists at most while `Error.stackTraceLimit` is not
+/// a number (V8 takes 10; this keeps what QuickJS-shaped code expects).
+pub(crate) const STACK_TRACE_LIMIT: usize = 64;
+
+/// The largest `Error.stackTraceLimit` that counts.
+const STACK_TRACE_CAP: f64 = 10_000.0;
 
 /// QuickJS's `build_backtrace`: the bytecode frames, innermost first, as
-/// `    at name (file:line:column)` lines in the own `stack` property of
-/// `object`, which the caller roots. A frame whose current instruction is
-/// unknown (below a re-entry from Rust) has no position.
+/// `    at name (file:line:column)` lines, kept for the `stack` accessor of
+/// the error `object`, which the caller roots. A frame whose current
+/// instruction is unknown has no position.
 ///
 /// A native running (called from the innermost frame) is listed first as
 /// `    at name (native)`, unless `skip_native` (an Error constructor, which
 /// QuickJS's `BACKTRACE_FLAG_SKIP_FIRST_LEVEL` leaves out). When the
 /// innermost frame's instruction is unknown (the loop itself throws), the
-/// loop's unwind fills its position in later ([`locate_first_frame`]).
+/// loop's unwind fills its position in later ([`place_frame`]).
 pub(crate) fn add_stack(
     cx: &mut Cx<'_>,
     object: ObjectId,
@@ -208,17 +219,7 @@ pub(crate) fn add_stack_at(
     location: Option<Location<'_>>,
     omit: usize,
 ) -> Result<(), HeapError> {
-    let mut text = String::new();
-    let embedder = cx.host.embedder.clone();
-    let shown = |file: &str| embedder.as_ref().and_then(|host| host.shown_file(file));
     if let Some(Location { file, line, column }) = location {
-        let _ = match shown(file) {
-            Some(ShownFile { name, position }) if !position => writeln!(text, "    at {name}"),
-            shown => {
-                let file = shown.as_ref().map_or(file, |shown| &shown.name);
-                writeln!(text, "    at {file}:{line}:{column}")
-            }
-        };
         let names = cx.realm.names;
         let flags = PropertyFlags::data(true, false, true);
         let file = cx.heap.alloc_string(file)?;
@@ -241,14 +242,113 @@ pub(crate) fn add_stack_at(
             Value::int32(column as i32),
         )?;
     }
+    let trace = backtrace(cx, skip_native, location, omit, None);
+    let text = trace_string(cx, &trace.text)?;
+    set_captured_stack(cx, object, text)?;
+    cx.heap.vm.unpositioned =
+        (!trace.unpositioned.is_empty()).then_some((object, trace.unpositioned));
+    Ok(())
+}
+
+/// Keeps `stack` as the text of the error `object`, which the caller roots.
+pub(crate) fn set_captured_stack(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    stack: Value,
+) -> Result<(), HeapError> {
+    let key = PropertyKey::symbol(cx.realm.error_stack);
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(stack);
+    let result = cx
+        .heap
+        .add_property(object, key, PropertyFlags::data(true, false, true), stack);
+    cx.heap.roots().truncate(mark);
+    result
+}
+
+/// The backtrace text the error `object` was made with, if it has one.
+pub(crate) fn captured_stack(heap: &Heap, realm: &Realm, object: ObjectId) -> Option<StringId> {
+    let (slot, _) = heap.lookup_own(object, PropertyKey::symbol(realm.error_stack))?;
+    heap.get_slot(object, slot).as_string()
+}
+
+/// `text` as a value, unrooted.
+pub(crate) fn trace_string(cx: &mut Cx<'_>, text: &str) -> Result<Value, HeapError> {
+    // Startup preallocates the OOM error without a running frame. Reuse
+    // the realm's empty atom so image keys can extend the pinned prefix.
+    let text = if text.is_empty() {
+        cx.realm.names.empty
+    } else {
+        cx.heap.alloc_string(text)?
+    };
+    Ok(Value::string(text))
+}
+
+/// `Error.stackTraceLimit`, read without running code: only a data property
+/// holding a number counts.
+fn stack_trace_limit(cx: &Cx<'_>) -> usize {
+    let constructor = cx.realm.intrinsic(Intrinsic::ErrorConstructor);
+    let key = Names::key(cx.realm.names.stack_trace_limit);
+    let limit = cx
+        .heap
+        .lookup_own(constructor, key)
+        .filter(|(_, flags)| !flags.has(PropertyFlags::ACCESSOR))
+        .and_then(|(slot, _)| {
+            let value = cx.heap.get_slot(constructor, slot);
+            value.as_f64()
+        });
+    match limit {
+        // A negative or NaN limit converts to zero.
+        Some(limit) => limit.min(STACK_TRACE_CAP) as usize,
+        None => STACK_TRACE_LIMIT,
+    }
+}
+
+/// A backtrace's text, and the frames of it that [`place_frame`] still has
+/// to position: per frame, its depth and its line.
+pub(crate) struct Backtrace {
+    pub text: String,
+    unpositioned: Vec<(u32, u32)>,
+}
+
+/// The lines of the running frames. With `below` (`captureStackTrace`'s
+/// `constructorOpt`), they start at the caller of its innermost activation,
+/// and there are none if it is not running.
+pub(crate) fn backtrace(
+    cx: &mut Cx<'_>,
+    skip_native: bool,
+    location: Option<Location<'_>>,
+    omit: usize,
+    below: Option<ObjectId>,
+) -> Backtrace {
+    // Room for a few frames without growing.
+    let mut text = String::with_capacity(256);
+    let embedder = cx.host.embedder.clone();
+    let shown = |file: &str| embedder.as_ref().and_then(|host| host.shown_file(file));
+    if let Some(Location { file, line, column }) = location {
+        let _ = match shown(file) {
+            Some(ShownFile { name, position }) if !position => writeln!(text, "    at {name}"),
+            shown => {
+                let file = shown.as_ref().map_or(file, |shown| &shown.name);
+                writeln!(text, "    at {file}:{line}:{column}")
+            }
+        };
+    }
+    let limit = stack_trace_limit(cx);
+    let mut cut = below;
     let vm = &cx.heap.vm;
     let len = vm.frames.len();
     let top = len.saturating_sub(omit);
     let mut line_index = u32::from(location.is_some());
+    // The first line past the limit, the location line apart.
+    let end = line_index.saturating_add(limit as u32);
     let mut sites = vm.natives.iter().rev().peekable();
     while sites.next_if(|site| site.depth as usize > top).is_some() {}
     let mut unpositioned = Vec::new();
-    for index in (0..top).rev().take(BACKTRACE_FRAMES) {
+    for index in (0..top).rev() {
+        if line_index >= end {
+            break;
+        }
         let frame = &vm.frames[index];
         let unit = cx.unit(frame.unit);
         // The natives this frame called and which are still running (one
@@ -262,27 +362,33 @@ pub(crate) fn add_stack_at(
             if let Some(callee) = site.callee.as_object()
                 && !(skip_native && index + 1 == len && !matched)
             {
-                let name = native_name(cx, callee);
-                let name = if name.is_empty() {
-                    "<anonymous>"
-                } else {
-                    &name
-                };
-                let _ = writeln!(text, "    at {name} (native)");
-                line_index += 1;
+                if let Some(below) = cut {
+                    if callee == below {
+                        cut = None;
+                    }
+                } else if line_index < end {
+                    native_line(&mut text, &native_name(cx, callee));
+                    line_index += 1;
+                }
             }
             matched = true;
-            site_pc = (site.pc != super::NO_PC).then_some(site.pc);
+            site_pc = site.instruction(&unit);
         }
-        let pc = match site_pc {
-            Some(pc) => Some(pc),
-            None if index + 1 == len => None,
-            None => {
-                let above = &vm.frames[index + 1];
-                (above.flags & frame_flags::ENTRY == 0 && above.return_pc > 0)
-                    .then(|| above.return_pc - 1)
+        if let Some(below) = cut {
+            if frame.function == below {
+                cut = None;
             }
-        };
+            continue;
+        }
+        if line_index >= end {
+            break;
+        }
+        // A native's site, else where the frame above was entered from: its
+        // call, or the instruction whose slow path ran it from Rust.
+        let pc = site_pc.or_else(|| {
+            let above = vm.frames.get(index + 1)?;
+            super::interp::resume_pc(&unit, above.return_pc).map(|pc| pc - 1)
+        });
         let file = unit.filename();
         let shown = file.and_then(shown);
         let hidden = shown.as_ref().is_some_and(|shown| !shown.position);
@@ -296,35 +402,39 @@ pub(crate) fn add_stack_at(
         // lacks: the unit's name stands in.
         let key = Names::key(cx.realm.names.name);
         let name =
-            if cx.heap.lookup_own(frame.function, key).is_none() && !debug_name(&unit).is_empty() {
-                debug_name(&unit).to_owned()
+            if cx.heap.lookup_own(frame.function, key).is_none() && !unit.debug_name.is_empty() {
+                Cow::Borrowed(&*unit.debug_name)
             } else {
-                native_name(cx, frame.function)
+                Cow::Owned(native_name(cx, frame.function))
             };
-        let name = if name.is_empty() {
+        // A unit compiled without debug information (`-s`) has no file, and
+        // QuickJS's line then stops at the name. Built by hand: formatting
+        // machinery is most of what an error costs otherwise.
+        text.push_str("    at ");
+        text.push_str(if name.is_empty() {
             "<anonymous>"
         } else {
             &name
-        };
-        // A unit compiled without debug information (`-s`) has no file, and
-        // QuickJS's line then stops at the name.
-        let _ = match (
-            file,
-            pc.filter(|_| !hidden).and_then(|pc| unit.position(pc)),
-        ) {
-            (None, _) => writeln!(text, "    at {name}"),
-            (Some(file), Some((line, column))) => {
-                writeln!(text, "    at {name} ({file}:{line}:{column})")
+        });
+        if let Some(file) = file {
+            text.push_str(" (");
+            text.push_str(file);
+            if let Some((line, column)) = pc.filter(|_| !hidden).and_then(|pc| unit.position(pc)) {
+                text.push(':');
+                push_number(&mut text, line);
+                text.push(':');
+                push_number(&mut text, column);
             }
-            (Some(file), None) => writeln!(text, "    at {name} ({file})"),
-        };
+            text.push(')');
+        }
+        text.push('\n');
         // Entered through a rewritten `call` or `apply`: the native QuickJS ran
         // between this frame and its caller.
-        if frame.flags & frame_flags::VIA_CALL != 0 {
-            let _ = writeln!(text, "    at call (native)");
+        if frame.flags & frame_flags::VIA_CALL != 0 && line_index < end {
+            native_line(&mut text, "call");
             line_index += 1;
-        } else if frame.flags & frame_flags::VIA_APPLY != 0 {
-            let _ = writeln!(text, "    at apply (native)");
+        } else if frame.flags & frame_flags::VIA_APPLY != 0 && line_index < end {
+            native_line(&mut text, "apply");
             line_index += 1;
         } else if frame.flags & frame_flags::VIA_CHAIN != 0 {
             let vias = vm
@@ -334,35 +444,44 @@ pub(crate) fn add_stack_at(
                 .rev()
                 .filter(|(at, _)| *at as usize == index);
             for &(_, via) in vias {
+                if line_index >= end {
+                    break;
+                }
                 let name = via
                     .as_object()
                     .map(|via| native_name(cx, via))
                     .unwrap_or_default();
-                let _ = writeln!(text, "    at {name} (native)");
+                // QuickJS prints a nameless one as is here.
+                text.push_str("    at ");
+                text.push_str(&name);
+                text.push_str(" (native)\n");
                 line_index += 1;
             }
         }
     }
-    // Startup preallocates the OOM error without a running frame. Reuse
-    // the realm's empty atom so image keys can extend the pinned prefix.
-    let text = if text.is_empty() {
-        cx.realm.names.empty
-    } else {
-        cx.heap.alloc_string(&text)?
-    };
-    let key = Names::key(cx.realm.names.stack);
-    cx.heap.add_property(
-        object,
-        key,
-        PropertyFlags::data(true, false, true),
-        Value::string(text),
-    )?;
-    cx.heap.vm.unpositioned = (!unpositioned.is_empty()).then_some((object, unpositioned));
-    Ok(())
+    Backtrace { text, unpositioned }
 }
 
-fn debug_name(unit: &crate::bytecode::CodeUnit) -> &str {
-    &unit.debug_name
+/// `    at name (native)`.
+fn native_line(text: &mut String, name: &str) {
+    text.push_str("    at ");
+    text.push_str(if name.is_empty() { "<anonymous>" } else { name });
+    text.push_str(" (native)\n");
+}
+
+/// `number` in decimal.
+fn push_number(text: &mut String, mut number: u32) {
+    let mut digits = [0; 10];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (number % 10) as u8;
+        number /= 10;
+        if number == 0 {
+            break;
+        }
+    }
+    text.extend(digits[start..].iter().map(|&digit| char::from(digit)));
 }
 
 /// A function's `name` for its backtrace line, as QuickJS's
@@ -429,13 +548,10 @@ fn locate_line(
     let Some((line, column)) = unit.position(pc) else {
         return;
     };
-    let key = Names::key(cx.realm.names.stack);
-    let Some((slot, flags)) = cx.heap.lookup_own(error, key) else {
+    let key = PropertyKey::symbol(cx.realm.error_stack);
+    let Some((slot, _)) = cx.heap.lookup_own(error, key) else {
         return;
     };
-    if flags.has(PropertyFlags::ACCESSOR) {
-        return;
-    }
     let Some(id) = cx.heap.get_slot(error, slot).as_string() else {
         return;
     };
@@ -447,8 +563,7 @@ fn locate_line(
     let Some(head) = target.strip_suffix(')') else {
         return;
     };
-    // The page may have put another text there. A line with a position ends
-    // in two numbers; a file name can have colons of its own.
+    // A line with a position ends in two numbers; a file name can have colons of its own.
     let mut parts = head.rsplit(':');
     let mut number = || {
         parts

@@ -43,6 +43,8 @@ intrinsics! {
     BigIntPrototype,
     DatePrototype,
     ErrorPrototype,
+    /// `%Error%`, whose `stackTraceLimit` a backtrace reads.
+    ErrorConstructor,
     EvalErrorPrototype,
     RangeErrorPrototype,
     ReferenceErrorPrototype,
@@ -173,6 +175,7 @@ names! {
     name: "name",
     cause: "cause",
     stack: "stack",
+    stack_trace_limit: "stackTraceLimit",
     file_name: "fileName",
     line_number: "lineNumber",
     column_number: "columnNumber",
@@ -296,6 +299,9 @@ pub struct Realm {
     pub(crate) symbols: WellKnown,
     /// The private key under which a home object keeps its class's brand.
     pub(crate) brand: SymbolId,
+    /// The private key under which an error object keeps the text that
+    /// `Error.prototype.stack` returns.
+    pub(crate) error_stack: SymbolId,
     /// `%RegExp.prototype%`'s flag accessors as installed, for the `flags`
     /// getter's fast path.
     pub(crate) regexp_flags: core::cell::Cell<Option<crate::builtins::RegExpFlagCache>>,
@@ -548,6 +554,8 @@ impl Runtime {
         let symbols = WellKnown::new(&mut heap)?;
         let brand = heap.alloc_symbol(None, true)?;
         heap.add_fixed_root(Value::symbol(brand));
+        let error_stack = heap.alloc_symbol(None, true)?;
+        heap.add_fixed_root(Value::symbol(error_stack));
         let mut intrinsics = [object_prototype; Intrinsic::COUNT];
         intrinsics[Intrinsic::FunctionPrototype as usize] = function_prototype;
         intrinsics[Intrinsic::ArrayPrototype as usize] = array_prototype;
@@ -573,6 +581,7 @@ impl Runtime {
             names,
             symbols,
             brand,
+            error_stack,
             regexp_flags: core::cell::Cell::new(None),
             regexp_instance_shape: core::cell::Cell::new(None),
         };
@@ -614,6 +623,7 @@ impl Runtime {
     #[inline]
     pub(crate) fn cx(&mut self) -> Cx<'_> {
         Cx {
+            site_pc: 0,
             heap: &mut self.heap,
             static_code: &self.code,
             realm: &self.realm,

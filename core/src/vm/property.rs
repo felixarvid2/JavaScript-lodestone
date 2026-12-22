@@ -295,6 +295,21 @@ pub(crate) fn get_cached(
     site: usize,
     fill: bool,
 ) -> Result<Value, Throw> {
+    // A getter or setter this runs finds the caller's line by the site.
+    let outer = core::mem::replace(&mut cx.site_pc, super::interp::SITE | site as u32);
+    let result = read_missed(cx, receiver, key, site, fill);
+    cx.site_pc = outer;
+    result
+}
+
+#[inline(always)]
+fn read_missed(
+    cx: &mut Cx<'_>,
+    receiver: Value,
+    key: PropertyKey,
+    site: usize,
+    fill: bool,
+) -> Result<Value, Throw> {
     if cx.heap.ics.is_megamorphic(site)
         && let Some(object) = receiver.as_object()
     {
@@ -463,6 +478,23 @@ pub(crate) fn get_cached(
 /// and dictionary objects go uncached.
 #[inline(never)]
 pub(crate) fn set_cached(
+    cx: &mut Cx<'_>,
+    receiver: Value,
+    key: PropertyKey,
+    value: Value,
+    strict: bool,
+    site: usize,
+    fill: bool,
+) -> Result<(), Throw> {
+    // A getter or setter this runs finds the caller's line by the site.
+    let outer = core::mem::replace(&mut cx.site_pc, super::interp::SITE | site as u32);
+    let result = write_missed(cx, receiver, key, value, strict, site, fill);
+    cx.site_pc = outer;
+    result
+}
+
+#[inline(always)]
+fn write_missed(
     cx: &mut Cx<'_>,
     receiver: Value,
     key: PropertyKey,

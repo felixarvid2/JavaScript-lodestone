@@ -681,7 +681,7 @@ fn rewrite_call(
             // A throw reading the list lists `apply` in the backtrace.
             cx.heap.vm.natives.push(super::NativeSite {
                 depth: cx.heap.vm.frames.len() as u32,
-                pc: super::NO_PC,
+                pc: super::site_of(cx.site_pc),
                 callee: apply,
             });
             let result = arguments::apply_window(cx, at, argc);
@@ -934,7 +934,7 @@ pub(super) fn call_from_rust(
                 function: object,
                 bytecode,
                 base: base as u32,
-                return_pc: 0,
+                return_pc: cx.site_pc,
                 return_dst: 0,
                 argc: argc as u32,
                 flags: frame_flags::ENTRY,
@@ -977,7 +977,7 @@ fn native_from_rust(cx: &mut Cx<'_>, native: Native, site: CallSite) -> Result<V
     }
     cx.heap.vm.natives.push(super::NativeSite {
         depth: cx.heap.vm.frames.len() as u32,
-        pc: super::NO_PC,
+        pc: super::site_of(cx.site_pc),
         callee: site.function,
     });
     let result = native::call(cx, native, site);
@@ -1060,7 +1060,7 @@ pub(super) fn construct_from_rust(
                 function: object,
                 bytecode,
                 base: base as u32,
-                return_pc: 0,
+                return_pc: cx.site_pc,
                 return_dst: 0,
                 argc: argc as u32,
                 flags: frame_flags::ENTRY | frame_flags::CONSTRUCT,
@@ -1865,7 +1865,10 @@ fn window(registers: &mut [Value], base: usize) -> &mut Window {
 
 /// Runs the top frame from its start until the entry frame returns.
 fn run(cx: &mut Cx<'_>) -> Result<Value, Throw> {
-    run_at(cx, 0)
+    let caller = core::mem::take(&mut cx.site_pc);
+    let result = run_at(cx, 0);
+    cx.site_pc = caller;
+    result
 }
 
 /// Unit `id` for the loop, when it or the unit the loop leaves is dynamic:
@@ -1950,7 +1953,10 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
     if let Callee::Native(Native::FunctionCall | Native::FunctionApply) = target
         && !CONSTRUCT
     {
-        match rewrite_call(cx, base, window, function, this, argc) {
+        let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
+        let rewritten = rewrite_call(cx, base, window, function, this, argc);
+        cx.site_pc = outer;
+        match rewritten {
             Ok(rewritten) => (target, function, window, this, argc, via) = rewritten,
             Err(throw) => return Called::Threw(throw),
         }
@@ -1986,6 +1992,7 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
             }
         }
         other => {
+            let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
             let result = call_other(
                 cx,
                 other,
@@ -1996,6 +2003,7 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
                 CONSTRUCT,
                 pc - 1,
             );
+            cx.site_pc = outer;
             complete_call(cx, frame_end(frame, caller), result, TAIL)
         }
     }
@@ -2037,7 +2045,7 @@ fn special_call<'a>(
         Opcode::New | Opcode::NewSpread => {
             let function = cx.heap.vm.registers[base + b];
             let (argc, site) = if insn.op == Opcode::NewSpread {
-                let argc = match arguments::spread(cx, base + b + 1) {
+                let argc = match spread_at(cx, base + b + 1, pc) {
                     Ok(count) => count,
                     Err(throw) => return Called::Threw(throw),
                 };
@@ -2065,7 +2073,7 @@ fn special_call<'a>(
         Opcode::CallSpread => {
             let function = cx.heap.vm.registers[base + b];
             let this = cx.heap.vm.registers[base + b + 1];
-            let argc = match arguments::spread(cx, base + b + 1) {
+            let argc = match spread_at(cx, base + b + 1, pc) {
                 Ok(count) => count,
                 Err(throw) => return Called::Threw(throw),
             };
@@ -2115,6 +2123,88 @@ fn special_call<'a>(
 fn top_frame(frames: &[Frame]) -> Frame {
     *frames.last().expect("a frame")
 }
+
+/// Runs a slow path of the instruction before `pc`, so that a frame it
+/// enters from Rust records where its caller is ([`Cx::site_pc`]). The
+/// wrappers below are what `run_at` calls for the slow paths that commonly
+/// run user code: a `pc` passed there costs the loop some bytes each, so the
+/// others stay as they are and their caller's line has no position unless
+/// the throw unwinds through it.
+#[inline(always)]
+fn at<'a, T>(cx: &mut Cx<'a>, pc: usize, path: impl FnOnce(&mut Cx<'a>) -> T) -> T {
+    let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
+    let result = path(cx);
+    cx.site_pc = outer;
+    result
+}
+
+#[inline(never)]
+fn add_at(cx: &mut Cx<'_>, x: Value, y: Value, pc: usize) -> Result<Value, Throw> {
+    at(cx, pc, |cx| ops::add(cx, x, y))
+}
+
+#[inline(never)]
+fn instance_of_at(cx: &mut Cx<'_>, x: Value, y: Value, pc: usize) -> Result<Value, Throw> {
+    at(cx, pc, |cx| ops::instance_of(cx, x, y).map(Value::bool))
+}
+
+#[inline(never)]
+fn get_elem_at(cx: &mut Cx<'_>, object: Value, key: Value, pc: usize) -> Result<Value, Throw> {
+    at(cx, pc, |cx| property::get_computed(cx, object, key))
+}
+
+#[inline(never)]
+fn rare_at(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    unit: &CodeUnit,
+    insn: Insn,
+    pc: usize,
+) -> Result<(), Throw> {
+    at(cx, pc, |cx| rare_op(cx, frame, unit, insn))
+}
+
+#[inline(never)]
+fn iter_at(cx: &mut Cx<'_>, frame: &Frame, insn: Insn, pc: usize) -> Result<(), Throw> {
+    at(cx, pc, |cx| super::iter::iter_op(cx, frame, insn))
+}
+
+#[inline(never)]
+fn class_at(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    unit: &CodeUnit,
+    insn: Insn,
+    pc: usize,
+) -> Result<(), Throw> {
+    at(cx, pc, |cx| super::class::class_op(cx, frame, unit, insn))
+}
+
+#[inline(never)]
+fn spread_at(cx: &mut Cx<'_>, at_register: usize, pc: usize) -> Result<usize, Throw> {
+    at(cx, pc, |cx| arguments::spread(cx, at_register))
+}
+
+/// The instruction after the one a caller is at, as a frame entered from it
+/// records it (`return_pc`): the pc itself, or ([`SITE`]) the inline-cache
+/// site of a property access of `unit`, which the access knows without the
+/// loop telling it.
+pub(crate) fn resume_pc(unit: &CodeUnit, recorded: u32) -> Option<u32> {
+    if recorded & SITE == 0 {
+        return (recorded != 0).then_some(recorded);
+    }
+    let cache = ((recorded & !SITE) as usize).checked_sub(unit.active_ic_base())?;
+    if cache >= usize::from(FIELD_NO_SITE) {
+        return None;
+    }
+    let found = unit.code.iter().position(|insn| {
+        matches!(insn.op, Opcode::GetField | Opcode::SetField) && usize::from(insn.c) == cache
+    })?;
+    Some(found as u32 + 1)
+}
+
+/// Marks a [`Cx::site_pc`] that is a cache site.
+pub(crate) const SITE: u32 = 1 << 31;
 
 /// Binding failures are cold; keep message setup outside dispatch.
 #[cold]
@@ -2476,7 +2566,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             reg!(insn.a) = Value::number(f + g);
                             continue 'dispatch;
                         }
-                        write!('dispatch, insn.a, ops::add(cx, x, y))
+                        write!('dispatch, insn.a, add_at(cx, x, y, pc))
                     }
                     Opcode::Sub | Opcode::SubI => {
                         let x = reg!(insn.b);
@@ -2544,7 +2634,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
                     Opcode::InstanceOf => {
                         let (x, y) = (reg!(insn.b), reg!(insn.c));
-                        write!('dispatch, insn.a, ops::instance_of(cx, x, y).map(Value::bool))
+                        write!('dispatch, insn.a, instance_of_at(cx, x, y, pc))
                     }
                     Opcode::In => {
                         let (x, y) = (reg!(insn.b), reg!(insn.c));
@@ -2745,7 +2835,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                 continue 'dispatch;
                             }
                         }
-                        let result = property::get_computed(cx, object, key);
+                        let result = get_elem_at(cx, object, key, pc);
                         write!('dispatch, insn.a, result)
                     }
                     Opcode::SetElem => {
@@ -2944,7 +3034,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::ThrowRedeclaration
                     | Opcode::Dispose => {
                         let frame = current_frame!();
-                        rare_op(cx, &frame, unit, *insn)
+                        rare_at(cx, &frame, unit, *insn, pc)
                     }
                     Opcode::IterStart
                     | Opcode::IterNext
@@ -2957,7 +3047,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::IterNextRaw
                     | Opcode::IterResult => {
                         let frame = current_frame!();
-                        super::iter::iter_op(cx, &frame, *insn)
+                        iter_at(cx, &frame, *insn, pc)
                     }
                     Opcode::MakeClass
                     | Opcode::InstallFields
@@ -2989,7 +3079,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::GetRef
                     | Opcode::PutRef => {
                         let frame = current_frame!();
-                        super::class::class_op(cx, &frame, unit, *insn)
+                        class_at(cx, &frame, unit, *insn, pc)
                     }
                     Opcode::ForInNext => {
                         let iterator = reg!(insn.b);
@@ -3586,6 +3676,19 @@ fn suspend_op(
     insn: Insn,
     pc: usize,
 ) -> Result<Returned, Throw> {
+    let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
+    let result = suspension(cx, frame, unit, insn, pc);
+    cx.site_pc = outer;
+    result
+}
+
+fn suspension(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    unit: &CodeUnit,
+    insn: Insn,
+    pc: usize,
+) -> Result<Returned, Throw> {
     use super::suspend;
     use crate::heap::object::InternalTag;
     match insn.op {
@@ -3621,14 +3724,15 @@ fn suspend_op(
             cx.heap.vm.top = done.base;
             // The body runs on a frame entered from here: the backtrace
             // places the caller at its call.
-            let entered = done.flags & frame_flags::ENTRY == 0 && done.return_pc > 0;
+            let entered = done.return_pc > 0;
             if entered {
                 cx.heap.vm.natives.push(super::NativeSite {
                     depth: cx.heap.vm.frames.len() as u32,
-                    pc: done.return_pc - 1,
+                    pc: super::site_of(done.return_pc),
                     callee: Value::UNDEFINED,
                 });
             }
+            cx.site_pc = done.return_pc;
             let promise = suspend::start_async(cx, record);
             if entered {
                 cx.heap.vm.natives.pop();

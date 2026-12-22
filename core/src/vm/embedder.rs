@@ -12,7 +12,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::any::Any;
 
-use super::{Throw, error, frame_flags};
+use super::{Throw, error};
 use crate::embed::NativeCx;
 use crate::heap::Heap;
 use crate::heap::buffer::ElementKind;
@@ -285,19 +285,18 @@ impl NativeCx<'_> {
         let vm = &cx.heap.vm;
         let at = vm.frames.len().checked_sub(index + 1)?;
         let frame = &vm.frames[at];
+        let unit = cx.unit(frame.unit);
         // Where the frame called native code, else where it called the next
         // frame.
         let pc = vm
             .natives
             .iter()
             .find(|site| site.depth as usize == at + 1)
-            .and_then(|site| (site.pc != super::NO_PC).then_some(site.pc))
+            .and_then(|site| site.instruction(&unit))
             .or_else(|| {
                 let above = vm.frames.get(at + 1)?;
-                (above.flags & frame_flags::ENTRY == 0 && above.return_pc > 0)
-                    .then(|| above.return_pc - 1)
+                super::interp::resume_pc(&unit, above.return_pc).map(|pc| pc - 1)
             });
-        let unit = cx.unit(frame.unit);
         Some(FrameSite {
             file: unit.filename().map(|file| file.to_string()),
             position: pc.and_then(|pc| unit.position(pc)),
@@ -338,7 +337,8 @@ impl NativeCx<'_> {
     /// What a test host reports of a thrown object without running
     /// JavaScript: the error name (an own `name` string, else the
     /// prototype's, else the prototype's `constructor`'s own `name` other
-    /// than `Object`), the own `message` string and the own `stack` string.
+    /// than `Object`), the own `message` string, and the own `stack` string,
+    /// else an error object's backtrace.
     /// Accessors and non-string values count as absent; `None` for a
     /// primitive.
     pub fn thrown_summary(&mut self, value: Value) -> Option<ThrownSummary> {
@@ -399,7 +399,9 @@ impl NativeCx<'_> {
         Some(ThrownSummary {
             name: error_name,
             message: own_string(object, message).flatten(),
-            stack: own_string(object, names.stack).flatten(),
+            stack: own_string(object, names.stack).unwrap_or_else(|| {
+                error::captured_stack(heap, cx.realm, object).map(|id| heap.string_text(id))
+            }),
         })
     }
 }

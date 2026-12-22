@@ -144,12 +144,13 @@ Where pinned QuickJS departs from a clause of ECMA-262, quickjs-oxide follows
 the clause. Each such behavior is registered in
 [`quickjs-spec-departures.tsv`](../dev-support/quickjs-spec-departures.tsv)
 with an identifier `QUICKJS-SPEC-NNN`, the clause, a summary and, where one
-exists, the Test262 test that reaches it. The 46 entries cover, among others,
+exists, the Test262 test that reaches it. The 49 entries cover, among others,
 BigInt decrement outside `int64`, a bound function's prototype and
 `toString`, the order of `Object.defineProperties`, the Proxy invariants and
 traps, the Promise combinators, the Atomics, `ArrayBuffer`, `DataView` and
 typed-array check orders, spread and `for await` iterator handling, the
-iterator helpers, the async generator driver, for-in over keys added during
+iterator helpers, the async generator driver, `Error.prototype.stack` as an
+accessor, for-in over keys added during
 the loop, global declaration instantiation, `Math.sumPrecise`,
 `BigInt.asIntN`/`asUintN`, and the RegExp and String protocols.
 
@@ -167,6 +168,32 @@ error message text and `stack`, the printer, the creation order of the
 intrinsics' properties, the sort comparator's call sequence, for-in order
 within its constraints, NaN bit patterns and resource limits (argument
 counts, string length, nesting and recursion depths).
+
+## Error stacks
+
+An error keeps the text of the backtrace it was made with out of reach of
+scripts, and reads it through the `Error.prototype.stack` accessor
+(QUICKJS-SPEC-070): errors have no own `stack` property, the getter gives
+`undefined` on an object that is not an error, and the setter takes strings
+only and defines an ordinary own property. Deleting `err.stack` therefore
+leaves the backtrace readable.
+
+As pages expect of a browser, and unlike QuickJS:
+
+- `Error.captureStackTrace(object, constructorOpt)` gives `object` an own,
+  writable, non-enumerable `stack` of the running frames, without those from
+  the innermost activation of `constructorOpt` inwards.
+- `Error.stackTraceLimit` bounds the lines. It starts at 64, not V8's 10, and
+  a value that is not a number counts as 64; above 10,000 counts as 10,000.
+- The text has no `Name: message` line first, as in Firefox and Safari.
+
+A frame that called into Rust, which ran JavaScript again, has its line and
+column for calls, `new`, spread, property reads (dotted or computed), dotted
+property writes, `+`, `instanceof`, iteration, destructuring, `super`
+properties and suspension. Elsewhere (the other operators and computed
+writes) the line has the file alone, unless the error is thrown through the
+frame, which places it: recording the instruction there would grow the
+interpreter loop.
 
 ## Open specification departures
 
