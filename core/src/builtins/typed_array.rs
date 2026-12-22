@@ -1171,12 +1171,12 @@ pub(super) fn set_method(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
         let Some(source_length) = typed::length(cx.heap, source) else {
             return Err(error::type_error(cx, OUT_OF_BOUNDS));
         };
+        if offset == f64::INFINITY || source_length as f64 + offset > target_length as f64 {
+            return Err(error::range_error(cx, "invalid array length"));
+        }
         if kind_of(cx, source).is_bigint() != kind_of(cx, target).is_bigint() {
             let kind = kind_of(cx, target);
             return Err(content_type_error(cx, kind));
-        }
-        if offset == f64::INFINITY || source_length as f64 + offset > target_length as f64 {
-            return Err(error::range_error(cx, "invalid array length"));
         }
         copy_elements(cx, source, 0, target, offset as usize, source_length)?;
         return Ok(Value::UNDEFINED);
