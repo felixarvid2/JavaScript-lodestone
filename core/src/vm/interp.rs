@@ -403,6 +403,9 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             let (array, index, source) = (reg(cx, insn.a), reg(cx, insn.b), reg(cx, insn.c));
             (insn.b, arguments::append_spread(cx, array, index, source)?)
         }
+        Opcode::HasBinding | Opcode::DeleteBinding | Opcode::NewVarObject | Opcode::DefineVar => {
+            return super::environment::environment_op(cx, frame, insn);
+        }
         Opcode::ThrowInternal => {
             let message = property::key_text(cx.heap, insn.key());
             return Err(error::throw(cx, ErrorKind::Internal, &message));
@@ -455,6 +458,15 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
         Opcode::ThrowReference => {
             let message = property::key_text(cx.heap, insn.key());
             return Err(error::throw(cx, ErrorKind::Reference, &message));
+        }
+        Opcode::ThrowRedeclaration => {
+            return Err(key_error(
+                cx,
+                ErrorKind::Syntax,
+                insn,
+                "redeclaration of '",
+                "'",
+            ));
         }
         Opcode::ImportCall => {
             let (specifier, options) = (reg(cx, insn.b), reg(cx, insn.c));
@@ -1219,21 +1231,7 @@ fn make_closure(
                 .alloc_scope(None, count)
                 .map_err(|error| error::heap_error(cx, error))?;
             for (slot, capture) in child_unit.captures.iter().enumerate() {
-                let value = match *capture {
-                    Capture::None => Value::UNDEFINED,
-                    Capture::Register(register) => {
-                        cx.heap.vm.registers[frame.base as usize + register as usize]
-                    }
-                    Capture::Slot(slot) => {
-                        let spill = cx.heap.vm.registers
-                            [frame.base as usize + unit.spill_register as usize];
-                        cx.heap.scope_get(cell(spill), 0, u32::from(slot))
-                    }
-                    Capture::Outer(outer) => {
-                        let captures = cx.heap.function_scope(frame.function).expect("captures");
-                        cx.heap.scope_get(captures, 0, u32::from(outer))
-                    }
-                };
+                let value = super::environment::captured(cx, frame, unit, *capture);
                 cx.heap.scope_set(scope, 0, slot as u32, value);
             }
             cx.heap.roots().push(Value::object(scope.object()));
@@ -2937,7 +2935,12 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::ThrowType
                     | Opcode::ThrowReference
                     | Opcode::ImportCall
-                    | Opcode::ConcatN => {
+                    | Opcode::ConcatN
+                    | Opcode::HasBinding
+                    | Opcode::DeleteBinding
+                    | Opcode::NewVarObject
+                    | Opcode::DefineVar
+                    | Opcode::ThrowRedeclaration => {
                         let frame = current_frame!();
                         rare_op(cx, &frame, unit, *insn)
                     }
@@ -2996,6 +2999,13 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             Ok(None) => Ok(()),
                             Err(throw) => Err(throw),
                         }
+                    }
+
+                    Opcode::DirectEval => {
+                        let frame = current_frame!();
+                        super::environment::direct_eval(cx, &frame, unit, *insn, pc - 1)
+                            // The instruction stands for the call after it.
+                            .map(|evaluated| pc += usize::from(evaluated))
                     }
 
                     // ---- allocation ----

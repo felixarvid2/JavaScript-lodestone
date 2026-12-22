@@ -5,8 +5,8 @@ use super::{
     Reader, Text, VERSION, text_ref, wire, wire_atom,
 };
 use crate::bytecode::{
-    Capture, CodeStore, CodeUnit, CodeUnitId, Format, Handler, Insn, Instructions, Opcode,
-    SourcePosition, UnitMetadata, flags,
+    Capture, CodeStore, CodeUnit, CodeUnitId, EvalEnvironment, Format, Handler, Insn, Instructions,
+    Opcode, SourcePosition, UnitMetadata, flags,
 };
 use crate::heap::atom::KEY_INDEX_LIMIT;
 use crate::vm::compile::Compiler;
@@ -482,17 +482,7 @@ fn read_unit(
         })
     })?;
     let children = reader.list(4, |reader| Ok(CodeUnitId(reader.u32()?)))?;
-    let captures = reader.list(3, |reader| {
-        let tag = reader.u8()?;
-        let index = reader.u16()?;
-        match tag {
-            0 if index == 0 => Ok(Capture::None),
-            1 => Ok(Capture::Register(index)),
-            2 => Ok(Capture::Outer(index)),
-            3 => Ok(Capture::Slot(index)),
-            _ => Err(ImageError::Malformed),
-        }
-    })?;
+    let captures = read_captures(reader)?;
     let (mut pc, mut next_line, mut next_column) = (0u32, line, column);
     let positions = reader.list(3, |reader| {
         pc = pc
@@ -506,14 +496,12 @@ fn read_unit(
             column: next_column,
         })
     })?;
-    let direct_eval_sites = reader.list(4, Reader::u32)?;
-    if !direct_eval_sites.is_sorted()
-        || direct_eval_sites
-            .last()
-            .is_some_and(|&pc| pc as usize >= code.len())
-    {
-        return Err(ImageError::Malformed);
-    }
+    let eval_environments = reader.list(8, |reader| {
+        Ok(EvalEnvironment {
+            captures: read_captures(reader)?.into(),
+            descriptor: reader.blob()?.into(),
+        })
+    })?;
     let constants = reader.list(1, |reader| read_constant(reader, strings))?;
     let unit = CodeUnit {
         code,
@@ -539,7 +527,7 @@ fn read_unit(
             positions: positions.into(),
             definition: (line != 0 || column != 0).then_some((line, column)),
             source,
-            direct_eval_sites: direct_eval_sites.into(),
+            eval_environments: eval_environments.into(),
             atoms: Box::new([]),
         }
         .into_optional(),
@@ -547,6 +535,20 @@ fn read_unit(
     Ok(ImageUnit {
         code: unit,
         constants,
+    })
+}
+
+fn read_captures(reader: &mut Reader<'_>) -> Result<Vec<Capture>, ImageError> {
+    reader.list(3, |reader| {
+        let tag = reader.u8()?;
+        let index = reader.u16()?;
+        match tag {
+            0 if index == 0 => Ok(Capture::None),
+            1 => Ok(Capture::Register(index)),
+            2 => Ok(Capture::Outer(index)),
+            3 => Ok(Capture::Slot(index)),
+            _ => Err(ImageError::Malformed),
+        }
     })
 }
 
@@ -563,10 +565,6 @@ fn check_operands(image: &ImageUnit) -> Result<(), ImageError> {
             && (unit.parameter_count != 0
                 || unit.has(flags::GENERATOR | flags::ASYNC | flags::CONSTRUCTOR)))
         || (unit.spill_register == crate::bytecode::NO_SPILL && unit.spill_slots != 0)
-        || unit
-            .direct_eval_sites()
-            .iter()
-            .any(|&pc| unit.code[pc as usize].op != Opcode::Call)
     {
         return Err(ImageError::Malformed);
     }

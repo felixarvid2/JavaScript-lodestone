@@ -110,8 +110,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
         Value::object(values),
         PropertyFlags::data(true, false, true),
     )?;
-    // `Array.prototype[Symbol.unscopables]`: unscopables are dropped, the
-    // object is still there.
+    // `Array.prototype[Symbol.unscopables]`.
     let unscopables = plain_object(cx, None, 16)?;
     for name in [
         "at",

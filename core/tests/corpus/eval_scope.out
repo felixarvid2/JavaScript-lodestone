@@ -1,0 +1,46 @@
+local 6
+write 7
+var 3
+var2 3
+fn 9
+arg 4
+arguments 0
+closure 3
+nested 3
+nestedfn 4
+strict undefined
+strictin undefined
+this 8
+global 5
+const throws TypeError: 'c' is read-only
+tdz throws ReferenceError: u is not initialized
+redecl throws SyntaxError: redeclaration of 'u'
+del [true,"undefined"]
+typeof undefined
+newtarget {"a":true}
+super 2
+superctor 4
+private 3
+field 2
+fieldargs throws SyntaxError: 'arguments' identifier is not allowed in class field initializer
+param [2,2,"number"]
+indirect undefined
+spread 6
+shadow 0
+nonstring 42
+loop [0,1,2]
+gen [2,5,5]
+completion 2
+syntax throws SyntaxError: 'let' is not a valid lexical identifier
+arrowarg undefined
+manyargs 2
+wide 449
+past a catch parameter [null,"g"]
+eval in a catch 42
+completion of try try
+completion of an empty catch undefined
+redeclared throws SyntaxError: redeclaration of 'u'
+own functions 2340
+names made by eval [780,"object","undefined"]
+nested generators [0,1,2]
+later script [1,"undefined"]

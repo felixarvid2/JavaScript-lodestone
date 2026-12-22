@@ -275,13 +275,12 @@ impl<'source> Parser<'source> {
                 }
                 return Ok(EvalDeclarationTarget::Dynamic(object));
             }
-            if binding.name.to_utf8_lossy() != self.names.name(name) {
+            // The declaration makes its own binding past a catch parameter of
+            // the name; only assignments resolve to the parameter.
+            if binding.is_catch_parameter || binding.name.to_utf8_lossy() != self.names.name(name) {
                 continue;
             }
-            if binding.is_lexical
-                && !binding.is_catch_parameter
-                && self.current_ir().eval_redeclaration.is_none()
-            {
+            if binding.is_lexical && self.current_ir().eval_redeclaration.is_none() {
                 self.current_ir_mut().eval_redeclaration = Some(name);
             }
             let kind =
@@ -375,8 +374,11 @@ impl<'source> Parser<'source> {
                 let caller_lexical_conflict = function
                     .external_bindings
                     .iter()
-                    .find(|binding| binding.name.to_utf8_lossy() == self.names.name(name))
-                    .is_some_and(|binding| binding.is_lexical && !binding.is_catch_parameter);
+                    .find(|binding| {
+                        !binding.is_catch_parameter
+                            && binding.name.to_utf8_lossy() == self.names.name(name)
+                    })
+                    .is_some_and(|binding| binding.is_lexical);
                 if caller_lexical_conflict && function.eval_redeclaration.is_none() {
                     function.eval_redeclaration = Some(name);
                 }
@@ -785,8 +787,11 @@ impl<'source> Parser<'source> {
                 let caller_lexical_conflict = function
                     .external_bindings
                     .iter()
-                    .find(|binding| binding.name.to_utf8_lossy() == self.names.name(name))
-                    .is_some_and(|binding| binding.is_lexical && !binding.is_catch_parameter);
+                    .find(|binding| {
+                        !binding.is_catch_parameter
+                            && binding.name.to_utf8_lossy() == self.names.name(name)
+                    })
+                    .is_some_and(|binding| binding.is_lexical);
                 if caller_lexical_conflict && function.eval_redeclaration.is_none() {
                     function.eval_redeclaration = Some(name);
                 }
@@ -1225,8 +1230,11 @@ impl<'source> Parser<'source> {
             && function
                 .external_bindings
                 .iter()
-                .find(|binding| binding.name.to_utf8_lossy() == self.names.name(name))
-                .is_some_and(|binding| binding.is_lexical && !binding.is_catch_parameter)
+                .find(|binding| {
+                    !binding.is_catch_parameter
+                        && binding.name.to_utf8_lossy() == self.names.name(name)
+                })
+                .is_some_and(|binding| binding.is_lexical)
             && function.eval_redeclaration.is_none()
         {
             function.eval_redeclaration = Some(name);

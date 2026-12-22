@@ -61,10 +61,6 @@ the runner requires it to still differ.
 The [deviation ledger](deviations.md) lists every approved difference from
 QuickJS 2026-06-04, each with its exact scope and Test262 variants:
 
-- `with` is an early `SyntaxError` in sloppy code (`TARGET-WITH-001`).
-- `Symbol.unscopables` exists; nothing reads it (`TARGET-UNSCOPABLES-001`).
-- `eval(src)` at a direct-eval call site runs as indirect eval in the global
-  scope (`TARGET-DIRECT-EVAL-001`).
 - A runtime has one realm; `$262.createRealm` throws `TypeError: realms are
   not supported` (`TARGET-REALMS-001`).
 - Methods that the specification routes through `Symbol.species` construct

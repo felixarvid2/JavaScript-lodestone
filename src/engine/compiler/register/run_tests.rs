@@ -228,9 +228,12 @@ const NOT_EMITTED: &[Opcode] = &[
     Opcode::TypeOfIsFunction,
     Opcode::DeleteField,
     Opcode::JUndefinedOrNull,
-    // Not emitted: a direct `eval` call lowers as a call of `eval`, which runs
-    // as indirect eval.
+    // Not emitted.
     Opcode::ThrowInternal,
+    // Only in the code of a direct `eval`, compiled when it runs:
+    // `eval_scope.js` runs them.
+    Opcode::DefineVar,
+    Opcode::ThrowRedeclaration,
     // `new.target` is a register; the opcode remains for built units.
     Opcode::LoadNewTarget,
     // Class constructors and methods with `super`.
@@ -396,25 +399,23 @@ fn census(script: &crate::engine::code::function::UnlinkedFunction) -> Census {
             .filter(|constant| constant.as_child().is_some())
             .map(|_| placeholder)
             .collect();
-        let lowered = super::check_surface(function)
-            .and_then(|()| super::analysis::analyze(function.code()))
-            .and_then(|analysis| {
-                let layout = super::Layout::of(function, &analysis)?;
-                lower_function(
-                    &mut runtime.compiler(),
-                    &mut super::TreeCache::default(),
-                    function,
-                    analysis,
-                    layout,
-                    *parent,
-                    children,
-                    None,
-                    Default::default(),
-                )
-            });
+        let lowered = super::analysis::analyze(function.code()).and_then(|analysis| {
+            let layout = super::Layout::of(function, &analysis)?;
+            lower_function(
+                &mut runtime.compiler(),
+                &mut super::TreeCache::default(),
+                function,
+                analysis,
+                layout,
+                *parent,
+                children,
+                None,
+                Default::default(),
+            )
+        });
         match lowered {
             Ok(_) => census.lowered += 1,
-            Err(LowerError::Unsupported(construct) | LowerError::Syntax(construct)) => {
+            Err(LowerError::Unsupported(construct)) => {
                 *census.reasons.entry(construct).or_insert(0) += 1;
             }
             Err(error) => {

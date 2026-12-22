@@ -43,10 +43,9 @@ impl Default for CompileOptions {
 
 /// Internal compilation context for one synthetic eval root.
 ///
-/// A direct context compiles against the caller bindings it lists; the front
-/// end's tests use it, and the register lowering declines direct eval code (a
-/// direct `eval` runs as indirect eval). Indirect eval has no external bindings and resolves against the defining
-/// realm's global environment. `caller_strict` is ignored for indirect eval,
+/// A direct context compiles against the caller bindings it lists. Indirect
+/// eval has no external bindings and resolves against the defining realm's
+/// global environment. `caller_strict` is ignored for indirect eval,
 /// matching QuickJS's `JS_EVAL_TYPE_INDIRECT` path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvalCompileContext {

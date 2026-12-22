@@ -42,9 +42,10 @@ clear the frame slot instead. Earlier closures keep their original cell.
 A function past the 256-register window keeps its further locals and deeper
 temporaries in a spill scope (the `register-stress` feature lowers every
 function that way, with two temporaries in registers, for the corpora).
-The lowering also checks the surface the core runs: a `with` statement is
-an early `SyntaxError`, and a direct `eval` runs as indirect `eval`, so the
-lowering compiles indirect eval code (deviation ledger, `TARGET-*`).
+A direct `eval` lowers to `DirectEval` followed by the ordinary call it
+stands for, and its scope to an `EvalEnvironment` of the unit: the cells of
+the visible bindings and, in [our own encoding](register/eval_environment.rs),
+their names and scopes. Compiling the source later starts from that list.
 
 For a captured lexical local, [cell placement](register/defer_cell.rs)
 can fold the entry allocation, TDZ reset and initial store into one

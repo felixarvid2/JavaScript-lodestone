@@ -207,6 +207,16 @@ pub enum Capture {
 /// [`CodeUnit::spill_register`] of a unit without a spill scope.
 pub const NO_SPILL: u16 = u16::MAX;
 
+/// The scope a direct `eval` call sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalEnvironment {
+    /// The cells of the visible bindings, read in the calling frame.
+    pub captures: Box<[Capture]>,
+    /// The bindings' names and scopes, in the embedder's compiler's own
+    /// encoding: the core only hands it back with the source to compile.
+    pub descriptor: Box<[u8]>,
+}
+
 /// Tables needed by the exception paths, diagnostics and dynamic code.
 /// A stripped function can keep its name without allocating any of these.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -225,10 +235,8 @@ pub struct UnitMetadata {
     /// WTF-8 (a lone surrogate of `Function` constructor source is kept as
     /// its three-byte form, as QuickJS's `JS_ToCStringLen2` keeps it).
     pub source: Option<Box<[u8]>>,
-    /// Sorted indices of the calls written as a direct `eval`, which runs as
-    /// indirect eval: a backtrace lists no native frame for them, as QuickJS's
-    /// direct eval has none.
-    pub direct_eval_sites: Box<[u32]>,
+    /// The scopes visible at the unit's direct `eval` calls.
+    pub eval_environments: Box<[EvalEnvironment]>,
     /// The atoms a dynamic unit keeps alive ([`CodeUnit::key_atoms`]), set
     /// when it is published; empty for a static unit, whose atoms are
     /// pinned.
@@ -250,7 +258,7 @@ impl UnitMetadata {
             || !self.positions.is_empty()
             || self.definition.is_some()
             || self.source.is_some()
-            || !self.direct_eval_sites.is_empty()
+            || !self.eval_environments.is_empty()
             || !self.atoms.is_empty())
         .then(|| Box::new(self))
     }
@@ -260,7 +268,15 @@ impl UnitMetadata {
             + core::mem::size_of_val(&*self.handlers)
             + core::mem::size_of_val(&*self.positions)
             + self.source.as_ref().map_or(0, |source| source.len())
-            + core::mem::size_of_val(&*self.direct_eval_sites)
+            + self
+                .eval_environments
+                .iter()
+                .map(|environment| {
+                    size_of::<EvalEnvironment>()
+                        + core::mem::size_of_val(&*environment.captures)
+                        + environment.descriptor.len()
+                })
+                .sum::<usize>()
             + core::mem::size_of_val(&*self.atoms)
     }
 }
@@ -349,8 +365,8 @@ impl CodeUnit {
         self.metadata()?.source.as_deref()
     }
 
-    pub fn direct_eval_sites(&self) -> &[u32] {
-        self.metadata().map_or(&[], |m| &m.direct_eval_sites)
+    pub fn eval_environments(&self) -> &[EvalEnvironment] {
+        self.metadata().map_or(&[], |m| &m.eval_environments)
     }
 
     pub fn atoms(&self) -> &[crate::value::StringId] {

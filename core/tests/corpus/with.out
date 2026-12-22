@@ -1,0 +1,19 @@
+with 3
+with2 {"a":6}
+withf 3
+withclosure 4
+withunscop 1
+witheval [9,1]
+withdel {}
+withnull throws TypeError: cannot convert to object
+withtypeof undefined
+withinc {"k":6}
+with fn eval name mine1
+wide2 301
+reference first [2,"outer"]
+unscopables ["outer","inner"]
+proxy ["has p","get Symbol(Symbol.unscopables)","has p","get p"]
+strict closure 2
+nested [{"x":3,"y":1},{"y":3}]
+many 780
+break out 1

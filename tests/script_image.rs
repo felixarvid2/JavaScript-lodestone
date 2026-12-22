@@ -434,7 +434,7 @@ fn stripped_code_only_keeps_the_tables_it_needs() {
     };
     assert!(named("plain").metadata().is_none());
     assert!(!named("guarded").handlers().is_empty());
-    assert_eq!(named("direct").direct_eval_sites().len(), 1);
+    assert_eq!(named("direct").eval_environments().len(), 1);
     assert_eq!(encode_script(&rt, entry).unwrap(), image);
     assert_eq!(rt.run_script(entry).unwrap().as_int32(), Some(42));
     assert_eq!(encode_script(&rt, entry).unwrap(), image);

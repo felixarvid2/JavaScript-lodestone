@@ -416,13 +416,7 @@ impl View<'_> {
             Err(ScriptCompileError::Front(error)) => {
                 Err(self.throw_compile_error(&error, source, filename))
             }
-            Err(ScriptCompileError::Lower(error)) => match error {
-                crate::engine::compiler::register::LowerError::Syntax(message) => {
-                    let error = Error::new(crate::engine::api::error::ErrorKind::Syntax, message);
-                    Err(self.throw_compile_error(&error, source, filename))
-                }
-                other => Err(other.into()),
-            },
+            Err(ScriptCompileError::Lower(error)) => Err(error.into()),
         }
     }
 

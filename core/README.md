@@ -188,7 +188,7 @@ check nothing.
   first used ([Heap](../docs/heap.md#shapes-and-validity-cells)).
 - A `CodeUnit` keeps its diagnostic name (`debug_name`) even when the
   compiler strips debug data. Exception handlers, source, positions,
-  definition, filename, direct eval sites and dynamic atom roots share
+  definition, filename, direct eval environments and dynamic atom roots share
   one optional `bytecode::UnitMetadata`. A stripped function without any
   such data needs only the pointer slot. Build units with `CodeBuilder`,
   read tables with `handlers()`, `positions()`, `source()`, `atoms()` and

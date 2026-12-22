@@ -151,8 +151,7 @@ impl Worker {
             DebugInfoMode::Full,
         )
         .map_err(|error| compile_failure(&error, source.as_bytes()))?;
-        let lowered = lower_script(&mut self.runtime, &script)
-            .map_err(|error| lower_failure(error, source.as_bytes()))?;
+        let lowered = lower_script(&mut self.runtime, &script).map_err(lower_failure)?;
         let function = self
             .runtime
             .hold(oxide_core::Value::object(lowered.function));
@@ -332,12 +331,9 @@ fn compile_failure(error: &Error, source: &[u8]) -> Failure {
     })
 }
 
-fn lower_failure(error: LowerError, source: &[u8]) -> Failure {
+fn lower_failure(error: LowerError) -> Failure {
     match error {
         LowerError::Unsupported(construct) => Failure::Unsupported(construct),
-        LowerError::Syntax(message) => {
-            compile_failure(&Error::new(ErrorKind::Syntax, message), source)
-        }
         other => Failure::Internal(other.to_string()),
     }
 }

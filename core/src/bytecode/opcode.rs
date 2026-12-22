@@ -47,6 +47,9 @@ pub enum Format {
     AShortJump,
     /// `a` register, `imm` a register above the 8-bit window.
     AWide,
+    /// `a` destination, `b` callee, `c` argument count, `imm` an index into
+    /// the unit's eval environments, plus `EVAL_SPREAD`.
+    DirectEval,
 }
 
 macro_rules! opcodes {
@@ -514,6 +517,25 @@ opcodes! {
     InitField: ABKey,
     /// Publishes the completed shape at the NewObjectLit instruction `imm`.
     FinishObjectLit: AInt,
+    /// `a` = whether object environment `b` has a binding for key `imm`;
+    /// `c` 1 for a `with` environment, which consults `Symbol.unscopables`.
+    HasBinding: ABKey,
+    /// `a` = whether binding `imm` of object environment `b` was deleted.
+    DeleteBinding: ABKey,
+    /// `a` = a fresh object without a prototype, for the variables a direct
+    /// `eval` declares.
+    NewVarObject: A,
+    /// Declares variable `imm` = `b` on variable object `a`; with `c` 1, only
+    /// when it does not exist yet.
+    DefineVar: ABKey,
+    /// A call written as a direct `eval`, before the ordinary call it stands
+    /// for: when callee `b` is `%eval%`, evaluates the first of the `c`
+    /// arguments from `b + 1` (or of the array in `b + 2`) in environment
+    /// `imm` of the unit, stores the result in `a` and skips that call.
+    DirectEval: DirectEval,
+    /// Throws the `SyntaxError` of a declaration of `imm` that conflicts
+    /// with a lexical one (a `var` in a direct `eval`).
+    ThrowRedeclaration: Key,
 }
 
 /// The flags of `CheckGlobalVar`, `DeclareGlobal` and `DefineGlobal`, in
@@ -530,6 +552,9 @@ pub mod global {
     /// declaration (CanDeclareGlobalFunction or CanDeclareGlobalVar).
     pub const DEFINABLE: u8 = 1 << 3;
 }
+
+/// `DirectEval`'s flag in `imm`: the arguments are the elements of one array.
+pub const EVAL_SPREAD: u32 = 1 << 16;
 
 /// The flags of `DefineMethod` and `DefineMethodComputed`.
 pub mod method {
@@ -553,6 +578,7 @@ impl Opcode {
                 | Opcode::Throw
                 | Opcode::ThrowConstAssign
                 | Opcode::ThrowReference
+                | Opcode::ThrowRedeclaration
                 | Opcode::ThrowInternal
         )
     }

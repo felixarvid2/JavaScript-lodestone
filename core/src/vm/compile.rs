@@ -386,19 +386,23 @@ impl Compiler<'_> {
 
 /// What to compile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CompileKind {
+pub enum CompileKind<'s> {
     /// A script (`$262.evalScript`): its declarations are global.
     Script,
     /// Indirect eval code (`eval`, and the `Function` constructors' source):
     /// the root returns the completion value.
     IndirectEval,
+    /// Direct eval code, with the calling scope's
+    /// [`descriptor`](crate::bytecode::EvalEnvironment): the root's first
+    /// captures are that environment's.
+    DirectEval(&'s [u8]),
 }
 
 /// A compilation request.
 #[derive(Clone, Copy, Debug)]
 pub struct CompileRequest<'s> {
     pub source: &'s [u16],
-    pub kind: CompileKind,
+    pub kind: CompileKind<'s>,
     pub filename: &'s str,
 }
 
@@ -463,7 +467,7 @@ pub type CompileFn = fn(&mut Compiler<'_>, &CompileRequest<'_>) -> Result<Object
 pub(crate) fn compile(
     cx: &mut Cx<'_>,
     source: &[u16],
-    kind: CompileKind,
+    kind: CompileKind<'_>,
 ) -> Result<ObjectId, Throw> {
     compile_named(cx, source, kind, "<input>")
 }
@@ -472,7 +476,7 @@ pub(crate) fn compile(
 pub(crate) fn compile_named(
     cx: &mut Cx<'_>,
     source: &[u16],
-    kind: CompileKind,
+    kind: CompileKind<'_>,
     filename: &str,
 ) -> Result<ObjectId, Throw> {
     let Some(compile) = cx.host.compile else {
@@ -494,7 +498,7 @@ pub(crate) fn compile_named(
 }
 
 /// Compiles and runs `source` on the global object.
-fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind) -> Result<Value, Throw> {
+fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind<'_>) -> Result<Value, Throw> {
     let function = compile(cx, source, kind)?;
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(function));
@@ -504,7 +508,8 @@ fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind) -> Result<Value, Thro
     result
 }
 
-/// `%eval%(x)`: a direct eval runs as an indirect one.
+/// `%eval%(x)` called as a function: indirect eval. A call written as a
+/// direct `eval` runs in [`environment`](super::environment) instead.
 pub(crate) fn eval(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let source = site.arg(cx, 0);
     let Some(string) = source.as_string() else {

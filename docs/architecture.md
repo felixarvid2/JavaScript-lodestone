@@ -109,4 +109,8 @@ The collector is a non-moving mark-sweep. Collection happens only inside an allo
 
 ## Language surface
 
-The core runs the language the front end accepts, with the five differences from QuickJS that the `TARGET-*` entries of the [deviation ledger](deviations.md) define: `with`, `Symbol.unscopables`, direct `eval` (it runs as indirect `eval`), one realm per runtime, and `Symbol.species`. Source and module inputs keep exact bytes and positions, and strings keep UTF-16 code units. Jobs own their pending computations; the application drains the queue. The [status page](status.md) lists language coverage and the verification commands.
+The core runs the language the front end accepts, with the differences that the `TARGET-*` entries of the [deviation ledger](deviations.md) define: one realm per runtime, and `Symbol.species`.
+
+`with` and direct `eval` cost only the functions that contain them and the functions nested there. A name that a `with` object or an `eval`-made variable may capture compiles to a `HasBinding` test per object environment, innermost first, before its static binding. A function that contains a direct `eval` keeps every binding visible at the call in a cell; its unit stores, per call scope, the cells to capture and an encoded list of names and scopes (`EvalEnvironment`). `DirectEval` hands that list and the source to the compiler and runs the result over those cells (`core/src/vm/environment.rs`).
+
+Source and module inputs keep exact bytes and positions, and strings keep UTF-16 code units. Jobs own their pending computations; the application drains the queue. The [status page](status.md) lists language coverage and the verification commands.

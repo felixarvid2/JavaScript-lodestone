@@ -649,6 +649,10 @@ impl<'source> Parser<'source> {
                 self.expect_punctuator(Punctuator::RightParen)?;
             }
 
+            // The value is the catch block's, not one the try block left.
+            if matches!(completion, StatementCompletion::Eval) {
+                self.set_eval_ret_undefined()?;
+            }
             let catch2_jump = self.emit_instruction(Instruction::Catch(u32::MAX))?;
             self.expect_punctuator(Punctuator::LeftBrace)?;
             let catch_body_scope = if self.is_punctuator(Punctuator::RightBrace) {

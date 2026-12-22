@@ -374,6 +374,9 @@ fn class_op_rooted(
                 Some(environment) if property::has(cx, environment, key)? => {
                     property::get(cx, Value::object(environment), key)?
                 }
+                // `GetBindingValue`: a binding deleted since it was found is
+                // an error only in strict code.
+                Some(_) if !unit.has(flags::STRICT) => Value::UNDEFINED,
                 _ if insn.c != 0 => Value::UNDEFINED,
                 _ => {
                     return Err(binding_error(
@@ -392,6 +395,16 @@ fn class_op_rooted(
             let strict = unit.has(flags::STRICT);
             match environment.as_object() {
                 Some(environment) => {
+                    // `SetMutableBinding` looks the binding up again: strict
+                    // code does not create one that is gone.
+                    if !property::has(cx, environment, key)? && strict {
+                        return Err(binding_error(
+                            cx,
+                            ErrorKind::Reference,
+                            key,
+                            " is not defined",
+                        ));
+                    }
                     property::set(cx, Value::object(environment), key, value, strict)?
                 }
                 None if strict => {

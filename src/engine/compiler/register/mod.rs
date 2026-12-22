@@ -38,6 +38,7 @@ mod window_tests;
 mod dead_close;
 #[cfg(test)]
 mod dead_close_tests;
+pub(crate) mod eval_environment;
 
 use oxide_core::{FxHashMap, FxHashSet};
 use std::fmt;
@@ -52,22 +53,21 @@ use oxide_core::{HeapError, ObjectId, PropertyKey, Runtime, StringId, Value as C
 use self::analysis::{Analysis, analyze_into};
 use self::defer_cell::DeferredCells;
 use crate::engine::code::bytecode::{
-    ApplyKind, ArgumentsKind, DefineMethodKind, Instruction, IteratorCallKind, PrivateNameSource,
+    ApplyKind, ArgumentsKind, DefineMethodKind, DynamicEnvironmentSource, EvalVariableSource,
+    Instruction, IteratorCallKind, PrivateNameSource, WithObjectSource,
 };
 use crate::engine::code::function::UnlinkedFunction;
 use crate::engine::code::function::metadata::{
-    ClosureSource, ClosureVariableKind, ClosureVariableName, ConstructorKind, EvalKind,
-    FunctionKind,
+    ClosureSource, ClosureVariableKind, ClosureVariableName, ConstructorKind, EvalBindingSource,
+    EvalEnvironment, EvalKind, FunctionKind,
 };
 use crate::engine::value::{JsString, PrimitiveValue};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LowerError {
-    /// A construct the lowering does not support (direct eval code, or an
-    /// instruction or constant it has no form for).
+    /// A construct the lowering does not support (an instruction or constant
+    /// it has no form for).
     Unsupported(String),
-    /// A dropped feature that is an early `SyntaxError` (`with`).
-    Syntax(String),
     /// The input broke an invariant the stack code guarantees.
     Internal(String),
     Heap(HeapError),
@@ -85,7 +85,6 @@ impl fmt::Display for LowerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LowerError::Unsupported(construct) => write!(f, "unsupported: {construct}"),
-            LowerError::Syntax(message) => write!(f, "SyntaxError: {message}"),
             LowerError::Internal(message) => write!(f, "internal lowering error: {message}"),
             LowerError::Heap(error) => write!(f, "{error}"),
             LowerError::Invalid(error) => write!(f, "{error}"),
@@ -441,7 +440,6 @@ fn lower_function(
     inferred: Option<&JsString>,
     named: Vec<bool>,
 ) -> Result<(CodeUnit, Vec<CoreValue>), LowerError> {
-    check_surface(function)?;
     let is_script = parent.is_none() && !function.metadata().is_module;
     let mut lowerer = Lowerer::new(runtime, tree, function, analysis, layout, is_script)?;
     lowerer.inferred_name = inferred.cloned();
@@ -598,29 +596,6 @@ impl Layout {
             SPILLED + local - self.window_locals
         }
     }
-}
-
-/// Rejects whole-function features outside the surface.
-fn check_surface(function: &UnlinkedFunction) -> Result<(), LowerError> {
-    // `with` is a dropped feature: an early `SyntaxError`, as in strict code.
-    if function
-        .local_definitions()
-        .iter()
-        .any(|local| local.kind == ClosureVariableKind::WithObject)
-    {
-        return Err(LowerError::Syntax(
-            "with statements are not supported".into(),
-        ));
-    }
-    let metadata = function.metadata();
-    let unsupported = if metadata.eval_kind == EvalKind::Direct {
-        // Direct eval code: a direct `eval` runs as indirect eval (a dropped
-        // feature), so only indirect eval code is compiled.
-        Some("direct eval code")
-    } else {
-        None
-    };
-    unsupported.map_or(Ok(()), |construct| Err(LowerError::unsupported(construct)))
 }
 
 /// A symbolic operand-stack entry.
@@ -870,9 +845,9 @@ struct Lowerer<'a, 'c> {
     /// The ordinal of each child constant among the children, else [`NO_SLOT`].
     child_ordinal: Vec<u32>,
     this_keys: FxHashSet<u32>,
-    /// Register PCs of the calls written as a direct `eval` (for the
-    /// backtrace, which QuickJS gives no native frame there).
-    direct_eval_sites: Vec<u32>,
+    /// `DirectEval`'s `imm` for the call being lowered, when it is written as
+    /// a direct `eval`.
+    pending_eval: Option<u32>,
     /// The next of the turn-taking scratch registers (see [`SCRATCH`]).
     next_scratch: u32,
     /// The scratch register the last [`Self::result_register`] gave for a
@@ -926,6 +901,22 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 *slot.ok_or_else(|| LowerError::Internal("capture out of range".into()))? = true;
             }
         }
+        // A direct `eval` captures every binding its scope can name.
+        for binding in function
+            .eval_environments()
+            .iter()
+            .flat_map(|environment| environment.scopes.iter())
+            .flat_map(|scope| scope.bindings.iter())
+        {
+            let slot = match binding.source {
+                EvalBindingSource::Local(local) => captured_locals.get_mut(local as usize),
+                EvalBindingSource::Argument(argument) => {
+                    captured_arguments.get_mut(argument as usize)
+                }
+                EvalBindingSource::Closure(_) => continue,
+            };
+            *slot.ok_or_else(|| LowerError::Internal("eval capture out of range".into()))? = true;
+        }
         let code = function.code();
         let scratch = &mut tree.lowering;
         let mut labels = std::mem::take(&mut scratch.labels);
@@ -962,7 +953,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             labels,
             fixups,
             origins,
-            direct_eval_sites: Vec::new(),
+            pending_eval: None,
             next_scratch: 0,
             result_scratch: 0,
             store_stubs: Vec::new(),
@@ -1673,7 +1664,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                         };
                         declarations.push((declare, flags, key));
                     }
-                    ClosureSource::Global => {}
+                    ClosureSource::Global | ClosureSource::EvalEnvironment(_) => {}
                     _ => return Err(LowerError::unsupported("script closure source")),
                 }
             }
@@ -2281,6 +2272,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let key = self.name_key(name)?;
                 self.emit(|b| b.key(Opcode::ThrowConstAssign, key));
             }
+            I::ThrowRedeclaration(name) => {
+                let key = self.name_key(name)?;
+                self.emit(|b| b.key(Opcode::ThrowRedeclaration, key));
+            }
 
             // ---- arguments, rest, construction, for-in, spread and eval ----
             I::Arguments(kind) => {
@@ -2364,13 +2359,18 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 };
                 self.call(op, 0, 3)?;
             }
-            // A direct `eval` is a call of whatever `eval` resolves to, which
-            // runs as indirect eval (a dropped feature).
-            I::Eval { argument_count, .. } => {
-                let at = self.call(Opcode::Call, argument_count, 1)?;
-                self.direct_eval_sites.push(at);
+            // A direct `eval` is a call of whatever `eval` resolves to: a
+            // `DirectEval` before it evaluates the source when that is
+            // `%eval%` and skips the call.
+            I::Eval {
+                argument_count,
+                environment,
+            } => {
+                self.pending_eval = Some(u32::from(environment));
+                self.call(Opcode::Call, argument_count, 1)?;
+                self.last_dest = None;
             }
-            I::ApplyEval { .. } => {
+            I::ApplyEval { environment } => {
                 // `CallSpread` takes the callee, `this` and the argument array.
                 let base = self.stack.len() - 2;
                 for depth in base..self.stack.len() {
@@ -2379,20 +2379,49 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 self.mov(self.temp(base + 2), self.temp(base + 1))?;
                 self.stack[base + 1] = Entry::Undefined;
                 self.push_canon(1);
+                self.pending_eval = Some(u32::from(environment));
                 self.call(Opcode::CallSpread, 0, 3)?;
+                self.last_dest = None;
             }
-            // A function with a direct `eval` has no dynamic binding: the
-            // eval throws before it could create one.
-            I::VariableEnvironment | I::GetDynamicBinding { .. } => {
-                self.stack.push(Entry::Undefined)
+
+            // ---- object environments ----
+            I::VariableEnvironment => {
+                let dst = self.result_register()?;
+                let at = self.emit(|b| b.a(Opcode::NewVarObject, dst));
+                self.push_result(at)?;
             }
-            I::HasDynamicBinding { .. } => self.stack.push(Entry::Bool(false)),
-            // Reached only past a `HasDynamicBinding`, which is false.
-            I::PutDynamicBinding { .. } => {
-                self.pop_operands::<1>()?;
+            I::DefineEvalVariable { source, name } => {
+                let key = self.name_key(name)?;
+                let keep = u8::from(self.stack.last() == Some(&Entry::Undefined));
+                self.push_environment(DynamicEnvironmentSource::Eval(source))?;
+                let (_, [value, object]) = self.pop_operands::<2>()?;
+                self.emit(|b| {
+                    b.raw(oxide_core::Insn::new(
+                        Opcode::DefineVar,
+                        object,
+                        value,
+                        keep,
+                        key.raw(),
+                    ))
+                });
             }
-            I::DynamicEnvironmentObject(_) => self.stack.push(Entry::Undefined),
-            I::DeleteDynamicBinding { .. } => self.stack.push(Entry::Bool(true)),
+            I::DynamicEnvironmentObject(source) => self.push_environment(source)?,
+            I::HasDynamicBinding { source, name } => {
+                let with = u8::from(matches!(source, DynamicEnvironmentSource::With(_)));
+                self.environment_read(Opcode::HasBinding, source, name, with)?;
+            }
+            I::GetDynamicBinding { source, name } => {
+                self.environment_read(Opcode::GetRef, source, name, 0)?;
+            }
+            I::DeleteDynamicBinding { source, name } => {
+                self.environment_read(Opcode::DeleteBinding, source, name, 0)?;
+            }
+            I::PutDynamicBinding { source, name } => {
+                let key = self.name_key(name)?;
+                self.push_environment(source)?;
+                let (_, [value, object]) = self.pop_operands::<2>()?;
+                self.emit(|b| b.ab_key(Opcode::PutRef, object, value, key));
+            }
 
             // ---- iteration ----
             I::ForOfStart | I::IteratorStart => {
@@ -2960,9 +2989,62 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         }
         self.stack.truncate(base);
         let callee = Self::r8(self.temp(base))?;
+        self.emit_direct_eval(op, callee, argc);
         let at = self.emit(|b| b.call(op, callee, callee, argc));
         self.push_result(at)?;
         Ok(at)
+    }
+
+    /// The `DirectEval` before the call `op` of a direct `eval`, whose callee
+    /// and result are in `callee`.
+    fn emit_direct_eval(&mut self, op: Opcode, callee: u8, argc: u8) {
+        let Some(environment) = self.pending_eval.take() else {
+            return;
+        };
+        let spread = if op == Opcode::CallSpread {
+            oxide_core::bytecode::opcode::EVAL_SPREAD
+        } else {
+            0
+        };
+        self.emit(|b| {
+            b.raw(oxide_core::Insn::new(
+                Opcode::DirectEval,
+                callee,
+                callee,
+                argc,
+                environment | spread,
+            ))
+        });
+    }
+
+    /// Pushes the object of an object environment.
+    fn push_environment(&mut self, source: DynamicEnvironmentSource) -> Result<(), LowerError> {
+        match source {
+            DynamicEnvironmentSource::Eval(EvalVariableSource::Local(local))
+            | DynamicEnvironmentSource::With(WithObjectSource::Local(local)) => {
+                self.get_local(local, false)
+            }
+            DynamicEnvironmentSource::Eval(EvalVariableSource::Closure(closure))
+            | DynamicEnvironmentSource::With(WithObjectSource::Closure(closure)) => {
+                self.load_captured(closure)
+            }
+        }
+    }
+
+    /// Pushes `op` of the binding `name` in object environment `source`.
+    fn environment_read(
+        &mut self,
+        op: Opcode,
+        source: DynamicEnvironmentSource,
+        name: u32,
+        flag: u8,
+    ) -> Result<(), LowerError> {
+        let key = self.name_key(name)?;
+        self.push_environment(source)?;
+        let (_, [object]) = self.pop_operands::<1>()?;
+        let dst = self.result_register()?;
+        let at = self.emit(|b| b.raw(oxide_core::Insn::new(op, dst, object, flag, key.raw())));
+        self.push_result(at)
     }
 
     /// A call whose window reaches the spill scope: on a run of scratch registers when it
@@ -3008,6 +3090,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 None => self.load(u32::from(run) + 1, Entry::Undefined)?,
             }
             self.stack.truncate(base);
+            self.emit_direct_eval(spread, run, 0);
             let at = self.emit(|b| b.call(spread, run, run, 0));
             self.written(base, run)?;
             self.stack.push(Entry::Canon);
@@ -3015,6 +3098,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         };
         self.stack.truncate(base);
         let argc = argc as u8;
+        self.emit_direct_eval(op, dst, argc);
         let at = self.emit(|b| b.call(op, dst, dst, argc));
         self.written(base, dst)?;
         self.stack.push(Entry::Canon);
@@ -3696,6 +3780,12 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 }
             });
         let positions = self.positions(self.builder.pc() as usize);
+        let eval_environments = self
+            .function
+            .eval_environments()
+            .iter()
+            .map(|environment| self.eval_environment(environment))
+            .collect::<Result<Box<[_]>, _>>()?;
         self.builder.mark_back_edges();
         let mut unit = self.builder.finish(UnitLayout {
             register_count,
@@ -3724,11 +3814,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             .debug()
             .and_then(|debug| debug.pc2line.as_ref())
             .and_then(|table| table.definition.one_based());
-        if !positions.is_empty() || definition.is_some() || !self.direct_eval_sites.is_empty() {
+        if !positions.is_empty() || definition.is_some() || !eval_environments.is_empty() {
             let metadata = unit.metadata_mut();
             metadata.positions = positions;
             metadata.definition = definition;
-            metadata.direct_eval_sites = self.direct_eval_sites.into();
+            metadata.eval_environments = eval_environments;
         }
         let tree = &mut *self.tree;
         tree.analyses.push(self.analysis);
@@ -3796,6 +3886,43 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         positions.into()
     }
 
+    /// The cells and the encoded names of one direct `eval` scope.
+    fn eval_environment(
+        &self,
+        environment: &EvalEnvironment<JsString>,
+    ) -> Result<oxide_core::bytecode::EvalEnvironment, LowerError> {
+        let register = |index: u32| {
+            u16::try_from(index)
+                .map_err(|_| LowerError::unsupported("functions with more than 65535 registers"))
+        };
+        let captures = environment
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.bindings.iter())
+            .map(|binding| {
+                Ok(match binding.source {
+                    EvalBindingSource::Local(local) => {
+                        let local = self.layout.local(local);
+                        if local >= SPILLED {
+                            Capture::Slot(register(local - SPILLED)?)
+                        } else {
+                            Capture::Register(register(local)?)
+                        }
+                    }
+                    EvalBindingSource::Argument(argument) => {
+                        Capture::Register(register(1 + u32::from(argument))?)
+                    }
+                    EvalBindingSource::Closure(index) => Capture::Outer(index),
+                })
+            })
+            .collect::<Result<_, LowerError>>()?;
+        let arguments_forbidden = self.function.metadata().arguments_forbidden;
+        Ok(oxide_core::bytecode::EvalEnvironment {
+            captures,
+            descriptor: eval_environment::encode(environment, arguments_forbidden)?,
+        })
+    }
+
     fn captures(&self, parent: Option<Layout>) -> Result<Vec<Capture>, LowerError> {
         self.function
             .closure_variables()
@@ -3829,8 +3956,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                     | ClosureSource::ModuleDeclaration
                     | ClosureSource::ModuleImport
                     | ClosureSource::ModuleImportCollision
-                    | ClosureSource::ModuleImportMeta => Capture::None,
-                    _ => return Err(LowerError::unsupported("direct eval bindings")),
+                    | ClosureSource::ModuleImportMeta
+                    // As a direct eval root's are, by `DirectEval`.
+                    | ClosureSource::EvalEnvironment(_) => Capture::None,
                 })
             })
             .collect()

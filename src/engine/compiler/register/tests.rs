@@ -419,8 +419,7 @@ fn corpus_lowers_or_is_reported_unsupported() {
                     );
                 }
             }
-            // `with` is a dropped feature: an early `SyntaxError`.
-            Err(LowerError::Unsupported(construct) | LowerError::Syntax(construct)) => {
+            Err(LowerError::Unsupported(construct)) => {
                 unsupported += 1;
                 *reasons.entry(construct).or_insert(0) += 1;
             }

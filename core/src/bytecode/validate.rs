@@ -48,6 +48,9 @@ pub enum ValidateErrorKind {
     /// A spill access that does not name the unit's spill register and one
     /// of its slots.
     Spill,
+    /// A direct `eval` without its environment or the call it stands for, or
+    /// an environment that captures a register or slot the unit lacks.
+    EvalEnvironment(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,20 +108,27 @@ pub fn validate<'a>(
     {
         return fail(None, E::LineTable);
     }
+    let readable = |capture: &Capture| match *capture {
+        Capture::None => true,
+        Capture::Register(r) => (r as u32) < registers,
+        Capture::Outer(i) => (i as usize) < unit.captures.len(),
+        Capture::Slot(i) => unit.spill_register != NO_SPILL && i < unit.spill_slots,
+    };
     for (index, &child) in unit.children.iter().enumerate() {
         let Some(child_unit) = published(child) else {
             return fail(Some(index as u32), E::UnpublishedChild(child.0));
         };
-        for capture in &child_unit.captures {
-            match *capture {
-                Capture::None => {}
-                Capture::Register(r) if (r as u32) < registers => {}
-                Capture::Outer(i) if (i as usize) < unit.captures.len() => {}
-                Capture::Slot(i) if unit.spill_register != NO_SPILL && i < unit.spill_slots => {}
-                Capture::Register(r) | Capture::Outer(r) | Capture::Slot(r) => {
-                    return fail(Some(index as u32), E::ChildCapture(r as u32));
-                }
-            }
+        if let Some(Capture::Register(r) | Capture::Outer(r) | Capture::Slot(r)) = child_unit
+            .captures
+            .iter()
+            .find(|capture| !readable(capture))
+        {
+            return fail(Some(index as u32), E::ChildCapture(u32::from(*r)));
+        }
+    }
+    for (index, environment) in unit.eval_environments().iter().enumerate() {
+        if !environment.captures.iter().all(readable) {
+            return fail(None, E::EvalEnvironment(index as u32));
         }
     }
 
@@ -215,6 +225,24 @@ pub fn validate<'a>(
                 register(insn.a)?;
                 if insn.imm >= registers {
                     return fail(at, E::WideRegister(insn.imm));
+                }
+            }
+            Format::DirectEval => {
+                register(insn.a)?;
+                let spread = insn.imm & super::opcode::EVAL_SPREAD != 0;
+                let operands = if spread { 3 } else { 1 + insn.c as u32 };
+                if insn.b as u32 + operands > registers {
+                    return fail(at, E::CallWindow);
+                }
+                let environment = insn.imm & !super::opcode::EVAL_SPREAD;
+                let environments = unit.eval_environments().len();
+                // It skips the call after it.
+                let call = unit.code.get(pc + 1).is_some_and(|next| {
+                    matches!(next.op, Opcode::Call | Opcode::CallSpread)
+                        && (next.a, next.b) == (insn.a, insn.b)
+                });
+                if environment as usize >= environments || !call {
+                    return fail(at, E::EvalEnvironment(environment));
                 }
             }
         }

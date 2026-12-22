@@ -192,7 +192,6 @@ pub(crate) fn add_stack_at(
     let len = vm.frames.len();
     let top = len.saturating_sub(omit);
     let mut line_index = u32::from(location.is_some());
-    let eval = Value::object(cx.realm.intrinsic(crate::Intrinsic::Eval));
     let mut sites = vm.natives.iter().rev().peekable();
     while sites.next_if(|site| site.depth as usize > top).is_some() {}
     let mut unpositioned = Vec::new();
@@ -205,13 +204,10 @@ pub(crate) fn add_stack_at(
         let mut site_pc = None;
         let mut matched = false;
         while let Some(site) = sites.next_if(|site| site.depth as usize == index + 1) {
-            let direct_eval =
-                site.callee == eval && unit.direct_eval_sites().binary_search(&site.pc).is_ok();
             // A site with no callee only places the frame (an async
-            // function's body entered from its call).
+            // function's body entered from its call, a direct `eval`).
             if let Some(callee) = site.callee.as_object()
                 && !(skip_native && index + 1 == len && !matched)
-                && !direct_eval
             {
                 let name = native_name(cx, callee);
                 let name = if name.is_empty() {

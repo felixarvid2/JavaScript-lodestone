@@ -7,7 +7,9 @@ use oxide_core::vm::module::ModuleSource;
 
 use crate::engine::api::error::{Error, ErrorKind};
 use crate::engine::code::debug::DebugInfoMode;
-use crate::engine::compiler::register::{LowerError, LoweredScript, lower_owned_script_into};
+use crate::engine::compiler::register::{
+    LowerError, LoweredScript, eval_environment, lower_owned_script_into,
+};
 use crate::engine::compiler::{
     EvalCompileContext, compile_unlinked_eval_source_with_filename,
     compile_unlinked_script_bytes_with_filename, compile_unlinked_script_source_with_filename,
@@ -55,7 +57,6 @@ fn lower_compile_error(compiler: &Compiler<'_>, error: LowerError) -> CompileErr
             let oom = compiler.intrinsic(oxide_core::Intrinsic::OutOfMemoryError);
             CompileError::thrown(oxide_core::Value::object(oom))
         }
-        LowerError::Syntax(message) => CompileError::new(oxide_core::ErrorKind::Syntax, message),
         other => CompileError::new(oxide_core::ErrorKind::Internal, other.to_string()),
     }
 }
@@ -106,6 +107,17 @@ pub(crate) fn compile_for_core(
             debug_info,
             EvalCompileContext::indirect(),
         ),
+        CompileKind::DirectEval(descriptor) => {
+            let context = eval_environment::decode(descriptor).ok_or_else(|| {
+                CompileError::new(oxide_core::ErrorKind::Internal, "malformed eval scope")
+            })?;
+            compile_unlinked_eval_source_with_filename(
+                &source,
+                request.filename,
+                debug_info,
+                context,
+            )
+        }
     };
     let script = compiled
         .map_err(|error| front_compile_error(&error, source.raw_bytes(), request.filename))?;

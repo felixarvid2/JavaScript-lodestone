@@ -21,86 +21,26 @@ open, and any mismatch with the specification, is a defect.
 
 ## Approved target deviations
 
-The five entries `TARGET-*` record features the maintainer decided on
-2026-10-16 the engine does not implement. Their Test262 evidence is
+The `TARGET-*` entries record features upstream decided on 2026-10-16 the
+engine does not implement. This fork has since implemented `with`, direct
+`eval` and `Symbol.unscopables`; the variants named after them in the evidence
+below pass here. Their Test262 evidence is
 [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv):
 the 1,897 variants (D) that pass with the five features and fail without
 them, each with its reason. Of these, 27 pass anyway (negative `with` tests
 whose expected early error the front end gives either way) and are not
 deviations; the other 1,870 fail by decision.
 
-### TARGET-WITH-001
+### EVAL-ASSIGNMENT-ORDER-001
 
-- Status: approved target deviation (2026-10-17).
-- Surface: the `with` statement in sloppy code.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: `with` is an early `SyntaxError` (`with statements are not
-  supported`) in sloppy code, as it is in strict code. Every identifier resolves
-  at compile time to a register, a scope slot or a global; no object environment
-  enters the scope chain.
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 311 variants of reason `with`.
-- Acceptance: `with ({}) {}` throws `SyntaxError` before any statement of the
-  script runs. The variants of reason `with` fail by decision and are excluded
-  from the Test262 metric's difference list; any other variant that fails is a
-  defect.
-- Specification: [The with
-  statement](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-with-statement).
-
-Minimal probe:
-
-```js
-with ({ x: 1 }) { print(x); }
-```
-
-### TARGET-UNSCOPABLES-001
-
-- Status: approved target deviation (2026-10-17).
-- Surface: `Symbol.unscopables`.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: `Symbol.unscopables` and
-  `Array.prototype[Symbol.unscopables]` exist with their specified values;
-  nothing reads them, since no object environment exists to consult them
-  (`TARGET-WITH-001`).
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 53 variants of reason `unscopables`.
-- Acceptance: `typeof Symbol.unscopables` is `"symbol"`; the variants that
-  observe a lookup through `with` fail with `TARGET-WITH-001`'s `SyntaxError`.
-  The variants of reason `unscopables` fail by decision and are excluded from
-  the Test262 metric's difference list; any other variant that fails is a
-  defect.
-- Specification:
-  [Symbol.unscopables](https://tc39.es/ecma262/multipage/fundamental-objects.html#sec-symbol.unscopables).
-
-Minimal probe:
-
-```js
-print(typeof Symbol.unscopables, Array.prototype[Symbol.unscopables].flat);
-```
-
-### TARGET-DIRECT-EVAL-001
-
-- Status: approved target deviation (2026-10-17).
-- Surface: direct `eval`.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: `eval(src)` at a direct-eval call site runs as indirect
-  eval: in the global scope, sloppy unless `src` is strict, with no access to
-  the caller's bindings, `this`, `arguments` or `new.target`, and no `var`
-  injection into the caller. `new Function` and indirect eval are unchanged.
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 517 variants of reason `direct-eval`.
-- Acceptance: inside `function f() { var x = 2; return eval("x"); }` with a
-  global `var x = 1`, `f()` returns `1`. The variants of reason `direct-eval`
-  fail by decision and are excluded from the Test262 metric's difference list;
-  any other variant that fails is a defect.
-- Specification:
-  [PerformEval](https://tc39.es/ecma262/multipage/global-object.html#sec-performeval).
-
-Minimal probe:
-
-```js
-var x = 1; function f() { var x = 2; return eval('x'); } print(f());
-```
+- Status: known defect, as in QuickJS.
+- Surface: `x = (eval("var x = 2"), 1)` in a sloppy function whose own `x`
+  comes only from that `eval`.
+- Behavior: the assignment writes the new local `x`. ECMA-262 resolves the
+  left side before the right side runs, so it should write the outer `x`.
+  Assignments inside an authored `with` do resolve first.
+- Evidence: Test262 `language/expressions/{assignment,compound-assignment}`,
+  the 13 files `S11.13.*_A6*`.
 
 ### TARGET-REALMS-001
 

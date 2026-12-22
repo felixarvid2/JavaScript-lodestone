@@ -26,12 +26,16 @@ fn text(bytes: &[u8]) -> &str {
 }
 
 #[test]
-fn a_dropped_feature_is_an_early_syntax_error() {
-    let output = qjs(&[], "with.js", "print('before'); with ({}) {}");
+fn a_syntax_error_comes_before_the_script_runs() {
+    let output = qjs(
+        &[],
+        "with.js",
+        "'use strict'; print('before'); with ({}) {}",
+    );
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
     assert!(
-        text(&output.stderr).starts_with("SyntaxError: with statements are not supported\n"),
+        text(&output.stderr).starts_with("SyntaxError: "),
         "{}",
         text(&output.stderr)
     );

@@ -14,6 +14,7 @@ pub(crate) mod async_generator;
 pub(crate) mod bigint;
 pub(crate) mod class;
 pub mod compile;
+mod environment;
 pub(crate) mod error;
 pub mod ic;
 mod interp;
