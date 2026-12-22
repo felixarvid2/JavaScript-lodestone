@@ -662,8 +662,9 @@ pub(super) fn shift(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         let elements = cx.heap.header(object).elements();
         let count = length.min(elements.len) as usize;
         let slice = cx.heap.values.slice_mut(elements);
-        slice.copy_within(1..count, 0);
+        // An array lengthened past its storage may store nothing.
         if count > 0 {
+            slice.copy_within(1..count, 0);
             slice[count - 1] = Value::EMPTY;
         }
         cx.heap.set_array_length(object, length - 1);
