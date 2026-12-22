@@ -47,6 +47,7 @@ impl<'source> Parser<'source> {
     }
 
     pub(in crate::engine::compiler) fn parse_function_body(&mut self) -> Result<(), Error> {
+        let body_scope = self.current_ir().context.current_scope;
         while !self.is_punctuator(Punctuator::RightBrace) {
             if self.at_eof() {
                 return Err(self.syntax_here("unterminated function body"));
@@ -56,6 +57,8 @@ impl<'source> Parser<'source> {
                 StatementPosition::FunctionBody,
             )?;
         }
+
+        self.close_using_scope(body_scope)?;
 
         // QuickJS ends function bytecode with `return_undef`. It may
         // be unreachable after an explicit return, but keeps fallthrough
@@ -84,6 +87,21 @@ impl<'source> Parser<'source> {
     ) -> Result<(), Error> {
         if self.consume_punctuator(Punctuator::Semicolon)? {
             return Ok(());
+        }
+
+        if let Some(is_async) = self.using_declaration_ahead(false)? {
+            if !position.allows_other_declaration() {
+                return Err(self
+                    .syntax_here("lexical declarations can't appear in single-statement context"));
+            }
+            if position == StatementPosition::ProgramBody
+                && !matches!(self.current_ir().kind, FunctionKind::Module)
+            {
+                return Err(self
+                    .syntax_here("using declarations can't appear at the top level of a script"));
+            }
+            self.parse_using_declarations(is_async)?;
+            return self.consume_statement_terminator();
         }
 
         if self.lexical_declaration_ahead(position.allows_other_declaration())? {
@@ -313,6 +331,7 @@ impl<'source> Parser<'source> {
             self.parse_statement_or_decl(completion, StatementPosition::NestedList)?;
         }
         self.advance()?;
+        self.close_using_scope(scope)?;
         self.pop_scope(scope)
     }
 
@@ -668,6 +687,9 @@ impl<'source> Parser<'source> {
                 self.parse_statement_or_decl(completion, StatementPosition::NestedList)?;
             }
             self.advance()?;
+            if let Some(catch_body_scope) = catch_body_scope {
+                self.close_using_scope(catch_body_scope)?;
+            }
             self.require_stack_depth(entry_depth + 1, "catch block")?;
             let catch_control = self.pop_break_control()?;
             if catch_control.kind != BreakControlKind::TryFinally {

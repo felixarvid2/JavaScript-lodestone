@@ -666,6 +666,19 @@ opcode_table! {
         /// resumes by replacing the retained slot with the resolution value;
         /// rejection is raised through the activation's ordinary unwind path.
         Await = (1, 1), CALL, ctrl Suspend, state ResumeAwait;
+        /// A new disposal record for a `using` scope.
+        DisposeScope = (0, 1), CALL;
+        /// `AddDisposableResource`: adds the value to the record above it,
+        /// keeping the value (`value, record -> value`); the flag is the
+        /// `async-dispose` hint.
+        DisposeUse(hint_async: bool) = (2, 1), CALL;
+        /// `DisposeResources` up to its next `Await`: the value to await and
+        /// whether there is one (`record -> value, more`). The throw
+        /// completion of a finished record is thrown.
+        DisposeNext = (1, 2), CALL;
+        /// Merges a throw into the record's completion
+        /// (`thrown, record ->`).
+        DisposeFail = (2, 0), CALL;
         /// Terminal TypeError used by `yield*` when the delegate has no `throw`
         /// method. A present `return` method has already been called for close.
         ThrowIteratorMissingThrow = (0, 0), CALL, ctrl Throw;

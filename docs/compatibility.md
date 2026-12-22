@@ -22,7 +22,7 @@ oracle.
   skips (ECMA-402 `Intl`, Temporal, ShadowRealm, decorators, explicit resource
   management, proper tail calls, `Atomics.waitAsync`, `Array.fromAsync` and the
   other skipped proposals) lie outside the target, as they do for QuickJS.
-  Lodestone has added `Array.fromAsync` since.
+  Lodestone has added `Array.fromAsync` and explicit resource management since.
 
 ## Language conformance
 

@@ -44,6 +44,7 @@ use oxide_core::{FxHashMap, FxHashSet};
 use std::fmt;
 
 use oxide_core::bytecode::builder::UnitLayout;
+use oxide_core::bytecode::opcode::dispose;
 use oxide_core::bytecode::{
     Capture, CodeBuilder, CodeUnit, CodeUnitId, Handler, Opcode, ValidateError, flags,
 };
@@ -2547,6 +2548,40 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 self.push_canon(1);
             }
 
+            // ---- explicit resource management ----
+            I::DisposeScope => {
+                let top = self.stack.len();
+                let dst = self.dest(top)?;
+                self.emit_dispose(dst, dst, dispose::SCOPE);
+                self.written(top, dst)?;
+                self.push_canon(1);
+            }
+            I::DisposeUse(hint_async) => {
+                // The value stays on the stack; the record above it goes.
+                let value = self.operand(self.stack.len() - 2)?;
+                let (_, [record]) = self.pop_operands::<1>()?;
+                let form = if hint_async {
+                    dispose::USE_ASYNC
+                } else {
+                    dispose::USE
+                };
+                self.emit_dispose(record, value, form);
+            }
+            I::DisposeNext => {
+                let top = self.stack.len();
+                let value = self.canonical(top - 1)?;
+                let more = self.dest(top)?;
+                self.emit_dispose(value, more, dispose::NEXT);
+                self.written(top - 1, value)?;
+                self.written(top, more)?;
+                self.stack[top - 1] = Entry::Canon;
+                self.push_canon(1);
+            }
+            I::DisposeFail => {
+                let (_, [thrown, record]) = self.pop_operands::<2>()?;
+                self.emit_dispose(thrown, record, dispose::FAIL);
+            }
+
             // ---- suspension ----
             I::InitialYield => {
                 self.emit(|b| b.op(Opcode::InitialYield));
@@ -3431,6 +3466,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         } else {
             oxide_core::bytecode::opcode::global::EVAL
         }
+    }
+
+    /// [`Opcode::Dispose`] of the form `form`.
+    fn emit_dispose(&mut self, a: u8, b: u8, form: u32) {
+        self.emit(|code| code.raw(oxide_core::Insn::new(Opcode::Dispose, a, b, 0, form)));
     }
 
     // ---- shuffles ----

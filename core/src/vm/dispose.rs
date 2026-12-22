@@ -10,7 +10,8 @@
 use super::error;
 use super::jobs;
 use super::object;
-use super::{Cx, Throw};
+use super::{Cx, Frame, Throw};
+use crate::bytecode::Insn;
 use crate::runtime::{Intrinsic, WellKnown};
 use crate::value::{ObjectId, Value};
 
@@ -201,6 +202,33 @@ fn dispose(cx: &mut Cx<'_>, value: Value, method: Value, kind: i32) -> Result<Va
         Err(throw) => return Err(throw),
     };
     Ok(promise)
+}
+
+/// [`Opcode::Dispose`]: the loop's forms over registers.
+#[cold]
+#[inline(never)]
+pub(super) fn dispose_op(cx: &mut Cx<'_>, frame: &Frame, insn: Insn) -> Result<(), Throw> {
+    use crate::bytecode::opcode::dispose as form;
+    let base = frame.base as usize;
+    let (a, b) = (base + insn.a as usize, base + insn.b as usize);
+    let (first, second) = (cx.heap.vm.registers[a], cx.heap.vm.registers[b]);
+    let record = |value: Value| value.as_object().expect("a disposal record");
+    match insn.imm {
+        form::SCOPE => {
+            let record = new_record(cx)?;
+            cx.heap.vm.registers[a] = Value::object(record);
+        }
+        form::USE | form::USE_ASYNC => {
+            add(cx, record(first), second, insn.imm == form::USE_ASYNC)?;
+        }
+        form::NEXT => {
+            let next = step(cx, record(first))?;
+            cx.heap.vm.registers[a] = next.unwrap_or(Value::UNDEFINED);
+            cx.heap.vm.registers[b] = Value::bool(next.is_some());
+        }
+        _ => record_error(cx, record(second), first)?,
+    }
+    Ok(())
 }
 
 /// `DisposeResources` of a record that holds only synchronous resources.

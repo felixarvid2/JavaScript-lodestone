@@ -132,7 +132,7 @@ impl<'source> Parser<'source> {
         completion: StatementCompletion,
         label_name: Option<String>,
     ) -> Result<(), Error> {
-        let entry_depth = self.current_ir().context.stack_depth;
+        let mut entry_depth = self.current_ir().context.stack_depth;
         self.advance()?;
         if matches!(completion, StatementCompletion::Eval) {
             self.set_eval_ret_undefined()?;
@@ -174,7 +174,11 @@ impl<'source> Parser<'source> {
         // Keep that mode explicit even while the AllowIn operator itself
         // remains a later runtime slice.
         if !self.is_punctuator(Punctuator::Semicolon) {
-            if self.lexical_declaration_ahead(true)? {
+            if let Some(is_async) = self.using_declaration_ahead(true)? {
+                self.with_in_mode(InMode::Disallow, |parser| {
+                    parser.parse_using_declarations(is_async)
+                })?;
+            } else if self.lexical_declaration_ahead(true)? {
                 self.parse_lexical_declarations_with_in(InMode::Disallow)?;
             } else if matches!(self.current().kind, TokenKind::Keyword(Keyword::Var)) {
                 self.advance()?;
@@ -183,7 +187,8 @@ impl<'source> Parser<'source> {
                 self.parse_expression_no_in()?;
                 self.emit_instruction(Instruction::Drop)?;
             }
-            self.require_stack_depth(entry_depth, "for initializer")?;
+            // A `using` head keeps its region's marker below the loop.
+            entry_depth = self.current_ir().context.stack_depth;
             // Detach any initializer capture before the first test while the
             // initialized value remains in the local slot for the iteration.
             self.emit_scope_closures(scope, outer_scope)?;
@@ -276,6 +281,7 @@ impl<'source> Parser<'source> {
             self.patch_jump(jump, break_target)?;
         }
         self.finish_control_statement();
+        self.close_using_scope(scope)?;
         self.pop_scope(scope)?;
         Ok(())
     }
@@ -319,6 +325,7 @@ impl<'source> Parser<'source> {
             self.push_for_of_assignment_fragment_control(entry_depth)?;
         }
         let target = self.parse_for_iteration_assignment_target(iteration_hint, is_for_await)?;
+        let using = self.current_ir_mut().context.for_using.take();
         self.require_stack_depth(entry_depth + retained_slots, "for-in/of assignment target")?;
         if iteration_hint == ForIterationKind::Of {
             self.pop_for_of_assignment_fragment_control(entry_depth)?;
@@ -428,8 +435,12 @@ impl<'source> Parser<'source> {
         }
         // The full for-in/of head is consumed; charge at the body token.
         let weight = self.enter_recursion(ParserStackFrame::StatementHead)?;
+        if let Some((record, is_async)) = using {
+            self.open_using_region(record, is_async)?;
+        }
         self.parse_statement_or_decl(completion, StatementPosition::Single)?;
         self.leave_recursion(weight);
+        self.close_using_scope(scope)?;
         self.require_stack_depth(record_depth, "for-in/of body")?;
         self.emit_scope_closures(scope, outer_scope)?;
 
@@ -500,6 +511,18 @@ impl<'source> Parser<'source> {
         }
         if self.for_object_assignment_pattern_ahead(iteration_kind) {
             return self.parse_for_object_assignment_pattern(iteration_kind);
+        }
+
+        if let Some(is_async) = self.using_declaration_ahead(true)? {
+            if iteration_kind == ForIterationKind::In {
+                return Err(self.syntax_here("using declarations can't head a for-in loop"));
+            }
+            self.parse_for_using_target(is_async)?;
+            return Ok(ForAssignmentTargetInfo {
+                declaration: ForAssignmentDeclaration::Lexical,
+                var_initializer: None,
+                is_destructuring: false,
+            });
         }
 
         if self.lexical_declaration_ahead(true)? {

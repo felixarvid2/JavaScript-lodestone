@@ -47,22 +47,21 @@ impl<'source> Parser<'source> {
                 .current_ir()
                 .binding_id_from_scope(self.current_ir().context.current_scope, name)
             {
-                let BindingStorage::Module(module_binding) =
-                    self.current_ir().bindings[binding.0].storage
-                else {
-                    return Err(Error::internal(
-                        "module declaration resolved to non-module storage",
-                    ));
+                let found = &self.current_ir().bindings[binding.0];
+                // Outside module storage is a block's or a loop head's
+                // binding, all lexical but a catch parameter (Annex B).
+                let lexical = match found.storage {
+                    BindingStorage::Module(module_binding) => self
+                        .module
+                        .as_ref()
+                        .and_then(|module| module.binding(module_binding).ok())
+                        .and_then(|binding| binding.declaration)
+                        .is_some_and(|declaration| {
+                            matches!(declaration, module::ModuleDeclarationOrigin::Lexical { .. })
+                        }),
+                    _ => !found.is_catch_parameter,
                 };
-                if self
-                    .module
-                    .as_ref()
-                    .and_then(|module| module.binding(module_binding).ok())
-                    .and_then(|binding| binding.declaration)
-                    .is_some_and(|declaration| {
-                        matches!(declaration, module::ModuleDeclarationOrigin::Lexical { .. })
-                    })
-                {
+                if lexical {
                     return Err(Error::syntax(
                         "invalid redefinition of lexical identifier",
                         conflict_span,
