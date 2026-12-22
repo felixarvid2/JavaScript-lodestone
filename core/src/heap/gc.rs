@@ -194,7 +194,8 @@ pub struct GcState {
     pub(crate) room: Room,
     /// Reserved bytes the heap is kept at or below between collections:
     /// `max(min_heap, (1 + growth_factor) × live)` after the last one, raised
-    /// to one growth step above reserved memory when that is more.
+    /// to one growth step above reserved memory when that is more. Growth
+    /// steps may pass it by half, see [`GcState::room_left`].
     pub(crate) budget: usize,
     pub min_heap: usize,
     pub growth_factor: f64,
@@ -282,7 +283,7 @@ impl GcState {
         self.growth_factor = growth_factor;
         self.budget = min_heap.min(self.limits.max_bytes);
         self.room
-            .reset_budget(Room::new(self.budget.saturating_sub(reserved), min_heap));
+            .reset_budget(Room::new(self.room_left(reserved, 0), min_heap));
     }
 
     /// Nominal bytes that may be allocated before the next collection.
@@ -299,10 +300,30 @@ impl GcState {
         self.manual
     }
 
+    /// The bytes that growth steps may add to `reserved` before one of them
+    /// makes the next safepoint collect. Reserved memory runs ahead of the
+    /// bytes in use, by up to a step in every arena, and most of that is
+    /// never touched. Half the budget on top, apart from the `buffers` in
+    /// it, keeps those steps from collecting a heap that has hardly any
+    /// garbage yet, and still bounds the space lost to fragmentation.
+    fn room_left(&self, reserved: usize, buffers: usize) -> usize {
+        self.budget
+            .saturating_add(self.budget.saturating_sub(buffers) / 2)
+            .min(self.limits.max_bytes)
+            .saturating_sub(reserved)
+    }
+
+    /// Whether a collection between the trigger's is worth its time: the
+    /// heap is small, or has allocated a quarter of its live bytes.
+    pub(crate) fn worthwhile(&self) -> bool {
+        const SMALL: usize = 4 << 20;
+        self.stats.live_bytes < SMALL || self.allocated >= self.stats.live_bytes / 4
+    }
+
     /// Whether every safepoint takes the slow path: under a cap (to check it)
     /// or under stress.
     #[inline]
-    fn always_slow(&self) -> bool {
+    pub(super) fn always_slow(&self) -> bool {
         #[cfg(feature = "gc-stress")]
         if self.stress {
             return true;
@@ -490,7 +511,7 @@ impl Heap {
         gc.room.reset_budget(if gc.manual {
             Room::unbounded()
         } else {
-            Room::new(gc.budget.saturating_sub(reserved), threshold)
+            Room::new(gc.room_left(reserved, buffers), threshold)
         });
     }
 

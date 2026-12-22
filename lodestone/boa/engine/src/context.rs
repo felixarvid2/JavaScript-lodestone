@@ -202,7 +202,13 @@ impl ContextBuilder {
             stop: RefCell::new(None),
         });
         let host = crate::host::SystemHost::new(Rc::clone(&watch));
-        let mut runtime = Runtime::with_host(RuntimeOptions::default(), Box::new(host))
+        // A page's own builtins and first scripts take more than the default
+        // heap: collecting on the way there frees next to nothing.
+        let options = RuntimeOptions {
+            min_heap: 4 << 20,
+            ..RuntimeOptions::default()
+        };
+        let mut runtime = Runtime::with_host(options, Box::new(host))
             .map_err(|error| JsNativeError::range().with_message(error.to_string()))?;
         quickjs_oxide::engine::api::embedder::install(&mut runtime);
         runtime.set_can_block(self.can_block);
@@ -663,6 +669,11 @@ impl<'a> Context<'a> {
     /// Runs a full collection.
     pub fn collect_garbage(&mut self) {
         self.cx().run_gc();
+    }
+
+    /// Runs a full collection unless there is little to collect.
+    pub fn collect_garbage_if_worthwhile(&mut self) {
+        self.cx().run_gc_if_worthwhile();
     }
 
     pub fn host_hooks(&self) -> Rc<dyn HostHooks> {

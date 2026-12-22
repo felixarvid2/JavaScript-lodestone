@@ -344,4 +344,22 @@ impl super::Heap {
             keep,
         )
     }
+
+    /// Admits `extra` bytes that are freed again before the operation ends:
+    /// they count against the cap, but are no garbage a collection could
+    /// free, so the trigger does not see them.
+    pub(crate) fn admit(
+        &mut self,
+        extra: usize,
+        keep: &[crate::value::Value],
+    ) -> Result<(), super::HeapError> {
+        if !self.gc.always_slow() {
+            return Ok(());
+        }
+        let need = super::Need {
+            extra,
+            ..Default::default()
+        };
+        self.safepoint_slow(&need, keep, 0)
+    }
 }

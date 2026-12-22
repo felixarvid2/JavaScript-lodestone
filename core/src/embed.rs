@@ -929,6 +929,14 @@ impl NativeCx<'_> {
     pub fn run_gc(&mut self) {
         self.heap.collect();
     }
+
+    /// [`run_gc`](Self::run_gc), unless the heap is large and has hardly
+    /// grown since the last collection: marking it would find little.
+    pub fn run_gc_if_worthwhile(&mut self) {
+        if self.heap.gc().worthwhile() {
+            self.heap.collect();
+        }
+    }
 }
 
 impl Runtime {

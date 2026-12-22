@@ -926,6 +926,11 @@ impl Heap {
             self.holey.insert(object.0, ());
         }
         if new_len != 0 {
+            // The old range is free at once: no collection has to find it.
+            self.gc.allocated = self
+                .gc
+                .allocated
+                .saturating_sub(elements.len as usize * size_of::<Value>());
             elements = self.values.grow(elements, new_len, &mut self.gc.room);
             self.objects.get_mut(object.0).set_elements(elements);
         }
