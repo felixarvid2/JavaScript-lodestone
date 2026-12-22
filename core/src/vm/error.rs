@@ -1,7 +1,8 @@
 //! Error objects the loop and the natives throw: an ordinary object flagged
 //! `ERROR`, with the kind's prototype and an own `message`; `name` lives on the
-//! prototype. Each keeps QuickJS's backtrace text, captured when it is made,
-//! under a private key that the `Error.prototype.stack` accessor reads.
+//! prototype. Each keeps its `Name: message` header and QuickJS's backtrace
+//! text, captured when it is made, under two private keys that the
+//! `Error.prototype.stack` accessor joins.
 
 use alloc::{
     borrow::{Cow, ToOwned},
@@ -245,6 +246,8 @@ pub(crate) fn add_stack_at(
     let trace = backtrace(cx, skip_native, location, omit, None);
     let text = trace_string(cx, &trace.text)?;
     set_captured_stack(cx, object, text)?;
+    let header = stack_header(cx, object);
+    set_stack_header(cx, object, &header)?;
     cx.heap.vm.unpositioned =
         (!trace.unpositioned.is_empty()).then_some((object, trace.unpositioned));
     Ok(())
@@ -264,6 +267,103 @@ pub(crate) fn set_captured_stack(
         .add_property(object, key, PropertyFlags::data(true, false, true), stack);
     cx.heap.roots().truncate(mark);
     result
+}
+
+/// The `Name: message` line that starts an error's `stack`, as
+/// `Error.prototype.toString` joins them, read without running code: only
+/// strings in data properties count, so a getter or a proxy in the way
+/// leaves `name` as `Error` and `message` empty.
+pub(crate) fn stack_header(cx: &Cx<'_>, object: ObjectId) -> Vec<u16> {
+    let read = |name: StringId| {
+        let key = Names::key(name);
+        let mut current = Some(object);
+        while let Some(holder) = current {
+            if let Some((slot, flags)) = cx.heap.lookup_own(holder, key) {
+                if flags.has(PropertyFlags::ACCESSOR) {
+                    return None;
+                }
+                let names = &cx.realm.names;
+                let units = cx.units();
+                let value = super::property::peek_data(
+                    cx.heap,
+                    units,
+                    names,
+                    holder,
+                    key,
+                    (slot, flags),
+                );
+                return value.as_string();
+            }
+            current = cx.heap.prototype_of(holder);
+        }
+        None
+    };
+    let units = |id: StringId| cx.heap.string(id).repr().units();
+    let mut header: Vec<u16> = match read(cx.realm.names.name) {
+        Some(name) => units(name).collect(),
+        None => "Error".encode_utf16().collect(),
+    };
+    if let Some(message) = read(cx.realm.names.message)
+        && cx.heap.string_len(message) != 0
+    {
+        if !header.is_empty() {
+            header.extend(": ".encode_utf16());
+        }
+        header.extend(units(message));
+    }
+    header
+}
+
+/// Keeps `header` as the first line of the error `object`'s `stack`, in place
+/// of an earlier one; the caller roots `object`.
+pub(crate) fn set_stack_header(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    header: &[u16],
+) -> Result<(), HeapError> {
+    let key = PropertyKey::symbol(cx.realm.error_header);
+    let text = Value::string(cx.heap.alloc_string_units(header)?);
+    if let Some((slot, _)) = cx.heap.lookup_own(object, key) {
+        cx.heap.set_slot(object, slot, text);
+        return Ok(());
+    }
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(text);
+    let result = cx
+        .heap
+        .add_property(object, key, PropertyFlags::data(true, false, true), text);
+    cx.heap.roots().truncate(mark);
+    result
+}
+
+/// The header the error `object` was made with, if it has one.
+pub(crate) fn captured_header(heap: &Heap, realm: &Realm, object: ObjectId) -> Option<StringId> {
+    let (slot, _) = heap.lookup_own(object, PropertyKey::symbol(realm.error_header))?;
+    heap.get_slot(object, slot).as_string()
+}
+
+/// `header`, then the lines of `trace` below it.
+pub(crate) fn joined_stack(header: Vec<u16>, trace: impl Iterator<Item = u16>) -> Vec<u16> {
+    let mut text = header;
+    let mut trace = trace.peekable();
+    if !text.is_empty() && trace.peek().is_some() {
+        text.push(u16::from(b'\n'));
+    }
+    text.extend(trace);
+    text
+}
+
+/// Cuts the line `header` off the start of the `stack` text `units`.
+pub(crate) fn strip_header(units: &mut Vec<u16>, header: impl Iterator<Item = u16>) {
+    let header: Vec<u16> = header.collect();
+    if header.is_empty() || !units.starts_with(&header) {
+        return;
+    }
+    match units.get(header.len()) {
+        None => units.clear(),
+        Some(&0x0a) => drop(units.drain(..=header.len())),
+        Some(_) => {}
+    }
 }
 
 /// The backtrace text the error `object` was made with, if it has one.

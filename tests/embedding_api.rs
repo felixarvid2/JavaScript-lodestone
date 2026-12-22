@@ -1437,7 +1437,7 @@ fn errors_cross_the_boundary_with_their_values() {
     let result = text(&result);
     assert!(
         result.starts_with(
-            "true|x is required|    at require_x (native)\n    at <eval> (caller.js:3"
+            "true|x is required|TypeError: x is required\n    at require_x (native)\n    at <eval> (caller.js:3"
         ),
         "{result}"
     );

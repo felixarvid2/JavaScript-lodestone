@@ -399,9 +399,18 @@ impl NativeCx<'_> {
         Some(ThrownSummary {
             name: error_name,
             message: own_string(object, message).flatten(),
-            stack: own_string(object, names.stack).unwrap_or_else(|| {
-                error::captured_stack(heap, cx.realm, object).map(|id| heap.string_text(id))
-            }),
+            // Without the header line, which `name` and `message` give.
+            stack: own_string(object, names.stack)
+                .map(|stack| {
+                    let mut units: Vec<u16> = stack?.encode_utf16().collect();
+                    if let Some(header) = error::captured_header(heap, cx.realm, object) {
+                        error::strip_header(&mut units, heap.string(header).repr().units());
+                    }
+                    Some(String::from_utf16_lossy(&units))
+                })
+                .unwrap_or_else(|| {
+                    error::captured_stack(heap, cx.realm, object).map(|id| heap.string_text(id))
+                }),
         })
     }
 }

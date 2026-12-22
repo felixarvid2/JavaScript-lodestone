@@ -167,7 +167,12 @@ As pages expect of a browser, and unlike QuickJS:
   the innermost activation of `constructorOpt` inwards.
 - `Error.stackTraceLimit` bounds the lines. It starts at 64, not V8's 10, and
   a value that is not a number counts as 64; above 10,000 counts as 10,000.
-- The text has no `Name: message` line first, as in Firefox and Safari.
+- The text starts with a `Name: message` line, as in V8: what
+  `Error.prototype.toString` would give when the error is made (or
+  `captureStackTrace` is called), read from data properties alone, without
+  running code. A name set after construction does not change it. The lines
+  below it are QuickJS's, each ending in a newline. The printer leaves the
+  line out, since it prints `name` and `message` itself.
 
 A frame that called into Rust, which ran JavaScript again, has its line and
 column for calls, `new`, spread, property reads (dotted or computed), dotted

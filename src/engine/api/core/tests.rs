@@ -743,9 +743,10 @@ fn a_host_function_is_listed_in_a_backtrace() {
     };
     let stack = stack.to_utf8_lossy();
     let lines: Vec<&str> = stack.lines().collect();
-    assert!(lines[0].contains("at inner (<input>"), "{stack}");
-    assert_eq!(lines[1].trim(), "at h (native)", "{stack}");
-    assert!(lines[2].contains("at <eval> (<input>"), "{stack}");
+    assert_eq!(lines[0], "Error: x", "{stack}");
+    assert!(lines[1].contains("at inner (<input>"), "{stack}");
+    assert_eq!(lines[2].trim(), "at h (native)", "{stack}");
+    assert!(lines[3].contains("at <eval> (<input>"), "{stack}");
 }
 
 #[test]
