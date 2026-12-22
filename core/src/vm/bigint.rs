@@ -291,19 +291,7 @@ impl Big {
         if self.is_zero() {
             return "0".into();
         }
-        const CHUNK: u64 = 10_000_000_000_000_000_000;
-        let mut chunks = Vec::new();
-        let mut rest = self.limbs.clone();
-        while !rest.is_empty() {
-            let mut remainder = 0u128;
-            for limb in rest.iter_mut().rev() {
-                let current = (remainder << 64) | u128::from(*limb);
-                *limb = (current / u128::from(CHUNK)) as u64;
-                remainder = current % u128::from(CHUNK);
-            }
-            trim(&mut rest);
-            chunks.push(remainder as u64);
-        }
+        let mut chunks = digit_chunks(&self.limbs, 10_000_000_000_000_000_000);
         let mut text = String::new();
         if self.negative {
             text.push('-');
@@ -343,11 +331,18 @@ impl Big {
             return None;
         }
         let mut limbs: Vec<u64> = Vec::new();
-        for c in digits.chars() {
-            let digit = c.to_digit(radix)?;
-            let mut carry = u128::from(digit);
+        // As many digits at a time as one limb holds.
+        let width = (u64::BITS / (u32::BITS - u32::leading_zeros(radix))) as usize;
+        let mut digits = digits.chars().peekable();
+        while digits.peek().is_some() {
+            let (mut value, mut scale) = (0u64, 1u64);
+            for c in digits.by_ref().take(width) {
+                value = value * u64::from(radix) + u64::from(c.to_digit(radix)?);
+                scale *= u64::from(radix);
+            }
+            let mut carry = u128::from(value);
             for limb in limbs.iter_mut() {
-                let current = u128::from(*limb) * u128::from(radix) + carry;
+                let current = u128::from(*limb) * u128::from(scale) + carry;
                 *limb = current as u64;
                 carry = current >> 64;
             }
@@ -634,6 +629,42 @@ fn bit_length(limbs: &[u64]) -> u64 {
     }
 }
 
+/// The digits of a magnitude in base `divisor`, lowest first: one pass over
+/// the limbs per digit. A 128-by-64-bit division is a slow library call, so
+/// the passes multiply by the divisor's reciprocal instead (Möller and
+/// Granlund, "Improved division by invariant integers").
+pub(crate) fn digit_chunks(limbs: &[u64], divisor: u64) -> Vec<u64> {
+    let shift = divisor.leading_zeros();
+    let d = divisor << shift;
+    let reciprocal = (u128::MAX / u128::from(d) - (1 << 64)) as u64;
+    let above = |limb: u64| limb.checked_shr(64 - shift).unwrap_or(0);
+    let mut rest = limbs.to_vec();
+    let mut chunks = Vec::new();
+    while let Some(&top) = rest.last() {
+        let mut remainder = above(top);
+        for at in (0..rest.len()).rev() {
+            let low = (rest[at] << shift) | at.checked_sub(1).map_or(0, |below| above(rest[below]));
+            let estimate = (u128::from(reciprocal) * u128::from(remainder))
+                .wrapping_add((u128::from(remainder) << 64) | u128::from(low));
+            let (mut quotient, fraction) = (((estimate >> 64) as u64).wrapping_add(1), estimate);
+            let mut next = low.wrapping_sub(quotient.wrapping_mul(d));
+            if next > fraction as u64 {
+                quotient = quotient.wrapping_sub(1);
+                next = next.wrapping_add(d);
+            }
+            if next >= d {
+                quotient = quotient.wrapping_add(1);
+                next -= d;
+            }
+            rest[at] = quotient;
+            remainder = next;
+        }
+        trim(&mut rest);
+        chunks.push(remainder >> shift);
+    }
+    chunks
+}
+
 fn cmp_mag(a: &[u64], b: &[u64]) -> Ordering {
     a.len()
         .cmp(&b.len())
@@ -748,25 +779,61 @@ fn div_rem_mag(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>) {
         trim(&mut remainder);
         return (quotient, remainder);
     }
-    let bits = bit_length(a);
-    let mut quotient = vec![0u64; a.len()];
-    let mut remainder: Vec<u64> = Vec::new();
-    for bit in (0..bits).rev() {
-        remainder = shl_mag(&remainder, 1);
-        if a[(bit / 64) as usize] >> (bit % 64) & 1 == 1 {
-            if remainder.is_empty() {
-                remainder.push(1);
-            } else {
-                remainder[0] |= 1;
+    long_division(a, b)
+}
+
+/// Knuth's algorithm D for `a >= b` and a divisor of two limbs or more: one
+/// estimated quotient limb per step, so the whole is the product of the
+/// quotient's length and the divisor's.
+fn long_division(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>) {
+    let shift = u64::from(b[b.len() - 1].leading_zeros());
+    let v = shl_mag(b, shift);
+    let n = v.len();
+    let mut u = shl_mag(a, shift);
+    u.resize(a.len() + 1, 0);
+    let steps = a.len() - n + 1;
+    let mut quotient = vec![0u64; steps];
+    let (top, next) = (u128::from(v[n - 1]), u128::from(v[n - 2]));
+    for j in (0..steps).rev() {
+        let numerator = (u128::from(u[j + n]) << 64) | u128::from(u[j + n - 1]);
+        let mut estimate = numerator / top;
+        let mut rest = numerator % top;
+        while estimate >> 64 != 0 || estimate * next > (rest << 64) | u128::from(u[j + n - 2]) {
+            estimate -= 1;
+            rest += top;
+            if rest >> 64 != 0 {
+                break;
             }
         }
-        if cmp_mag(&remainder, b) != Ordering::Less {
-            remainder = sub_mag(&remainder, b);
-            quotient[(bit / 64) as usize] |= 1 << (bit % 64);
+        let (mut carry, mut borrow) = (0u128, false);
+        for i in 0..n {
+            let product = estimate * u128::from(v[i]) + carry;
+            carry = product >> 64;
+            let (difference, first) = u[j + i].overflowing_sub(product as u64);
+            let (difference, second) = difference.overflowing_sub(u64::from(borrow));
+            u[j + i] = difference;
+            borrow = first || second;
         }
+        let (difference, first) = u[j + n].overflowing_sub(carry as u64);
+        let (difference, second) = difference.overflowing_sub(u64::from(borrow));
+        u[j + n] = difference;
+        if first || second {
+            // The estimate was one too large: add the divisor back.
+            estimate -= 1;
+            let mut carry = false;
+            for i in 0..n {
+                let (sum, first) = u[j + i].overflowing_add(v[i]);
+                let (sum, second) = sum.overflowing_add(u64::from(carry));
+                u[j + i] = sum;
+                carry = first || second;
+            }
+            u[j + n] = u[j + n].wrapping_add(u64::from(carry));
+        }
+        quotient[j] = estimate as u64;
     }
     trim(&mut quotient);
-    (quotient, remainder)
+    u.truncate(n);
+    (quotient, shr_mag(&u, shift))
 }
 
 /// Two's complement in `len` limbs.
@@ -807,6 +874,54 @@ mod tests {
 
     fn big(text: &str) -> Big {
         Big::parse(text).unwrap()
+    }
+
+    #[test]
+    fn digit_chunks_recompose_the_value() {
+        for divisor in [3, 7u64.pow(22), 1 << 63, 10u64.pow(19), u64::MAX] {
+            let value = big("123456789012345678901234567890123456789012345678901234567890")
+                .pow(&big("9"))
+                .unwrap();
+            let base = Big::from_u64(divisor);
+            let back = super::digit_chunks(&value.limbs, divisor)
+                .iter()
+                .rev()
+                .fold(Big::zero(), |sum, &chunk| {
+                    sum.mul(&base).unwrap().add(&Big::from_u64(chunk)).unwrap()
+                });
+            assert_eq!(back, value);
+        }
+    }
+
+    #[test]
+    fn long_division_inverts_multiplication() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut limbs = |len: u64| -> Vec<u64> {
+            (0..len)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    // Extreme limbs exercise the estimate's corrections.
+                    match state % 4 {
+                        0 => u64::MAX,
+                        1 => 0,
+                        2 => 1 << 63,
+                        _ => state,
+                    }
+                })
+                .collect()
+        };
+        for round in 0..20_000u64 {
+            let a = Big::new(false, limbs(2 + round % 7));
+            let b = Big::new(false, limbs(2 + round % 4));
+            if b.is_zero() {
+                continue;
+            }
+            let (q, r) = a.div_rem(&b).unwrap();
+            assert_eq!(r.cmp(&b), core::cmp::Ordering::Less);
+            assert_eq!(q.mul(&b).unwrap().add(&r).unwrap(), a);
+        }
     }
 
     #[test]
