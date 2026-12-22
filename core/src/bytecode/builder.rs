@@ -199,12 +199,22 @@ impl CodeBuilder {
 
     /// Turns every `Jmp` whose target is at or before it into `JmpBack`,
     /// once the targets are final: the loop polls for interrupts on
-    /// back-edges only.
-    pub fn mark_back_edges(&mut self) {
-        for (pc, insn) in self.code.iter_mut().enumerate() {
-            if insn.op == Opcode::Jmp && insn.imm as usize <= pc {
-                insn.op = Opcode::JmpBack;
-            }
+    /// back-edges only. Marks the instructions that the loop can run together
+    /// with the ones after them; those stay in place, for jumps and misses.
+    pub fn finish_code(&mut self) {
+        for pc in 0..self.code.len() {
+            let insn = self.code[pc];
+            let op = match insn.op {
+                Opcode::Jmp if insn.imm as usize <= pc => Opcode::JmpBack,
+                Opcode::AddI | Opcode::SarI | Opcode::Add | Opcode::LoadInt => {
+                    match combined(insn, &self.code[pc + 1..]) {
+                        Some(op) => op,
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            self.code[pc].op = op;
         }
     }
 
@@ -239,6 +249,31 @@ impl CodeBuilder {
             .into_optional(),
         }
     }
+}
+
+/// The combined form of `first` with the instructions `rest` after it. Each
+/// uses the result of the one before it; the loop writes every result, so it
+/// does not matter what else reads it.
+fn combined(first: Insn, rest: &[Insn]) -> Option<Opcode> {
+    use Opcode as O;
+    let next = *rest.first()?;
+    // Whether `insn` is the element access `op` at the index in `register`.
+    let gets = |insn: &Insn, register| insn.op == O::GetElem && insn.c == register;
+    let sets = |insn: &Insn, register| insn.op == O::SetElem && insn.b == register;
+    Some(match (first.op, next.op) {
+        (O::AddI, O::SarI) if next.b == first.a => match rest.get(1)? {
+            access if gets(access, next.a) => O::AddSarGet,
+            access if sets(access, next.a) => O::AddSarSet,
+            _ => return None,
+        },
+        (O::SarI, O::GetElem) if gets(&next, first.a) => O::SarGet,
+        (O::SarI, O::SetElem) if sets(&next, first.a) => O::SarSet,
+        (O::AddI, O::GetElem) if gets(&next, first.a) => O::AddGet,
+        (O::Add, O::BitOrI) if next.b == first.a && next.imm == 0 => O::AddToInt,
+        (O::AddI, O::BitOrI) if next.b == first.a && next.imm == 0 => O::AddIToInt,
+        (O::LoadInt, O::Div) if next.c == first.a => O::LoadDiv,
+        _ => return None,
+    })
 }
 
 /// Writes each cache site's index into its instruction and returns the

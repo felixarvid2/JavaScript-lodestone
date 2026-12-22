@@ -553,12 +553,13 @@ impl Heap {
             .chain(&self.pending_closure_shapes)
             .chain(&self.arguments_shapes)
             .flatten()
+            .chain(&self.regexp_shapes)
         {
             record(
                 &self.shapes,
                 "shape",
                 shape.0,
-                format_args!("a cached closure or arguments shape"),
+                format_args!("a cached shape"),
             );
         }
     }

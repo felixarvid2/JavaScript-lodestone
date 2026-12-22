@@ -74,8 +74,7 @@ pub(super) fn value(
         if entry.w0 != heap.global_generation {
             return None;
         }
-        let start = heap.objects.get(entry.w3).slots_start;
-        Some(heap.values.get_at(start + entry.w1))
+        Some(heap.values.get_at(entry.w1))
     };
     let mut global_hits = 0;
     let mut store_hit = false;
@@ -347,8 +346,7 @@ pub(super) fn value(
             if entry.w0 != heap.global_generation {
                 return Value::EMPTY;
             }
-            let start = heap.objects.get(entry.w3).slots_start;
-            let global = heap.values.get_at(start + entry.w1);
+            let global = heap.values.get_at(entry.w1);
             let Some(right) = get(global, right_site) else {
                 return Value::EMPTY;
             };
@@ -375,8 +373,7 @@ pub(super) fn value(
             if entry.w0 != heap.global_generation {
                 return Value::EMPTY;
             }
-            let start = heap.objects.get(entry.w3).slots_start;
-            let global = heap.values.get_at(start + entry.w1);
+            let global = heap.values.get_at(entry.w1);
             let Some(right) = get(global, right_site) else {
                 return Value::EMPTY;
             };
@@ -442,8 +439,7 @@ pub(super) fn value(
             if entry.w0 != heap.global_generation {
                 return Value::EMPTY;
             }
-            let start = heap.objects.get(entry.w3).slots_start;
-            let global = heap.values.get_at(start + entry.w1);
+            let global = heap.values.get_at(entry.w1);
             let Some(value) = get(global, read_site) else {
                 return Value::EMPTY;
             };
@@ -564,8 +560,7 @@ fn delegated_read(
             if entry.w0 != heap.global_generation {
                 return Value::EMPTY;
             }
-            let start = heap.objects.get(entry.w3).slots_start;
-            let right = need!(get(heap.values.get_at(start + entry.w1), right_site));
+            let right = need!(get(heap.values.get_at(entry.w1), right_site));
             let order = need!(order(left, right));
             let site = if JUMP_MASKS[op as usize] & order != 0 {
                 taken

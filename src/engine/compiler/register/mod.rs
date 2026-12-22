@@ -3905,7 +3905,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             .iter()
             .map(|environment| self.eval_environment(environment))
             .collect::<Result<Box<[_]>, _>>()?;
-        self.builder.mark_back_edges();
+        self.builder.finish_code();
         let mut unit = self.builder.finish(UnitLayout {
             register_count,
             parameter_count: metadata.argument_count,

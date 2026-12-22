@@ -29,13 +29,14 @@ use crate::bytecode::{Capture, CodeStore, CodeUnit, CodeUnitId, Insn, Opcode, Un
 use crate::heap::Heap;
 use crate::heap::arena::Arena;
 use crate::heap::atom::PropertyKey;
-use crate::heap::object::{FunctionRecord, NONE, ObjectHeader, ObjectKind};
+use crate::heap::object::{FunctionRecord, Internal, NONE, ObjectHeader, ObjectKind};
 use crate::heap::values::ValueHeap;
 use crate::runtime::{Intrinsic, Names};
 use crate::shape::PropertyFlags;
 use crate::value::{BytecodeId, ObjectId, ScopeId, ShapeId, Value};
 
 mod call_plan;
+mod combined;
 
 /// What a call's callee value is.
 enum Callee {
@@ -1815,12 +1816,13 @@ fn set_global(
     Ok(())
 }
 
-/// A global entry: the generation, the slot, the flags and the holder (the
-/// global object or the lexical environment).
+/// A global entry: the generation, the slot's index in the value arena (a move
+/// of the slots changes the generation), the flags and the holder (the global
+/// object or the lexical environment).
 fn global_entry(heap: &Heap, holder: ObjectId, slot: u32, property: PropertyFlags) -> IcEntry {
     IcEntry {
         w0: heap.global_generation,
-        w1: slot,
+        w1: heap.objects.get(holder.index()).slots_start + slot,
         w2: u32::from(property.bits()),
         w3: holder.index(),
     }
@@ -2280,6 +2282,16 @@ fn instance_of_at(cx: &mut Cx<'_>, x: Value, y: Value, pc: usize) -> Result<Valu
 }
 
 #[inline(never)]
+fn typed_get(internals: &Arena<Internal>, internal: u32, index: u32) -> Option<Value> {
+    typed::fast_get(internals, internal, index)
+}
+
+#[inline(never)]
+fn typed_set(internals: &mut Arena<Internal>, internal: u32, index: u32, value: Value) -> bool {
+    typed::fast_set(internals, internal, index, value)
+}
+
+#[inline(never)]
 fn get_elem_at(cx: &mut Cx<'_>, object: Value, key: Value, pc: usize) -> Result<Value, Throw> {
     at(cx, pc, |cx| property::get_computed(cx, object, key))
 }
@@ -2680,13 +2692,64 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
 
                     // ---- arithmetic ----
-                    Opcode::Add | Opcode::AddI => {
-                        let x = reg!(insn.b);
-                        let y = if insn.op == Opcode::Add {
-                            reg!(insn.c)
-                        } else {
-                            Value::int32(insn.int())
+                    Opcode::AddSarGet
+                    | Opcode::AddSarSet
+                    | Opcode::SarGet
+                    | Opcode::SarSet
+                    | Opcode::AddGet
+                    | Opcode::AddToInt
+                    | Opcode::AddIToInt
+                    | Opcode::LoadDiv => {
+                        let ran = match code[pc - 1..].first_chunk() {
+                            Some(group) => {
+                                let objects = &cx.heap.objects;
+                                let internals = &mut cx.heap.payloads.internals;
+                                let values = &mut cx.heap.values;
+                                use combined::{get, set};
+                                match insn.op {
+                                    Opcode::AddSarGet => {
+                                        get::<true, true>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::SarGet => {
+                                        get::<false, true>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::AddGet => {
+                                        get::<true, false>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::AddSarSet => {
+                                        set::<true>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::SarSet => {
+                                        set::<false>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::LoadDiv => combined::load_divide(regs, group),
+                                    _ => combined::add_to_int(regs, group),
+                                }
+                            }
+                            None => 0,
                         };
+                        if ran != 0 {
+                            pc += ran - 1;
+                            continue 'dispatch;
+                        }
+                        write!('dispatch, insn.a, combined::first(cx, *insn, base, pc))
+                    }
+                    Opcode::AddI => {
+                        let x = reg!(insn.b);
+                        if let Some(i) = x.as_int32()
+                            && let Some(sum) = i.checked_add(insn.int())
+                        {
+                            reg!(insn.a) = Value::int32(sum);
+                            continue 'dispatch;
+                        }
+                        if let Some(f) = x.as_f64() {
+                            reg!(insn.a) = Value::number(f + f64::from(insn.int()));
+                            continue 'dispatch;
+                        }
+                        write!('dispatch, insn.a, add_at(cx, x, Value::int32(insn.int()), pc))
+                    }
+                    Opcode::Add => {
+                        let (x, y) = (reg!(insn.b), reg!(insn.c));
                         if let (Some(i), Some(j)) = (x.as_int32(), y.as_int32())
                             && let Some(sum) = i.checked_add(j)
                         {
@@ -2955,10 +3018,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             }
                             // A typed array's element.
                             if header.kind == ObjectKind::TypedArray
-                                && let Some(element) = typed::fast_get(
-                                    &cx.heap.objects,
+                                && let Some(element) = typed_get(
                                     &cx.heap.payloads.internals,
-                                    target,
+                                    header.payload,
                                     index as u32,
                                 )
                             {
@@ -2981,10 +3043,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             // its cells: only arrays and ordinary objects take the
                             // dense write.
                             if header.kind == ObjectKind::TypedArray {
-                                if typed::fast_set(
-                                    &cx.heap.objects,
+                                if typed_set(
                                     &mut cx.heap.payloads.internals,
-                                    target,
+                                    header.payload,
                                     index as u32,
                                     value,
                                 ) {
@@ -3031,8 +3092,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         let site = ic_base + global_site(*insn);
                         let entry = cx.heap.ics.entries[site];
                         if entry.w0 == cx.heap.global_generation {
-                            let start = cx.heap.objects.get(entry.w3).slots_start;
-                            reg!(insn.a) = cx.heap.values.get_at(start + entry.w1);
+                            reg!(insn.a) = cx.heap.values.get_at(entry.w1);
                             cx.heap.ics.count_hit(IcKind::Global);
                             continue 'dispatch;
                         }
@@ -3045,8 +3105,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         if entry.w0 == cx.heap.global_generation
                             && entry.w2 & u32::from(PropertyFlags::WRITABLE) != 0
                         {
-                            let start = cx.heap.objects.get(entry.w3).slots_start;
-                            cx.heap.values.set_at(start + entry.w1, value);
+                            cx.heap.values.set_at(entry.w1, value);
                             cx.heap.ics.count_hit(IcKind::Global);
                             continue 'dispatch;
                         }

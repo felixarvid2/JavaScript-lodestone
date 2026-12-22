@@ -201,6 +201,10 @@ pub struct Heap {
     /// index, so the loop's dense write may fill it. Cleared for good the first
     /// time that stops holding.
     pub(crate) holes_writable: bool,
+    /// The shapes every realm compares its regular expressions and their
+    /// prototype with, marked as roots: a freed shape's number would be
+    /// another shape's.
+    pub(crate) regexp_shapes: Vec<ShapeId>,
     /// The shapes `MakeClosure` gives a new function (`length`, `name`, and
     /// `prototype` for the third), per function kind: learned from the first
     /// closure of each kind and marked as roots.
@@ -290,6 +294,7 @@ impl Heap {
             ics: IcStore::default(),
             global_generation: 0,
             holes_writable: true,
+            regexp_shapes: Vec::new(),
             closure_shapes: [None; CLOSURE_SHAPES],
             pending_closure_shapes: [None; CLOSURE_SHAPES],
             arguments_shapes: [None; 2],

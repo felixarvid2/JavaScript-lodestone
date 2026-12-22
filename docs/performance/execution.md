@@ -85,15 +85,23 @@ Details of the hit paths:
 - **Polymorphic and megamorphic sites.** A `GetField` or `SetField` site is monomorphic until a second shape arrives, then keeps four shapes in an out-of-line row (`POLY`). Its most recent successful entry also occupies the inline slot. A row hit promotes that entry, retaining all its original guards. A lazy side table links sites to rows. A fifth shape turns the site megamorphic.
 - **Shared read cache.** Megamorphic `GetField` sites share a direct-mapped table keyed by receiver shape and property key. Its first cacheable fill reserves 4,096 entries by default or 256 with compact growth. A compact table doubles, up to 4,096 entries, after 64 collisions that a full table could separate. Each growth attempt and each collection resets this count. A collision replaces the old entry if growth would exceed the heap cap or the allocation fails. When even the first reservation fails, the read completes uncached.
 - **What is never cached.** Accessors are not cached at `GetField`; a dictionary-mode receiver is never cached, while a prototype hit on a dictionary-mode holder is (any change to a prototype clears its cell). A transition is cached only when no prototype has the key as an accessor or read-only property.
-- **Globals.** Every insert, remove or reflag on the global object's dictionary bumps `global_generation`; a value write does not. A wrap of the generation clears every global entry. A miss looks up the global lexical environment first, then the global object's own data property.
+- **Globals.** An entry holds the absolute index of the value. Every insert, remove or reflag on the global object's dictionary, and every move of its slots, bumps `global_generation`; a value write does not. A wrap of the generation clears every global entry. A miss looks up the global lexical environment first, then the global object's own data property.
 - **Construction.** A constructed receiver or empty object literal reserves at least four slots. When a constructor's frame returns to its `New`, `learn_receiver_size` raises the entry's slot count to the receiver shape's width (capped at twice the dictionary threshold), so the next construction reserves what the constructor added.
 
 Element access has no cache: `GetElem` and `SetElem` read and write an array's or ordinary object's dense elements inline for a non-negative `Int32` key, and a typed array's through `typed::fast_get` and `fast_set`. A hole is filled inline only while no object used as a prototype has an index property or is exotic (`Heap::holes_writable`).
 
-The lowering marks an adjacent prefix increment and element read with
-`IncGetElem`. It consumes the read only for a non-overflowing `Int32`
-increment and a present dense element. Coercion, holes and other receivers
-execute the original operations at their original PCs.
+A typed array's view carries the number of its buffer's record and, for a
+buffer of fixed length, its own length, so an access checks one index.
+
+Some runs of two or three adjacent instructions are common enough to run as
+one: a shift or an addition that makes the index of the element access after
+it, an addition before `| 0`, a constant before a division.
+`CodeBuilder::finish_code` gives the first of them a combined opcode
+(`AddSarGet`, `SarGet`, `AddGet`, `AddToInt`, …) and leaves the others in
+place. The combined arm (`vm/interp/combined.rs`) writes every result and
+skips what it did; when an operand is not the expected number or the access
+is not to a present element, it does the first instruction alone and the rest
+run as they are, at their own PCs. A jump to one of them needs nothing.
 
 Constant array literals of at least two elements use `NewArrayK`: allocate a
 fresh array, then copy immutable values from a consecutive pool range. A

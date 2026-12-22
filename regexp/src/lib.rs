@@ -33,6 +33,9 @@ pub use opcode::{CharacterRange, ClassRepeat, Instruction};
 
 pub mod unicode;
 
+mod cache;
+pub use cache::ProgramCache;
+
 /// Compile exact UTF-16 pattern and flag code units without consulting
 /// runtime objects or host regular-expression facilities.
 pub fn compile(pattern: &[u16], flags: &[u16]) -> Result<CompiledRegExp, CompileError> {

@@ -553,6 +553,7 @@ impl Heap {
             }
         }
         let mut shapes = mem::take(&mut self.gc.shape_stack);
+        shapes.extend_from_slice(&self.regexp_shapes);
         shapes.extend(self.closure_shapes.iter().flatten());
         shapes.extend(self.pending_closure_shapes.iter().flatten());
         shapes.extend(self.arguments_shapes.iter().flatten());

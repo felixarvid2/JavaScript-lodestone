@@ -229,6 +229,13 @@ fn alloc_view(
         kind,
         byte_offset,
         length,
+        store: cx.heap.objects.get(buffer.index()).payload,
+        fixed: match length {
+            Some(length) if typed::buffer(cx.heap, buffer).max.is_none() => {
+                u32::try_from(length).unwrap_or(0)
+            }
+            _ => 0,
+        },
     };
     let object = cx
         .heap

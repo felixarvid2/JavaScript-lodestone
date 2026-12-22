@@ -549,6 +549,25 @@ opcodes! {
     ToTemplateString: AB,
     /// Steps record `a` without reading the value: an array pattern's hole.
     IterSkip: A,
+    /// `AddI` that a `SarI` of its result and a `GetElem` at that follow. This
+    /// form and the next ones have the operands and the meaning of their first
+    /// instruction; the loop may run the others along with it when none of
+    /// them can throw or call JS.
+    AddSarGet: ABInt,
+    /// `AddI`, `SarI`, `SetElem`.
+    AddSarSet: ABInt,
+    /// `SarI`, `GetElem`.
+    SarGet: ABInt,
+    /// `SarI`, `SetElem`.
+    SarSet: ABInt,
+    /// `AddI`, `GetElem`.
+    AddGet: ABInt,
+    /// `Add`, `BitOrI 0`: a sum as an int32.
+    AddToInt: ABC,
+    /// `AddI`, `BitOrI 0`.
+    AddIToInt: ABInt,
+    /// `LoadInt`, `Div` by it.
+    LoadDiv: AInt,
 }
 
 /// The forms of [`Opcode::Dispose`].

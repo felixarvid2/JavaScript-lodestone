@@ -21,10 +21,14 @@ impl FxHasher {
 impl Hasher for FxHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        for chunk in bytes.chunks(8) {
-            let mut word = [0u8; 8];
-            word[..chunk.len()].copy_from_slice(chunk);
+        let (words, rest) = bytes.as_chunks();
+        for &word in words {
             self.add(u64::from_le_bytes(word));
+        }
+        // By hand: the copy of a few bytes would be a call.
+        if !rest.is_empty() {
+            let last = rest.iter().rev();
+            self.add(last.fold(0, |word, &byte| word << 8 | u64::from(byte)));
         }
     }
 

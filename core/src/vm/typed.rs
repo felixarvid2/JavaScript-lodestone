@@ -7,7 +7,7 @@ use super::{Cx, Throw, error, number, ops};
 use crate::heap::Heap;
 use crate::heap::arena::Arena;
 use crate::heap::buffer::{Buffer, ElementKind, Store, View};
-use crate::heap::object::{Internal, InternalData, ObjectHeader};
+use crate::heap::object::{Internal, InternalData};
 use crate::value::{ObjectId, Value};
 use crate::vm::bigint::Big;
 use crate::{KeyKind, PropertyKey};
@@ -288,43 +288,23 @@ pub(crate) fn set_element(
 
 /// The fast paths borrow no register storage and perform no allocation or
 /// JavaScript call. The loop can keep its register window across a hit.
-#[inline(always)]
-fn fast_internal<'a>(
-    objects: &Arena<ObjectHeader>,
-    internals: &'a Arena<Internal>,
-    object: ObjectId,
-) -> &'a Internal {
-    let header = objects.get(object.index());
-    debug_assert!(header.kind.has_internal(), "{:?}", header.kind);
-    internals.get(header.payload)
-}
-
-/// `a[i]` for a typed array and an int32 index: the element, or `None` to
+/// `a[i]` for the typed array of record `internal` and an int32 index: the
+/// element, or `None` to
 /// take the slow path (BigInt kinds, out-of-range or detached reads, which
 /// give `undefined` there).
-#[inline(never)]
-pub(crate) fn fast_get(
-    objects: &Arena<ObjectHeader>,
-    internals: &Arena<Internal>,
-    object: ObjectId,
-    index: u32,
-) -> Option<Value> {
-    let internal = fast_internal(objects, internals, object);
-    let InternalData::View(view) = &internal.data else {
+#[inline(always)]
+pub(crate) fn fast_get(internals: &Arena<Internal>, internal: u32, index: u32) -> Option<Value> {
+    let InternalData::View(view) = &internals.get(internal).data else {
         return None;
     };
-    let InternalData::Buffer(store) =
-        &fast_internal(objects, internals, internal.slots[0].as_object()?).data
-    else {
+    if index >= view.fixed {
+        return None;
+    }
+    let InternalData::Buffer(store) = &internals.get(view.store).data else {
         unreachable!("a buffer");
     };
     let bytes = store.owned_slice()?;
     let index = index as usize;
-    // A view of a buffer that never changes its length is in bounds until
-    // the buffer is detached, which leaves it no bytes.
-    if store.max.is_some() || index >= view.length? {
-        return None;
-    }
     Some(match view.kind {
         ElementKind::Uint8 | ElementKind::Uint8Clamped => {
             let [byte] = element(bytes, view, index)?;
@@ -381,66 +361,72 @@ fn element_mut<'a, const N: usize>(
 
 /// `a[i] = v` for a typed array, an int32 index and a number: whether it
 /// was done (otherwise the slow path converts and writes).
-#[inline(never)]
+#[inline(always)]
 pub(crate) fn fast_set(
-    objects: &Arena<ObjectHeader>,
     internals: &mut Arena<Internal>,
-    object: ObjectId,
+    internal: u32,
     index: u32,
     value: Value,
 ) -> bool {
-    let Some(number) = value.as_f64() else {
+    let InternalData::View(view) = internals.get(internal).data else {
         return false;
     };
-    let internal = fast_internal(objects, internals, object);
-    let InternalData::View(view) = internal.data else {
-        return false;
-    };
-    let Some(store) = internal.slots[0].as_object() else {
-        return false;
-    };
-    let header = objects.get(store.index());
-    debug_assert!(header.kind.has_internal(), "{:?}", header.kind);
-    let InternalData::Buffer(buffer) = &mut internals.get_mut(header.payload).data else {
-        unreachable!("a buffer");
-    };
-    let index = index as usize;
-    if buffer.max.is_some() || view.length.is_none_or(|length| index >= length) {
+    if index >= view.fixed {
         return false;
     }
+    let InternalData::Buffer(buffer) = &mut internals.get_mut(view.store).data else {
+        unreachable!("a buffer");
+    };
     // Shared bytes need atomic writes. A borrowed asset needs the slow path
     // to check the index before it can allocate a private copy.
     let Some(bytes) = buffer.owned_slice_mut() else {
         return false;
     };
-    let int = || value.as_int32().unwrap_or_else(|| number::to_int32(number));
+    let index = index as usize;
     // A detached buffer has no bytes: the slow path drops the write.
-    match view.kind {
-        ElementKind::Uint8 | ElementKind::Int8 => {
-            element_mut(bytes, &view, index).map(|at| *at = [int() as u8])
+    let done = match view.kind {
+        ElementKind::Float32 | ElementKind::Float64 | ElementKind::Float16 => {
+            let Some(number) = value.as_f64() else {
+                return false;
+            };
+            match view.kind {
+                ElementKind::Float32 => {
+                    element_mut(bytes, &view, index).map(|at| *at = (number as f32).to_le_bytes())
+                }
+                ElementKind::Float64 => {
+                    element_mut(bytes, &view, index).map(|at| *at = number.to_le_bytes())
+                }
+                _ => element_mut(bytes, &view, index)
+                    .map(|at| *at = number::to_float16_bits(number).to_le_bytes()),
+            }
         }
         ElementKind::Uint8Clamped => {
-            let byte = match value.as_int32() {
-                Some(int) => int.clamp(0, 255) as u8,
-                None => uint8_clamp(number),
+            let byte = match (value.as_int32(), value.as_f64()) {
+                (Some(int), _) => int.clamp(0, 255) as u8,
+                (None, Some(number)) => uint8_clamp(number),
+                _ => return false,
             };
             element_mut(bytes, &view, index).map(|at| *at = [byte])
         }
-        ElementKind::Int16 | ElementKind::Uint16 => {
-            element_mut(bytes, &view, index).map(|at| *at = (int() as u16).to_le_bytes())
-        }
-        ElementKind::Int32 | ElementKind::Uint32 => {
-            element_mut(bytes, &view, index).map(|at| *at = int().to_le_bytes())
-        }
-        ElementKind::Float32 => {
-            element_mut(bytes, &view, index).map(|at| *at = (number as f32).to_le_bytes())
-        }
-        ElementKind::Float64 => {
-            element_mut(bytes, &view, index).map(|at| *at = number.to_le_bytes())
-        }
-        ElementKind::Float16 => element_mut(bytes, &view, index)
-            .map(|at| *at = number::to_float16_bits(number).to_le_bytes()),
         ElementKind::BigInt64 | ElementKind::BigUint64 => None,
-    }
-    .is_some()
+        _ => {
+            let int = match value.as_int32() {
+                Some(int) => int,
+                None => match value.as_f64() {
+                    Some(number) => number::to_int32(number),
+                    None => return false,
+                },
+            };
+            match view.kind {
+                ElementKind::Uint8 | ElementKind::Int8 => {
+                    element_mut(bytes, &view, index).map(|at| *at = [int as u8])
+                }
+                ElementKind::Int16 | ElementKind::Uint16 => {
+                    element_mut(bytes, &view, index).map(|at| *at = (int as u16).to_le_bytes())
+                }
+                _ => element_mut(bytes, &view, index).map(|at| *at = int.to_le_bytes()),
+            }
+        }
+    };
+    done.is_some()
 }

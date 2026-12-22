@@ -1151,6 +1151,7 @@ impl Heap {
             if end > slots.len {
                 let slots = self.values.grow_slots(slots, end.max(4), &mut self.gc.room);
                 self.objects.get_mut(object.0).set_slots(slots);
+                self.dictionary_changed(object);
             }
         }
 
@@ -1383,6 +1384,7 @@ impl Heap {
         if new_len != 0 {
             let slots = self.values.grow_slots(slots, new_len, &mut self.gc.room);
             self.objects.get_mut(object.0).set_slots(slots);
+            self.dictionary_changed(object);
         }
         Ok(())
     }
