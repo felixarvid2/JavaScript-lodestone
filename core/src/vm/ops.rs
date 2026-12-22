@@ -112,6 +112,17 @@ pub(crate) fn units(heap: &Heap, string: StringId) -> Vec<u16> {
     heap.string(string).repr().units().collect()
 }
 
+/// [`units`] of a string a script sized: the copy is admitted against the
+/// heap cap and counted as work.
+pub(crate) fn try_units(cx: &mut Cx<'_>, string: StringId) -> Result<Vec<u16>, Throw> {
+    let length = cx.heap.string_len(string);
+    let mut out = Vec::new();
+    super::error::reserve(cx, &mut out, length, &[Value::string(string)])?;
+    cx.heap.vm.work(length);
+    out.extend(cx.heap.string(string).repr().units());
+    Ok(out)
+}
+
 pub(crate) fn string_text(heap: &Heap, value: Value) -> String {
     heap.string_text(value.as_string().expect("a string"))
 }
@@ -431,6 +442,9 @@ pub(crate) fn to_string(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
             if qjs::to_string_check(&value, 10).is_err() {
                 return Err(error::range_error(cx, "BigInt is too large to allocate"));
             }
+            cx.heap
+                .vm
+                .work(value.limbs.len().saturating_mul(value.limbs.len()));
             alloc_text(cx, &value.to_string_radix10())
         }
         Kind::Object => {
@@ -623,6 +637,11 @@ fn numeric(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Value, Thro
         (false, false) => Ok(number_op(op, a.as_f64().unwrap(), b.as_f64().unwrap())),
         (true, true) => {
             let (a, b) = (big(cx.heap, a), big(cx.heap, b));
+            // Products and quotients take the product of the lengths.
+            cx.heap.vm.work(match op {
+                Arith::Mul | Arith::Div | Arith::Mod => a.limbs.len() * b.limbs.len(),
+                _ => a.limbs.len() + b.limbs.len(),
+            });
             let result = match op {
                 Arith::Add => qjs::add(&a, &b, false),
                 Arith::Sub => qjs::add(&a, &b, true),
@@ -637,6 +656,9 @@ fn numeric(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Value, Thro
                 Arith::BitOr => qjs::logic(&a, &b, Big::bit_or),
                 Arith::BitXor => qjs::logic(&a, &b, Big::bit_xor),
             };
+            if let (Arith::Pow | Arith::Shl, Ok(value)) = (op, &result) {
+                cx.heap.vm.work(value.limbs.len() * value.limbs.len());
+            }
             big_value(cx, result)
         }
         _ => Err(mixed(cx, op)),

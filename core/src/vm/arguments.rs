@@ -387,6 +387,7 @@ pub(crate) fn append_spread(
     cx.heap.roots().push(source);
     let result = (|| {
         let mut push = |cx: &mut Cx<'_>, value: Value| {
+            error::tick(cx)?;
             let result = cx
                 .heap
                 .set_element(array, next, value)

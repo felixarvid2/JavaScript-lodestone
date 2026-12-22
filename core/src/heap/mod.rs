@@ -1244,6 +1244,22 @@ impl Heap {
         BytecodeId(child.as_int32().expect("child link") as u32)
     }
 
+    /// The most units a text built outside the heap may reach: the longest
+    /// string, or what the cap leaves room for.
+    pub(crate) fn text_room(&self) -> usize {
+        let room = self.gc.limits.max_bytes;
+        if room == usize::MAX {
+            return crate::vm::ops::MAX_STRING_LEN;
+        }
+        (room.saturating_sub(self.bytes()) / 2).min(crate::vm::ops::MAX_STRING_LEN)
+    }
+
+    /// The most one backtracking stack of a regular expression may hold: it
+    /// is not charged, so the cap bounds it on its own.
+    pub(crate) fn backtrack_bytes(&self) -> usize {
+        self.gc.limits.max_bytes / 2
+    }
+
     pub fn live_bytecodes(&self) -> usize {
         self.payloads.bytecode.live_count()
     }

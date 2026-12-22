@@ -20,7 +20,7 @@ use crate::heap::atom::PropertyKey;
 use crate::heap::object::{ObjectKind, flags};
 use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
-use crate::value::{ObjectId, Value};
+use crate::value::{ObjectId, StringId, Value};
 use crate::vm::native::CallSite;
 use crate::vm::object::{self as internal};
 use crate::vm::{Cx, Throw, error, iter, number, ops};
@@ -173,6 +173,7 @@ fn key_at(cx: &mut Cx<'_>, index: u64) -> Result<PropertyKey, Throw> {
 
 /// `Get(O, ToString(index))`.
 fn get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw> {
+    error::tick(cx)?;
     if index < u64::from(u32::MAX) {
         let value = cx.heap.get_element(object, index as u32);
         if !value.is_empty() {
@@ -188,6 +189,7 @@ fn get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw>
 
 /// `HasProperty(O, ToString(index))`.
 fn has_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<bool, Throw> {
+    error::tick(cx)?;
     if index < u64::from(u32::MAX) {
         if !cx.heap.get_element(object, index as u32).is_empty() {
             return Ok(true);
@@ -202,6 +204,12 @@ fn has_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<bool, Throw> 
 
 /// `Set(O, ToString(index), value, true)`.
 fn set_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result<(), Throw> {
+    error::tick(cx)?;
+    store_at(cx, object, index, value)
+}
+
+/// [`set_at`] without a poll, for writing back what was already gathered.
+fn store_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result<(), Throw> {
     if index < u64::from(u32::MAX)
         && plain_writable(cx, object)
         && (index as u32) < cx.heap.array_length(object)
@@ -218,6 +226,7 @@ fn set_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result
 
 /// `CreateDataPropertyOrThrow(O, ToString(index), value)`.
 fn create_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result<(), Throw> {
+    error::tick(cx)?;
     let key = key_at(cx, index)?;
     internal::create_data_property_or_throw(cx, object, key, value)
 }
@@ -234,6 +243,7 @@ fn try_get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Th
 
 /// `DeletePropertyOrThrow(O, ToString(index))`.
 fn delete_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<(), Throw> {
+    error::tick(cx)?;
     let key = key_at(cx, index)?;
     internal::delete_or_throw(cx, object, key)
 }
@@ -367,6 +377,7 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
                 let error = error::type_error(cx, "array too long");
                 return Err(close_with(cx, &record, error));
             }
+            let mark = cx.heap.roots().mark();
             let Some(value) = iter::step(cx, &mut record)? else {
                 break;
             };
@@ -382,6 +393,7 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             if let Err(throw) = step {
                 return Err(close_with(cx, &record, throw));
             }
+            cx.heap.roots().truncate(mark);
             index += 1;
         }
         set_length(cx, target, index)?;
@@ -742,7 +754,7 @@ pub(super) fn join(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         vec![u16::from(b',')]
     } else {
         let separator = super::to_string_id(cx, separator)?;
-        cx.heap.string(separator).repr().units().collect()
+        ops::try_units(cx, separator)?
     };
     join_with(cx, object, length, &separator)
 }
@@ -762,24 +774,56 @@ pub(crate) fn join_with(
         let mut joined: Vec<u16> = Vec::new();
         for index in 0..length {
             if index > 0 {
-                joined.extend_from_slice(separator);
+                append_units(cx, &mut joined, separator, &[])?;
             }
             let value = get_at(cx, object, index)?;
             if value.is_undefined() || value.is_null() {
                 continue;
             }
             if let Some(string) = value.as_string() {
-                joined.extend(cx.heap.string(string).repr().units());
+                append_string(cx, &mut joined, string)?;
                 continue;
             }
             // The text is copied out before anything else allocates.
             let text = ops::to_string(cx, value)?;
-            joined.extend(cx.heap.string(text.as_string().unwrap()).repr().units());
+            append_string(cx, &mut joined, text.as_string().unwrap())?;
         }
         string_units(cx, &joined)
     })();
     cx.heap.vm.leave_native();
     result
+}
+
+/// Room for `more` units of a joined text, which is a string at most.
+fn joined_room(
+    cx: &mut Cx<'_>,
+    joined: &mut Vec<u16>,
+    more: usize,
+    keep: &[Value],
+) -> Result<(), Throw> {
+    if joined.len() + more > ops::MAX_STRING_LEN {
+        return Err(error::string_too_long(cx));
+    }
+    error::reserve(cx, joined, more, keep)?;
+    error::tick_n(cx, more >> 8)
+}
+
+fn append_units(
+    cx: &mut Cx<'_>,
+    joined: &mut Vec<u16>,
+    units: &[u16],
+    keep: &[Value],
+) -> Result<(), Throw> {
+    joined_room(cx, joined, units.len(), keep)?;
+    joined.extend_from_slice(units);
+    Ok(())
+}
+
+fn append_string(cx: &mut Cx<'_>, joined: &mut Vec<u16>, string: StringId) -> Result<(), Throw> {
+    let length = cx.heap.string_len(string);
+    joined_room(cx, joined, length, &[Value::string(string)])?;
+    joined.extend(cx.heap.string(string).repr().units());
+    Ok(())
 }
 
 /// `toString`: `this.join()` when callable, else `Object.prototype.toString`.
@@ -825,7 +869,7 @@ pub(super) fn to_locale_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
             root(cx, value);
             let text = internal::invoke(cx, value, key, &[])?;
             let text = super::to_string_id(cx, text)?;
-            joined.extend(cx.heap.string(text).repr().units());
+            append_string(cx, &mut joined, text)?;
         }
         string_units(cx, &joined)
     })();
@@ -1341,6 +1385,7 @@ fn compare_slots(
         return 0;
     }
     let result = (|| -> Result<i32, Throw> {
+        error::tick(cx)?;
         if !comparator.is_undefined() {
             let (x, y) = (slots[a].value, slots[b].value);
             if x == y {
@@ -1361,6 +1406,12 @@ fn compare_slots(
             }
         }
         let (x, y) = (slots[a].text.unwrap(), slots[b].text.unwrap());
+        if x == y {
+            return Ok(0);
+        }
+        let (long, short) = (x.as_string().unwrap(), y.as_string().unwrap());
+        let compared = cx.heap.string_len(long).min(cx.heap.string_len(short));
+        error::tick_n(cx, compared >> 6)?;
         let x = cx.heap.string(x.as_string().unwrap()).repr().units();
         let y = cx.heap.string(y.as_string().unwrap()).repr().units();
         Ok(match x.cmp(y) {
@@ -1556,6 +1607,7 @@ fn sort_slots(
             continue;
         }
         root(cx, value);
+        error::reserve(cx, &mut slots, 1, &[])?;
         slots.push(Slot {
             value,
             text: None,
@@ -1587,8 +1639,9 @@ pub(super) fn sort(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (slots, undefined) = sort_slots(cx, object, length, comparator)?;
     // 23.1.3.30 step 7: `Set` of every sorted index.
     let count = slots.len() as u64;
+    // Not polled: a write-back cut short would duplicate and lose elements.
     for (index, slot) in slots.iter().enumerate() {
-        set_at(cx, object, index as u64, slot.value)?;
+        store_at(cx, object, index as u64, slot.value)?;
     }
     for index in count..count + undefined {
         set_at(cx, object, index, Value::UNDEFINED)?;
@@ -1617,6 +1670,7 @@ pub(super) fn to_sorted(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
             continue;
         }
         root(cx, value);
+        error::reserve(cx, &mut slots, 1, &[])?;
         slots.push(Slot {
             value,
             text: None,
