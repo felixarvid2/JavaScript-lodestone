@@ -416,6 +416,20 @@ mod tests {
     }
 
     #[test]
+    fn a_deferred_module_evaluates_on_first_use() {
+        let files = json!({"https://test262.invalid/test/a/b_FIXTURE.js":
+            "globalThis.ran = true; export const x = 1;"});
+        let source = "import defer * as ns from './b_FIXTURE.js';
+            if (globalThis.ran) throw new Error('evaluated early');
+            if (ns.x !== 1 || !globalThis.ran) throw new Error('not evaluated')";
+        let deferred = json!({"module": true, "files": files, "source": source});
+        assert_eq!(request(deferred), Ok(()));
+        let phase = json!({"module": true, "files": files, "phase": "resolution",
+            "type": "SyntaxError", "source": "import source b from './b_FIXTURE.js'"});
+        assert_eq!(request(phase), Ok(()));
+    }
+
+    #[test]
     fn detach_array_buffer_empties_views() {
         let source = "const b = new ArrayBuffer(8), v = new DataView(b, 4), t = new Int8Array(b);
             $262.detachArrayBuffer(b);
