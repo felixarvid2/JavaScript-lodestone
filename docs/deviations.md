@@ -144,7 +144,7 @@ Where pinned QuickJS departs from a clause of ECMA-262, quickjs-oxide follows
 the clause. Each such behavior is registered in
 [`quickjs-spec-departures.tsv`](../dev-support/quickjs-spec-departures.tsv)
 with an identifier `QUICKJS-SPEC-NNN`, the clause, a summary and, where one
-exists, the Test262 test that reaches it. The 49 entries cover, among others,
+exists, the Test262 test that reaches it. The 50 entries cover, among others,
 BigInt decrement outside `int64`, a bound function's prototype and
 `toString`, the order of `Object.defineProperties`, the Proxy invariants and
 traps, the Promise combinators, the Atomics, `ArrayBuffer`, `DataView` and

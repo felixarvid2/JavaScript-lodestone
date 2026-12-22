@@ -234,3 +234,4 @@ control_flow/for_lexicals / labeled continue closes switch cells and the head ce
 control_flow/for_lexicals / labeled continue exits an inner lexical for with a fresh outer cell	QUICKJS-SPEC-047
 parameters/identifier_defaults / a slash after a template literal divides in an arrow parameter default	QUICKJS-SPEC-048
 control_flow/statement_control_flow / continue reaches every label of an iteration statement's label set	QUICKJS-SPEC-049
+errors/module_export_names / a string is a module export name beside from [-m]	QUICKJS-SPEC-050
