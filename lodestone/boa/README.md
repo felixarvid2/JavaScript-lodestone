@@ -76,5 +76,7 @@ Startup
 
 Garbage collection
 
+- There is no `boa_gc::force_collect`: a runtime belongs to its context, so
+  `Context::collect_garbage` (not in Boa) collects it.
 - `boa_gc::Gc` is an `Rc` that the collector follows through `Trace`. A field
   left out of a trace keeps what it holds alive; it never frees too early.

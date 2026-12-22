@@ -21,7 +21,7 @@ use oxide_core::{NativeCx, Runtime, RuntimeOptions, Throw, Value};
 use crate::builtins::promise::{OperationType, Promise};
 use crate::builtins_js::JsFunction;
 use crate::error::{EngineError, RuntimeLimitError};
-use crate::intrinsics::{Intrinsics, Originals};
+use crate::intrinsics::{Intrinsics, Originals, StandardConstructor};
 use crate::job::{Job, JobCallback, JobExecutor, SimpleJobExecutor};
 use crate::module::{IdleModuleLoader, Module, ModuleLoader};
 use crate::native_function::{NativeFunction, function_object};
@@ -54,6 +54,8 @@ pub(crate) struct Watch {
 /// What a context and its host functions share.
 pub(crate) struct State {
     data: RefCell<Rc<DataMap>>,
+    /// The registered native classes, by their Rust type.
+    pub classes: RefCell<HashMap<TypeId, StandardConstructor>>,
     pub hooks: Rc<dyn HostHooks>,
     pub executor: Rc<dyn JobExecutor>,
     pub loader: Rc<dyn ModuleLoader>,
@@ -204,6 +206,7 @@ impl ContextBuilder {
         runtime.set_can_block(self.can_block);
         let state = Rc::new(State {
             data: RefCell::default(),
+            classes: RefCell::default(),
             hooks: self.hooks.unwrap_or_else(|| Rc::new(DefaultHooks)),
             executor: self
                 .executor

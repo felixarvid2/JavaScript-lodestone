@@ -245,7 +245,7 @@ impl<T> Trace for JsObject<T> {
 }
 
 impl<T> JsObject<T> {
-    fn cast<U>(self) -> JsObject<U> {
+    pub(crate) fn cast<U>(self) -> JsObject<U> {
         JsObject {
             repr: self.repr,
             data: PhantomData,

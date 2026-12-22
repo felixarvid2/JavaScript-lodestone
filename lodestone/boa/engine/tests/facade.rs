@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use boa_engine::builtins::promise::PromiseState;
+use boa_engine::class::{Class, ClassBuilder};
 use boa_engine::context::ContextBuilder;
 use boa_engine::module::{Module, ModuleLoaded, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::builtins::JsPromise;
@@ -453,4 +454,91 @@ fn the_loop_count_starts_again_with_each_job_and_module() {
             PromiseState::Fulfilled(JsValue::undefined())
         );
     }
+}
+
+#[derive(Trace, Finalize, JsData)]
+struct Counter {
+    count: i32,
+}
+
+impl Counter {
+    fn read(this: &JsValue) -> JsResult<i32> {
+        let object = this.as_object();
+        let counter = object
+            .as_ref()
+            .and_then(|object| object.downcast_ref::<Counter>())
+            .ok_or_else(|| JsNativeError::typ().with_message("not a Counter"))?;
+        Ok(counter.count)
+    }
+}
+
+impl Class for Counter {
+    const NAME: &'static str = "Counter";
+    const LENGTH: usize = 1;
+
+    fn data_constructor(_: &JsValue, args: &[JsValue], _: &mut Context<'_>) -> JsResult<Self> {
+        match args.first().and_then(JsValue::as_i32) {
+            Some(count) => Ok(Counter { count }),
+            None => Err(JsNativeError::range().with_message("no count").into()),
+        }
+    }
+
+    fn init(class: &mut ClassBuilder<'_>) -> JsResult<()> {
+        let realm = class.context().realm().clone();
+        let get = NativeFunction::from_fn_ptr(|this, _, _| Counter::read(this).map(JsValue::from));
+        class.accessor(
+            js_string!("count"),
+            Some(get.to_js_function(&realm)),
+            None,
+            Attribute::CONFIGURABLE,
+        );
+        class.method(
+            js_string!("next"),
+            0,
+            NativeFunction::from_fn_ptr(|this, _, _| Ok((Counter::read(this)? + 1).into())),
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn a_native_class_holds_rust_data() {
+    let mut context = Context::default();
+    assert!(Counter::from_data(Counter { count: 0 }, &mut context).is_err());
+    context.register_global_class::<Counter>().unwrap();
+    assert!(context.register_global_class::<Counter>().is_err());
+    assert_eq!(
+        text(
+            &mut context,
+            "var c = new Counter(4); [c.count, c.next(), c instanceof Counter, Counter.length, Counter.name].join()"
+        ),
+        "4,5,true,1,Counter"
+    );
+    assert_eq!(
+        text(
+            &mut context,
+            "class Sub extends Counter {}; var s = new Sub(1); [s instanceof Sub, s instanceof Counter, s.next()].join()"
+        ),
+        "true,true,2"
+    );
+    for (source, name) in [
+        ("new Counter()", "RangeError"),
+        ("Counter(1)", "TypeError"),
+        ("Counter.prototype.next.call({})", "TypeError"),
+    ] {
+        let script = format!("try {{ {source}; 'none' }} catch (e) {{ e.name }}");
+        assert_eq!(text(&mut context, &script), name, "{source}");
+    }
+    let object = eval(&mut context, "c").as_object().unwrap();
+    assert_eq!(object.downcast_ref::<Counter>().unwrap().count, 4);
+
+    let made = Counter::from_data(Counter { count: 7 }, &mut context).unwrap();
+    context
+        .register_global_property(js_string!("made"), made, Attribute::all())
+        .unwrap();
+    context.collect_garbage();
+    assert_eq!(
+        text(&mut context, "[made.count, made instanceof Counter].join()"),
+        "7,true"
+    );
 }
