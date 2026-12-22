@@ -453,6 +453,8 @@ natives! {
     PromiseTry => promise::try_, "try", 1;
     PromiseAll => promise::all, "all", 1;
     PromiseAllSettled => promise::all_settled, "allSettled", 1;
+    PromiseAllKeyed => promise::all_keyed, "allKeyed", 1;
+    PromiseAllSettledKeyed => promise::all_settled_keyed, "allSettledKeyed", 1;
     PromiseAny => promise::any, "any", 1;
     PromiseRace => promise::race, "race", 1;
     PromiseAllResolveElement => promise::all_resolve_element, "", 1;
