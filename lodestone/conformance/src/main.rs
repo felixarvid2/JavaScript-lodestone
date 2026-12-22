@@ -220,7 +220,10 @@ impl Case {
                     if !self.runtime.has_async_waits().unwrap_or(false) {
                         return Ok(());
                     }
-                    let left = self.deadline.get().saturating_duration_since(Instant::now());
+                    let left = self
+                        .deadline
+                        .get()
+                        .saturating_duration_since(Instant::now());
                     self.runtime
                         .wait_for_async_waits(Some(left))
                         .map_err(|error| self.failure(error))?;
