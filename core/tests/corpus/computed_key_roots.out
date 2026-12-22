@@ -1,0 +1,29 @@
+-1
+1.5
+set -2
+has -3
+true
+del -4
+def -5
+gopd -6
+undefined
+-7
+set -8
+has -9
+true
+del -10
+def -11
+gopd -12
+false
+gopd -13
+false
+[ "-14", "-15", "-16", "-17", "-18" ]
+-17 get -15
+[ "length", "name", "prototype", "-19", "-21" ]
+-20 -21
+-23 -24 -25
+1 [ "b" ]
+1
+[ 1 ]
+undefined
+1

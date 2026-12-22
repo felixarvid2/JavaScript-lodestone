@@ -459,7 +459,11 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
                 return Ok(());
             };
             let key = ops::to_property_key(cx, key)?;
-            return set_function_name(cx, function, key, "", false);
+            let mark = cx.heap.roots().mark();
+            cx.heap.roots().push(key.to_value());
+            let named = set_function_name(cx, function, key, "", false);
+            cx.heap.roots().truncate(mark);
+            return named;
         }
         Opcode::ThrowType => {
             let message = property::key_text(cx.heap, insn.key());
@@ -528,6 +532,10 @@ pub(super) fn define_method(
 ) -> Result<(), Throw> {
     use crate::bytecode::opcode::method;
     let function_object = function.as_object().expect("a method closure");
+    // A computed key converted just now may be an atom nothing else holds,
+    // and naming the function allocates.
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(key.to_value());
     if cx.heap.object_kind(function_object) == ObjectKind::Function {
         cx.heap.function_record_mut(function_object).home_object = object.index();
     }
@@ -538,7 +546,10 @@ pub(super) fn define_method(
     } else {
         ""
     };
-    set_function_name(cx, function_object, key, prefix, true)?;
+    if let Err(throw) = set_function_name(cx, function_object, key, prefix, true) {
+        cx.heap.roots().truncate(mark);
+        return Err(throw);
+    }
     let enumerable = method_flags & method::ENUMERABLE != 0;
     let descriptor = if method_flags & method::GETTER != 0 {
         super::object::Descriptor {
@@ -557,7 +568,9 @@ pub(super) fn define_method(
     } else {
         super::object::Descriptor::data(function, true, enumerable, true)
     };
-    super::object::define_property_or_throw(cx, object, key, &descriptor)
+    let defined = super::object::define_property_or_throw(cx, object, key, &descriptor);
+    cx.heap.roots().truncate(mark);
+    defined
 }
 
 /// `SetFunctionName(function, key, prefix)`: the key's text (a symbol's
