@@ -255,6 +255,8 @@ pub(in crate::engine::compiler) struct BreakControlContext {
     pub(in crate::engine::compiler) scope: ScopeId,
     pub(in crate::engine::compiler) entry_depth: usize,
     pub(in crate::engine::compiler) drop_count: usize,
+    /// The iterator record of a `for await`, closed with AsyncIteratorClose.
+    pub(in crate::engine::compiler) is_for_await: bool,
     pub(in crate::engine::compiler) break_jumps: Vec<usize>,
     pub(in crate::engine::compiler) continue_jumps: Vec<usize>,
     /// Parser-IR Gosub sites whose common target is known only after the catch

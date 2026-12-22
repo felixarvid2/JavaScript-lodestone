@@ -135,7 +135,8 @@ fn for_await_uses_the_pinned_three_slot_protocol_lowering() {
         code.iter()
             .filter(|instruction| matches!(instruction, Instruction::Await))
             .count(),
-        1
+        2,
+        "the next-result await and the one of AsyncIteratorClose at `break`"
     );
     assert_eq!(
         code.iter()
@@ -183,8 +184,8 @@ fn async_generator_return_hand_lowers_active_iterator_close() {
                 Instruction::IsUndefinedOrNull,
                 Instruction::IfTrue(_),
                 Instruction::CallMethod(0),
-                Instruction::IteratorCheckObject,
                 Instruction::Await,
+                Instruction::IteratorCheckObject,
                 Instruction::Goto(_),
                 Instruction::Drop,
                 Instruction::Drop,
@@ -197,38 +198,34 @@ fn async_generator_return_hand_lowers_active_iterator_close() {
             .iter()
             .filter(|instruction| matches!(instruction, Instruction::IteratorDetachPreserve))
             .count(),
-        1
+        2,
+        "the `return` path and the loop's `break` tail"
     );
     // next-result await, authored AsyncGenerator return-value await, and
-    // hand-lowered iterator-return await.
+    // the two iterator-return awaits.
     assert_eq!(
         generator
             .code()
             .iter()
             .filter(|instruction| matches!(instruction, Instruction::Await))
             .count(),
-        3
+        4
     );
 
-    // Pinned QuickJS only uses the hand-lowered async close for an
-    // AsyncGenerator. An ordinary AsyncFunction retains the existing
-    // synchronous IteratorClosePreserve return path.
+    // AsyncIteratorClose depends on the loop, not on the function: an async
+    // function awaits the return result too.
     assert!(
         ordinary
             .code()
             .iter()
-            .any(|instruction| matches!(instruction, Instruction::IteratorClosePreserve))
+            .any(|instruction| matches!(instruction, Instruction::IteratorDetachPreserve))
     );
-    assert!(!ordinary.code().iter().any(|instruction| matches!(
-        instruction,
-        Instruction::IteratorDetachPreserve | Instruction::IteratorCheckObject
-    )));
     assert_eq!(
         ordinary
             .code()
             .iter()
             .filter(|instruction| matches!(instruction, Instruction::Await))
             .count(),
-        1
+        3
     );
 }
