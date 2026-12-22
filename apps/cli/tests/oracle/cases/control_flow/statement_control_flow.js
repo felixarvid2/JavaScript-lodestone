@@ -261,3 +261,5 @@ outer: while(true){ 14; break/*
 Function('var i=0; outer: for(;i<3;i++){if(i===1)break outer;} return i')()
 // case: nested function owns an independent same-name label
 (function(){ outer: while(true){ return (function(){ outer: { return 16; } })(); } })()
+// case: continue reaches every label of an iteration statement's label set
+eval('var i=0; a: b: for(;i<3;){i++; continue a;} i')

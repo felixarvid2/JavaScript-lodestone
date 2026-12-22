@@ -41,7 +41,8 @@ if (false) { "unterminated
 if (true) throw
 1;
 // case: CR throw restriction uses QuickJS debug coordinates
-if (true) throw1;
+if (true) throw
+1;
 // case: line separator throw restriction uses QuickJS debug coordinates
 if (true) throw 1;
 // case: break outside a loop
@@ -80,7 +81,8 @@ while(false){ break "unterminated
 break
 missingLabel
 // case: outside break CR keeps QuickJS debug coordinates
-breakmissingLabel
+break
+missingLabel
 // case: outside break CRLF advances at LF
 break
 missingLabel
@@ -125,8 +127,8 @@ duplicate: { d\u0075plicate: 1; }
 duplicate: { duplicate: "unterminated
 // case: continue cannot target a regular labeled statement
 regular: { continue regular; }
-// case: outer label in a multiple-label chain is not a continue target
-outer: inner: while(true){ continue outer; }
+// case: outer label of a chain ending in a block is not a continue target
+outer: inner: { continue outer; }
 // case: missing named break target remains an early error
 while(true){ break missing; }
 // case: missing named continue target remains an early error

@@ -1349,12 +1349,9 @@ fn replace_pristine(
             }
         };
         if range.start >= next_position {
-            accumulated.extend_from_slice(&text[next_position..range.start]);
-            accumulated.extend(replaced);
+            extend_text(cx, &mut accumulated, &text[next_position..range.start])?;
+            extend_text(cx, &mut accumulated, &replaced)?;
             next_position = range.end;
-        }
-        if accumulated.len() > super::string::MAX_STRING {
-            return Err(error::string_too_long(cx));
         }
     }
     if next_position < text.len() {

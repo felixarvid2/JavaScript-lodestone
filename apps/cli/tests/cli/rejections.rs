@@ -221,7 +221,7 @@ fn no_unhandled_rejection_flag_matches_quickjs_oracle() {
 }
 
 /// `import()` handles the rejection of the module's evaluation. QuickJS reports the promise of
-/// the module's body all the same (QUICKJS-SPEC-049).
+/// the module's body all the same (QUICKJS-SPEC-051).
 #[test]
 fn a_module_error_that_import_hands_on_is_not_unhandled() {
     let fixture = ModuleFixture::new();

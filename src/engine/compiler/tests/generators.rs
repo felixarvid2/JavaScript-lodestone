@@ -582,3 +582,16 @@ fn generator_method_frontiers_keep_async_delegation_explicit() {
             .unwrap_or_else(|error| panic!("async iteration source rejected {source:?}: {error}"));
     }
 }
+
+#[test]
+fn iterator_helper_limits_past_the_safe_integers_are_range_errors() {
+    assert_eq!(
+        evaluate_in_context(
+            "(function(){var closed=0,n=0,it={__proto__:Iterator.prototype,return(){closed++;return {}}};\
+             for (var m of ['take','drop']) for (var limit of [2**53, 1e100, -1, NaN]) \
+             { try { it[m](limit) } catch (e) { if (e instanceof RangeError) n++ } }\
+             it.take(Number.MAX_SAFE_INTEGER); it.drop(Infinity); return n*100+closed})()"
+        ),
+        Value::Int(808)
+    );
+}
