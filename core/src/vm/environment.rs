@@ -98,7 +98,8 @@ fn has_binding(
 
 /// `DirectEval`: when the callee is `%eval%`, evaluates the argument in the
 /// call site's scope and writes the completion value to `a`. Returns whether
-/// it did; otherwise the ordinary call that follows the instruction runs.
+/// it did; otherwise the ordinary call that follows the instruction, at
+/// `next`, runs.
 #[cold]
 #[inline(never)]
 pub(super) fn direct_eval(
@@ -106,7 +107,7 @@ pub(super) fn direct_eval(
     frame: &Frame,
     unit: &CodeUnit,
     insn: Insn,
-    pc: usize,
+    next: usize,
 ) -> Result<bool, Throw> {
     let eval = Value::object(cx.realm.intrinsic(Intrinsic::Eval));
     if reg(cx, frame, insn.b) != eval {
@@ -132,7 +133,7 @@ pub(super) fn direct_eval(
     // listed, as in QuickJS.
     cx.heap.vm.natives.push(super::NativeSite {
         depth: cx.heap.vm.frames.len() as u32,
-        pc: pc as u32,
+        pc: next as u32 - 1,
         callee: Value::UNDEFINED,
     });
     let result = evaluate(cx, frame, unit, environment, source, &units);

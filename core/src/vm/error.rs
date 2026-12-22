@@ -510,7 +510,7 @@ fn native_name(cx: &Cx<'_>, function: ObjectId) -> String {
 }
 
 /// Where the throw of `thrown` passes through the frame at the top of the
-/// stack, at instruction `pc` of `unit`: places that frame's backtrace line
+/// stack, at the instruction before `next` of `unit`: places that frame's backtrace line
 /// if [`add_stack`] could not.
 #[cold]
 #[inline(never)]
@@ -518,7 +518,7 @@ pub(crate) fn place_frame(
     cx: &mut Cx<'_>,
     thrown: Value,
     unit: &crate::bytecode::CodeUnit,
-    pc: u32,
+    next: u32,
 ) {
     let depth = cx.heap.vm.frames.len() as u32;
     let Some((error, entries)) = &mut cx.heap.vm.unpositioned else {
@@ -532,7 +532,7 @@ pub(crate) fn place_frame(
         return;
     };
     let (_, line) = entries.swap_remove(entry);
-    locate_line(cx, error, unit, pc, line as usize);
+    locate_line(cx, error, unit, next - 1, line as usize);
 }
 
 /// Puts the line and column of instruction `pc` of `unit` into line `index`
