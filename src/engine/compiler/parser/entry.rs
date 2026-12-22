@@ -347,6 +347,7 @@ use crate::engine::code::function::metadata::EvalScopeKind;
 use crate::engine::compiler::ARG_EVAL_VARIABLE_OBJECT_LOCAL_NAME;
 use crate::engine::compiler::EVAL_VARIABLE_OBJECT_LOCAL_NAME;
 use crate::engine::compiler::WITH_OBJECT_LOCAL_NAME;
+use crate::engine::compiler::model::bindings::BindingKind;
 use crate::engine::compiler::model::bindings::BindingStorage;
 use crate::engine::compiler::model::bindings::binding_kind_from_closure_flags;
 use crate::engine::compiler::model::ir::function::FunctionIr;
@@ -501,6 +502,10 @@ pub(in crate::engine::compiler) fn install_eval_external_bindings(
         function.bindings[installed.0].is_catch_parameter = binding.is_catch_parameter;
     }
     function.external_bindings = bindings.into_vec();
+    function.external_with_object = function.bindings.iter().any(|binding| {
+        binding.kind == BindingKind::WithObject
+            && matches!(binding.storage, BindingStorage::External(_))
+    });
     function.eval_caller_profile = caller_profile;
     Ok(())
 }

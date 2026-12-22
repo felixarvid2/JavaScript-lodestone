@@ -60,8 +60,9 @@ use crate::engine::code::bytecode::{
 use crate::engine::code::function::UnlinkedFunction;
 use crate::engine::code::function::metadata::{
     ClosureSource, ClosureVariableKind, ClosureVariableName, ConstructorKind, EvalBindingSource,
-    EvalEnvironment, EvalKind, FunctionKind,
+    EvalEnvironment, EvalKind, FunctionKind, FunctionMetadata,
 };
+use crate::engine::compiler::lazy::LazyFunction;
 use crate::engine::value::{JsString, PrimitiveValue};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,6 +395,10 @@ fn lower_tree(
             let captures = flow.child_captures(index).unwrap_or_default();
             if let Some(lazy) = child.lazy() {
                 lazy.set_initialized(captures);
+                let id = lower_stub(runtime, tree, child, lazy, layout, name)?;
+                constants.insert(id, Vec::new());
+                children.push(id);
+                continue;
             }
             children.push(lower_tree(
                 runtime,
@@ -418,6 +423,137 @@ fn lower_tree(
     let id = runtime.publish(unit)?;
     constants.insert(id, pool);
     Ok(id)
+}
+
+/// Publishes the stub `function` of the code `lazy`: `CompileLazy`, and a
+/// return for a unit to end in.
+fn lower_stub(
+    runtime: &mut Compiler<'_>,
+    tree: &mut TreeCache,
+    function: &UnlinkedFunction,
+    lazy: &std::rc::Rc<LazyFunction>,
+    parent: Layout,
+    inferred: Option<&JsString>,
+) -> Result<CodeUnitId, LowerError> {
+    use oxide_core::bytecode::{LazyCode, SourcePosition};
+    let mut builder = CodeBuilder::new();
+    builder.op(Opcode::CompileLazy);
+    builder.a(Opcode::Return, 1);
+    let name = function.func_name();
+    let name_atom = match name.filter(|name| !name.is_empty()).or(inferred) {
+        Some(name) => Some(tree.atom(runtime, name)?),
+        None => None,
+    };
+    let debug = function.debug();
+    let mut unit = builder.finish(UnitLayout {
+        register_count: 3,
+        local_count: 1,
+        flags: function_flags(function.metadata())
+            | flags::NEW_TARGET
+            | flags::ARGUMENTS
+            | flags::STRICT,
+        captures: captures(function, Some(parent))?,
+        name: debug_name(function),
+        name_atom,
+        length: lazy.length(),
+        source: debug.and_then(|debug| debug.source.clone()),
+        filename: tree.filename(function),
+        ..UnitLayout::default()
+    });
+    let metadata = unit.metadata_mut();
+    metadata.definition = debug
+        .and_then(|debug| debug.pc2line.as_ref())
+        .and_then(|table| table.definition.one_based());
+    metadata.positions = metadata
+        .definition
+        .map(|(line, column)| SourcePosition {
+            pc: 0,
+            line,
+            column,
+        })
+        .into_iter()
+        .collect();
+    metadata.lazy = Some(LazyCode(std::rc::Rc::clone(lazy) as _));
+    Ok(runtime.publish(unit)?)
+}
+
+fn captures(
+    function: &UnlinkedFunction,
+    parent: Option<Layout>,
+) -> Result<Vec<Capture>, LowerError> {
+    function
+        .closure_variables()
+        .iter()
+        .map(|variable| {
+            let register = |index: u32| {
+                u16::try_from(index).map_err(|_| {
+                    LowerError::unsupported("functions with more than 65535 registers")
+                })
+            };
+            Ok(match variable.source {
+                ClosureSource::ParentLocal(local) => {
+                    let parent = parent.ok_or_else(|| {
+                        LowerError::Internal("a script local captured".into())
+                    })?;
+                    let local = parent.local(local);
+                    if local >= SPILLED {
+                        Capture::Slot(register(local - SPILLED)?)
+                    } else {
+                        Capture::Register(register(local)?)
+                    }
+                }
+                ClosureSource::ParentArgument(argument) => {
+                    Capture::Register(register(1 + u32::from(argument))?)
+                }
+                ClosureSource::ParentClosure(index) => Capture::Outer(index),
+                // A module's bindings are cells its record supplies.
+                ClosureSource::Global
+                | ClosureSource::GlobalDeclaration
+                | ClosureSource::ParentGlobal(_)
+                | ClosureSource::ModuleDeclaration
+                | ClosureSource::ModuleImport
+                | ClosureSource::ModuleImportCollision
+                | ClosureSource::ModuleImportMeta
+                // As a direct eval root's are, by `DirectEval`.
+                | ClosureSource::EvalEnvironment(_) => Capture::None,
+            })
+        })
+        .collect()
+}
+
+/// The unit flags that follow from what kind of function it is.
+fn function_flags(metadata: &FunctionMetadata) -> u16 {
+    let mut unit_flags = match metadata.function_kind {
+        FunctionKind::Normal => 0,
+        FunctionKind::Generator => flags::GENERATOR,
+        FunctionKind::Async => flags::ASYNC,
+        FunctionKind::AsyncGenerator => flags::GENERATOR | flags::ASYNC,
+    };
+    if metadata.strict {
+        unit_flags |= flags::STRICT;
+    }
+    match metadata.constructor_kind {
+        ConstructorKind::Base => unit_flags |= flags::CONSTRUCTOR,
+        ConstructorKind::Derived => unit_flags |= flags::CONSTRUCTOR | flags::DERIVED,
+        ConstructorKind::None => {}
+    }
+    if metadata.has_prototype {
+        unit_flags |= flags::PROTOTYPE;
+    }
+    unit_flags
+}
+
+/// The name a unit shows in a stack.
+fn debug_name(function: &UnlinkedFunction) -> String {
+    function
+        .func_name()
+        .map(|name| match name.flat_latin1() {
+            Some(bytes) if bytes.is_ascii() => {
+                String::from_utf8(bytes.to_vec()).expect("ASCII is UTF-8")
+            }
+            _ => String::from_utf16_lossy(&string_units(name)),
+        })
+        .unwrap_or_default()
 }
 
 /// The names `function`'s code gives its anonymous children where it creates
@@ -517,6 +653,38 @@ struct TreeCache {
     lowering: LowerScratch,
     /// Set for the root of a function compiled later.
     stub: Option<StubParts>,
+}
+
+impl TreeCache {
+    fn atom(
+        &mut self,
+        runtime: &mut Compiler<'_>,
+        string: &JsString,
+    ) -> Result<StringId, LowerError> {
+        if let Some(&(_, atom)) = self.atoms.get(&string.address()) {
+            return Ok(atom);
+        }
+        let heap = runtime.heap_mut();
+        let atom = match string.flat_latin1() {
+            Some(bytes) => heap.intern_latin1(bytes)?,
+            None => heap.intern_units(&string_units(string))?,
+        };
+        self.atoms.insert(string.address(), (string.clone(), atom));
+        Ok(atom)
+    }
+
+    /// The file name `function` was compiled under.
+    fn filename(&mut self, function: &UnlinkedFunction) -> Option<std::rc::Rc<str>> {
+        let filename = &function.debug()?.filename;
+        if let Some((string, converted)) = &self.filename
+            && string.same_representation(filename)
+        {
+            return Some(converted.clone());
+        }
+        let converted = std::rc::Rc::<str>::from(filename.to_utf8_lossy());
+        self.filename = Some((filename.clone(), converted.clone()));
+        Some(converted)
+    }
 }
 
 /// A [`Lowerer`]'s buffers between functions, empty.
@@ -1615,18 +1783,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     /// compilation pins or holds the atoms it interns, so the pool needs no
     /// rooting until it is attached).
     fn atom_value(&mut self, string: &JsString) -> Result<CoreValue, LowerError> {
-        if let Some(&(_, atom)) = self.tree.atoms.get(&string.address()) {
-            return Ok(CoreValue::string(atom));
-        }
-        let heap = self.runtime.heap_mut();
-        let atom = match string.flat_latin1() {
-            Some(bytes) => heap.intern_latin1(bytes)?,
-            None => heap.intern_units(&string_units(string))?,
-        };
-        self.tree
-            .atoms
-            .insert(string.address(), (string.clone(), atom));
-        Ok(CoreValue::string(atom))
+        Ok(CoreValue::string(self.tree.atom(self.runtime, string)?))
     }
 
     fn pool_entry(&mut self, index: u32) -> Result<Entry, LowerError> {
@@ -1689,9 +1846,6 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     // ---- function entry ----
 
     fn prologue(&mut self) -> Result<(), LowerError> {
-        if self.function.lazy().is_some() {
-            self.emit(|b| b.op(Opcode::CompileLazy));
-        }
         // An async function returns its promise; the body runs
         // as a resumption from here.
         if self.function.metadata().function_kind == FunctionKind::Async {
@@ -1855,6 +2009,27 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 );
                 return Ok(2);
             }
+            if let Some(&operand) = self.stack.last()
+                && let Some(entry) = Self::fold(op, operand)
+            {
+                self.pop()?;
+                self.stack.push(entry);
+                return Ok(1);
+            }
+            if op == Opcode::Not
+                && let Some((taken_when, target, length)) = self.branch_after(pc)
+            {
+                // Taken when the operand is the opposite.
+                let jump = if taken_when {
+                    Opcode::JFalse
+                } else {
+                    Opcode::JTrue
+                };
+                let (_, [condition]) = self.pop_operands::<1>()?;
+                self.materialize_all()?;
+                self.emit_jump(|b| b.a_jump(jump, condition, 0), target);
+                return Ok(1 + length);
+            }
             let (_, [value]) = self.pop_operands::<1>()?;
             let dst = self.result_register()?;
             let at = self.emit(|b| b.ab(op, dst, value));
@@ -1876,6 +2051,19 @@ impl<'a, 'c> Lowerer<'a, 'c> {
 
             // ---- pushes ----
             I::PushI32(value) => self.stack.push(Entry::Int(value)),
+            I::PushConst(index)
+                if self.fusible(pc + 1)
+                    && matches!(self.code[pc + 1], I::Neg)
+                    && let Some(PrimitiveValue::Float(value)) = self
+                        .function
+                        .constants()
+                        .get(index as usize)
+                        .and_then(|constant| constant.as_primitive()) =>
+            {
+                self.stack.push(Entry::Const(self.pool.len() as u32));
+                self.pool.push(CoreValue::number(-value));
+                return Ok(2);
+            }
             I::PushConst(index) => {
                 let entry = self.pool_entry(index)?;
                 self.stack.push(entry);
@@ -2953,17 +3141,40 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok(1)
     }
 
+    /// The conditional jump that is all that uses the value of the
+    /// instruction at `pc`, maybe through `!`: the truth of the value it is
+    /// taken for, its target and how many instructions it takes.
+    fn branch_after(&self, pc: usize) -> Option<(bool, usize, usize)> {
+        let mut at = pc + 1;
+        while self.fusible(at) && matches!(self.code[at], Instruction::Not) {
+            at += 1;
+        }
+        let negated = (at - pc).is_multiple_of(2);
+        if !self.fusible(at) {
+            return None;
+        }
+        match self.code[at] {
+            Instruction::IfTrue(target) => Some((!negated, target as usize, at - pc)),
+            Instruction::IfFalse(target) => Some((negated, target as usize, at - pc)),
+            _ => None,
+        }
+    }
+
+    /// The value of the unary operator `op` on a constant, if that is a
+    /// symbolic entry too.
+    fn fold(op: Opcode, operand: Entry) -> Option<Entry> {
+        Some(match (op, operand) {
+            (Opcode::Neg, Entry::Int(value)) if value != 0 => Entry::Int(value.checked_neg()?),
+            (Opcode::Plus, Entry::Int(value)) => Entry::Int(value),
+            (Opcode::BitNot, Entry::Int(value)) => Entry::Int(!value),
+            (Opcode::Not, Entry::Int(value)) => Entry::Bool(value == 0),
+            (Opcode::Not, Entry::Bool(value)) => Entry::Bool(!value),
+            _ => return None,
+        })
+    }
+
     fn compare(&mut self, compare: Compare, pc: usize) -> Result<usize, LowerError> {
-        let branch = if self.fusible(pc + 1) {
-            match self.code[pc + 1] {
-                Instruction::IfTrue(target) => Some((true, target as usize)),
-                Instruction::IfFalse(target) => Some((false, target as usize)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let Some((taken_when, target)) = branch else {
+        let Some((taken_when, target, length)) = self.branch_after(pc) else {
             let (_, [left, right]) = self.pop_operands::<2>()?;
             let dst = self.result_register()?;
             let at = self.emit(|b| b.abc(compare.value(), dst, left, right));
@@ -2995,7 +3206,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             let op = compare.jump(taken_when, false);
             self.emit_jump(|b| b.ab_jump(op, left, right, 0), target);
         }
-        Ok(2)
+        Ok(1 + length)
     }
 
     /// How many more operands the `Add` at `pc` starts a chain of string
@@ -3277,6 +3488,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 .heap_mut()
                 .intern(&program.flags().canonical_string())?,
         );
+        let flag_units: Vec<u16> = program.flags().canonical_string().encode_utf16().collect();
+        self.runtime
+            .heap_mut()
+            .keep_regexp(&string_units(pattern), &flag_units, program.clone());
         let slot = self.pool.len() as u32;
         self.pool.push(source);
         self.pool.push(flags);
@@ -3804,29 +4019,13 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             .code
             .iter()
             .any(|instruction| matches!(instruction, Instruction::CheckCtor));
-        let mut unit_flags = 0;
-        if metadata.strict {
-            unit_flags |= flags::STRICT;
-        }
-        match metadata.constructor_kind {
-            ConstructorKind::Base => unit_flags |= flags::CONSTRUCTOR,
-            ConstructorKind::Derived => unit_flags |= flags::CONSTRUCTOR | flags::DERIVED,
-            ConstructorKind::None => {}
-        }
+        let mut unit_flags = function_flags(metadata);
         if class_constructor {
             unit_flags |= flags::CLASS_CONSTRUCTOR;
+            unit_flags &= !flags::PROTOTYPE;
         }
         if self.layout.new_target.is_some() {
             unit_flags |= flags::NEW_TARGET;
-        }
-        match metadata.function_kind {
-            FunctionKind::Normal => {}
-            FunctionKind::Generator => unit_flags |= flags::GENERATOR,
-            FunctionKind::Async => unit_flags |= flags::ASYNC,
-            FunctionKind::AsyncGenerator => unit_flags |= flags::GENERATOR | flags::ASYNC,
-        }
-        if metadata.has_prototype && !class_constructor {
-            unit_flags |= flags::PROTOTYPE;
         }
         if self.is_script {
             unit_flags |= flags::SCRIPT;
@@ -3850,10 +4049,6 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         if metadata.class_private_brand {
             unit_flags |= flags::BRAND;
         }
-        let lazy = self.function.lazy();
-        if lazy.is_some() {
-            unit_flags |= flags::ARGUMENTS | flags::STRICT;
-        }
         let this_slots = if metadata.constructor_kind == ConstructorKind::Base {
             self.this_keys.len() as u16
         } else {
@@ -3864,9 +4059,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             _ => self.inferred_name.clone(),
         };
         let name_atom = match name_atom {
-            Some(name) => Some(self.atom_value(&name)?.as_string().ok_or_else(|| {
-                LowerError::Internal("a function name atom is not a string".into())
-            })?),
+            Some(name) => Some(self.tree.atom(self.runtime, &name)?),
             _ => None,
         };
         let source = self
@@ -3874,30 +4067,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             .debug()
             .and_then(|debug| debug.source.clone())
             .filter(|_| !self.is_script);
-        let captures = self.captures(parent)?;
-        let name = self
-            .function
-            .func_name()
-            .map(|name| match name.flat_latin1() {
-                Some(bytes) if bytes.is_ascii() => {
-                    String::from_utf8(bytes.to_vec()).expect("ASCII is UTF-8")
-                }
-                _ => String::from_utf16_lossy(&string_units(name)),
-            })
-            .unwrap_or_default();
-        let filename = self
-            .function
-            .debug()
-            .map(|debug| match &self.tree.filename {
-                Some((string, converted)) if string.same_representation(&debug.filename) => {
-                    converted.clone()
-                }
-                _ => {
-                    let converted = std::rc::Rc::<str>::from(debug.filename.to_utf8_lossy());
-                    self.tree.filename = Some((debug.filename.clone(), converted.clone()));
-                    converted
-                }
-            });
+        let captures = captures(self.function, parent)?;
+        let name = debug_name(self.function);
+        let filename = self.tree.filename(self.function);
         let positions = self.positions(self.builder.pc() as usize);
         let eval_environments = self
             .function
@@ -3924,7 +4096,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             captures,
             name,
             name_atom,
-            length: lazy.map_or(metadata.defined_argument_count, |lazy| lazy.length()),
+            length: metadata.defined_argument_count,
             source,
             filename,
         });
@@ -3938,10 +4110,6 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             metadata.positions = positions;
             metadata.definition = definition;
             metadata.eval_environments = eval_environments;
-        }
-        if let Some(lazy) = lazy {
-            unit.metadata_mut().lazy =
-                Some(oxide_core::bytecode::LazyCode(std::rc::Rc::clone(lazy) as _));
         }
         let tree = &mut *self.tree;
         tree.analyses.push(self.analysis);
@@ -4044,47 +4212,6 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             captures,
             descriptor: eval_environment::encode(environment, arguments_forbidden)?,
         })
-    }
-
-    fn captures(&self, parent: Option<Layout>) -> Result<Vec<Capture>, LowerError> {
-        self.function
-            .closure_variables()
-            .iter()
-            .map(|variable| {
-                let register = |index: u32| {
-                    u16::try_from(index).map_err(|_| {
-                        LowerError::unsupported("functions with more than 65535 registers")
-                    })
-                };
-                Ok(match variable.source {
-                    ClosureSource::ParentLocal(local) => {
-                        let parent = parent.ok_or_else(|| {
-                            LowerError::Internal("a script local captured".into())
-                        })?;
-                        let local = parent.local(local);
-                        if local >= SPILLED {
-                            Capture::Slot(register(local - SPILLED)?)
-                        } else {
-                            Capture::Register(register(local)?)
-                        }
-                    }
-                    ClosureSource::ParentArgument(argument) => {
-                        Capture::Register(register(1 + u32::from(argument))?)
-                    }
-                    ClosureSource::ParentClosure(index) => Capture::Outer(index),
-                    // A module's bindings are cells its record supplies.
-                    ClosureSource::Global
-                    | ClosureSource::GlobalDeclaration
-                    | ClosureSource::ParentGlobal(_)
-                    | ClosureSource::ModuleDeclaration
-                    | ClosureSource::ModuleImport
-                    | ClosureSource::ModuleImportCollision
-                    | ClosureSource::ModuleImportMeta
-                    // As a direct eval root's are, by `DirectEval`.
-                    | ClosureSource::EvalEnvironment(_) => Capture::None,
-                })
-            })
-            .collect()
     }
 
     /// One handler entry per run of register instructions inside a catch

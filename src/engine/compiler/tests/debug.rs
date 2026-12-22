@@ -2,7 +2,7 @@ use super::*;
 use crate::engine::test_support::test_context;
 
 #[test]
-fn debug_metadata_tracks_operator_tail_call_and_root_call_sites() {
+fn debug_metadata_tracks_operator_returned_call_and_root_call_sites() {
     let source = "(function outer(){ return (function inner(){ return 1n + 1; })(); })()";
     let (runtime, context) = test_context();
     let root = context.compile_with_filename(source, "<cmdline>").unwrap();
@@ -40,7 +40,7 @@ fn debug_metadata_tracks_operator_tail_call_and_root_call_sites() {
             .unwrap(),
         Some((
             JsString::from_static("<cmdline>"),
-            crate::source::LineColumn::new(0, 19)
+            crate::source::LineColumn::new(0, 62)
         ))
     );
     assert_eq!(

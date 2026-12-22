@@ -41,17 +41,13 @@ use crate::engine::compiler::model::ir::{
 use crate::engine::compiler::parser::builder::FunctionBuilder;
 use crate::engine::compiler::parser::context::{Parser, RootCompileContext};
 use crate::engine::compiler::parser::diagnostics::source_offset;
-use crate::engine::compiler::preparse::{self, Bodies, Body, Head, Shape};
+use crate::engine::compiler::preparse::{self, Bodies, Body, Head, Lists, Shape};
 use crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME;
 use crate::engine::compiler::resolution::{ensure_string_constant, resolve_identifiers};
 use crate::engine::value::{JsString, PrimitiveValue};
 use crate::source::SourceOffset;
 use crate::source::coordinates::LineColumn;
 use crate::source::text::SourceText;
-
-/// Functions shorter than this many bytes are compiled at once: a stub is
-/// not much smaller than they are.
-const SHORTEST: usize = if STRESS { 0 } else { 128 };
 
 /// Whether every function that can be lazy is.
 const STRESS: bool = cfg!(feature = "lazy-stress");
@@ -63,6 +59,7 @@ pub(crate) struct LazySource {
     filename: JsString,
     debug_info: DebugInfoMode,
     bodies: RefCell<Bodies>,
+    lists: RefCell<Lists>,
     /// The source's coordinate checkpoints.
     pub(super) checkpoints: OnceCell<Rc<[LineColumn]>>,
 }
@@ -78,6 +75,7 @@ impl LazySource {
             filename: filename.clone(),
             debug_info,
             bodies: RefCell::default(),
+            lists: RefCell::default(),
             checkpoints: OnceCell::new(),
         })
     }
@@ -216,10 +214,10 @@ impl<'source> Parser<'source> {
         let body = preparse::walk(
             &self.lexer,
             &mut lazy.bodies.borrow_mut(),
+            &mut lazy.lists.borrow_mut(),
             self.current().span.start,
             context,
             head,
-            SHORTEST,
         )?;
         // `function () { … }(` calls it too.
         if !STRESS && source[body.end.byte_offset + 1..].starts_with('(') {
@@ -358,12 +356,6 @@ pub(super) fn finish_stub(tree: &mut FunctionTree, function: FunctionId) -> Resu
         return Ok(false);
     }
     ir.ops.truncate(1);
-    for instruction in [Instruction::PushNewTarget, Instruction::Return] {
-        ir.ops.push(SpannedIrOp {
-            op: IrOp::Bytecode(instruction),
-            pc_site: None,
-        });
-    }
     Ok(true)
 }
 

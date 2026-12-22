@@ -76,6 +76,29 @@ pub(in crate::engine::compiler) struct IrParameterPatternBinding {
     pub(in crate::engine::compiler) declaration_span: Span,
 }
 
+/// An index of a function's `external_bindings`.
+#[derive(Debug, Default)]
+pub(in crate::engine::compiler) struct ExternalIndex {
+    /// The first binding of each name.
+    pub(in crate::engine::compiler) names: FxHashMap<JsString, usize>,
+    /// The bindings that are objects to look the name up in.
+    pub(in crate::engine::compiler) objects: Vec<usize>,
+}
+
+impl ExternalIndex {
+    pub(in crate::engine::compiler) fn new(bindings: &[EvalRootBinding<JsString>]) -> Self {
+        let mut index = Self::default();
+        for (position, binding) in bindings.iter().enumerate() {
+            if binding.kind.is_environment_object() {
+                index.objects.push(position);
+            } else {
+                index.names.entry(binding.name.clone()).or_insert(position);
+            }
+        }
+        index
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::engine::compiler) struct FunctionIr {
     /// Set for the stub of a function that is not compiled yet.
@@ -253,6 +276,10 @@ pub(in crate::engine::compiler) struct FunctionIr {
     /// bindings are inserted into the synthetic root in outer-to-inner order
     /// so ordinary reverse lookup selects the innermost duplicate name.
     pub(in crate::engine::compiler) external_bindings: Vec<EvalRootBinding<JsString>>,
+    /// Whether one of `external_bindings` is a `with` object.
+    pub(in crate::engine::compiler) external_with_object: bool,
+    /// What `external_bindings` finds by name, once there are more than 8.
+    pub(in crate::engine::compiler) external_index: Option<Box<ExternalIndex>>,
     /// Exact imported caller scope topology and variable target.  The root's
     /// flat external binding vector remains the closure-prefix ABI, while this
     /// profile reconstructs the original ordered suffix for nested eval.
@@ -498,6 +525,8 @@ impl FunctionIr {
             closure_variables: Vec::new(),
             closure_index: None,
             external_bindings: Vec::new(),
+            external_with_object: false,
+            external_index: None,
             eval_caller_profile: EvalCallerProfile {
                 scope_kinds: Box::new([]),
                 variable_target: EvalCallerVariableTarget::Global,
@@ -622,10 +651,7 @@ impl FunctionIr {
     /// Whether this root of direct `eval` code sees a `with` object of its
     /// caller's.
     pub(in crate::engine::compiler) fn captures_with_object(&self) -> bool {
-        self.bindings.iter().any(|binding| {
-            binding.kind == BindingKind::WithObject
-                && matches!(binding.storage, BindingStorage::External(_))
-        })
+        self.external_with_object
     }
 
     pub(in crate::engine::compiler) fn add_synthetic_local(
@@ -779,12 +805,19 @@ impl FunctionIr {
     /// every function's IR until lowering, so growth slack would otherwise
     /// stay resident for the whole compilation.
     pub(in crate::engine::compiler) fn release_growth(&mut self) {
-        self.ops.shrink_to_fit();
-        self.operands.spans.shrink_to_fit();
-        self.constants.shrink_to_fit();
-        self.bindings.shrink_to_fit();
-        self.scopes.shrink_to_fit();
-        self.locals.shrink_to_fit();
+        /// The slack in bytes that costs less than moving the table.
+        const SLACK: usize = 512;
+        fn release<T>(table: &mut Vec<T>) {
+            if (table.capacity() - table.len()) * size_of::<T>() > SLACK {
+                table.shrink_to_fit();
+            }
+        }
+        release(&mut self.ops);
+        release(&mut self.operands.spans);
+        release(&mut self.constants);
+        release(&mut self.bindings);
+        release(&mut self.scopes);
+        release(&mut self.locals);
     }
 }
 

@@ -474,12 +474,17 @@ pub(super) fn lower_unlinked_tree(
             }
             .with_parameter_initializer(is_parameter_initializer);
         }
-        let scope_lifecycles = build_scope_lifecycles(
-            &function,
-            captured_locals
-                .get(function_id)
-                .ok_or_else(|| Error::internal("captured-local function is out of bounds"))?,
-        )?;
+        // A stub's code is only for its shape.
+        let scope_lifecycles = if lazy_function.is_some() {
+            Vec::new()
+        } else {
+            build_scope_lifecycles(
+                &function,
+                captured_locals
+                    .get(function_id)
+                    .ok_or_else(|| Error::internal("captured-local function is out of bounds"))?,
+            )?
+        };
         let parameter_environment_parts = function
             .parameter_scope
             .map(|_| {
@@ -517,7 +522,15 @@ pub(super) fn lower_unlinked_tree(
             })
             .transpose()?;
         let has_pattern_parameters = function.pattern_parameter_initialization;
-        let lowered_ops = lower_ops(function.ops, &scope_lifecycles, function.operands)?;
+        let lowered_ops = if lazy_function.is_some() {
+            LoweredOps {
+                code: vec![Instruction::PushNewTarget, Instruction::Return],
+                pc_sites: Vec::new(),
+                parameter_initialization_end: None,
+            }
+        } else {
+            lower_ops(function.ops, &scope_lifecycles, function.operands)?
+        };
         let parameter_initialization_end = lowered_ops.parameter_initialization_end;
         let parameter_pattern_end = has_pattern_parameters
             .then_some(parameter_initialization_end)
@@ -560,7 +573,11 @@ pub(super) fn lower_unlinked_tree(
                     .ok_or_else(|| Error::internal("child function was not lowered exactly once")),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let max_stack = lowered_max_stack(&code)?;
+        let max_stack = if lazy_function.is_some() {
+            1
+        } else {
+            lowered_max_stack(&code)?
+        };
         let metadata = FunctionMetadata {
             argument_count: u16::try_from(function.parameters.len())
                 .map_err(|_| Error::new(ErrorKind::JsInternal, "too many arguments"))?,

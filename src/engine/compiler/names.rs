@@ -14,6 +14,8 @@ use crate::engine::value::{JsString, JsStringError};
 pub(in crate::engine::compiler) struct NameId(u32);
 
 const RECENT_NAMES: usize = 256;
+/// Room for the names of a small script from the start.
+const EXPECTED_NAMES: usize = 100;
 
 #[derive(Debug)]
 pub(in crate::engine::compiler) struct NameTable {
@@ -28,7 +30,7 @@ impl NameTable {
     pub(in crate::engine::compiler) fn new() -> Self {
         Self {
             names: Vec::new(),
-            by_name: HashMap::new(),
+            by_name: HashMap::with_capacity(EXPECTED_NAMES),
             ascii_names: [None; 128],
             recent_names: [const { Cell::new(None) }; RECENT_NAMES],
             js_strings: Vec::new(),

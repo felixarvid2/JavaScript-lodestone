@@ -373,5 +373,20 @@ const DISPOSE_VALUE_LOCAL_NAME: &str = "<using-value>";
 // The thrown value of a `catch` with a pattern parameter.
 const CATCH_VALUE_LOCAL_NAME: &str = "<catch-value>";
 
+thread_local! {
+    /// The programs of the literals compiled last. A literal inside a lazy
+    /// function is checked when it is skipped and again when it is compiled.
+    static REGEXPS: std::cell::RefCell<oxide_regexp::ProgramCache> =
+        const { std::cell::RefCell::new(oxide_regexp::ProgramCache::new()) };
+}
+
+/// Compiles a regular-expression literal.
+fn compile_regexp(
+    pattern: &[u16],
+    flags: &[u16],
+) -> Result<std::rc::Rc<oxide_regexp::CompiledRegExp>, oxide_regexp::CompileError> {
+    REGEXPS.with_borrow_mut(|programs| programs.compile(pattern, flags))
+}
+
 #[cfg(test)]
 mod tests;

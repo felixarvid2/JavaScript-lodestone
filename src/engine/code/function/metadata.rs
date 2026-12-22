@@ -288,6 +288,16 @@ pub enum ClosureVariableKind {
     PrivateGetterSetter,
 }
 
+impl ClosureVariableKind {
+    /// Whether names are looked up in the binding's value at run time.
+    pub(crate) const fn is_environment_object(self) -> bool {
+        matches!(
+            self,
+            Self::EvalVariableObject | Self::ArgEvalVariableObject | Self::WithObject
+        )
+    }
+}
+
 impl ClosureVariableKind {}
 
 /// Runtime-independent closure metadata stored beside child bytecode.
