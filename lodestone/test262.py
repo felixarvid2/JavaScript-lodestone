@@ -143,20 +143,24 @@ def directory(name):
     return "/".join(name.split("/")[1:-1][:2])
 
 
-def check(current, baseline, deadlines=()):
+def retry(name):
+    """Whether a case stopped by the host's one-second deadline passes with a longer one."""
+    path, mode = name.rsplit(" ", 1)
+    case = next(case for variant, case in cases(Path(path)) if variant == mode)
+    return name, *execute({**case, "deadline": 10})
+
+
+def check(current, baseline, slow):
+    """`slow` are the cases that pass given more time: how fast this machine is decides whether
+    they meet the deadline, so here they count as passes. A wrong answer never does."""
     problems = []
-    # Only the named modes observed on both sides of the engine's wall-clock
-    # cutoff may vary. An assertion failure or a child timeout still counts.
-    variable = set(deadlines).intersection(baseline.get("variable_deadlines", []))
-    if variable:
-        print("Known script deadline variation:", sorted(variable))
-    adjustments = collections.Counter(directory(name) for name in variable)
+    adjustments = collections.Counter(directory(name) for name in slow)
     if current["revision"] != baseline["revision"] or current["files"] != baseline["files"]:
         problems.append("suite changed")
     for key in current["groups"].keys() | baseline["groups"].keys():
         new = collections.Counter(current["groups"].get(key, {}))
         old = collections.Counter(baseline["groups"].get(key, {}))
-        if (new.total() != old.total() or new["PASS"] < old["PASS"] - adjustments[key]
+        if (new.total() != old.total() or new["PASS"] + adjustments[key] < old["PASS"]
                 or new["CRASH"] > old["CRASH"] or new["TIMEOUT"] > old["TIMEOUT"]):
             problems.append(f"{key}: {dict(old)} -> {dict(new)}")
     for case in sorted(set(current.get("aborts", [])) - set(baseline.get("aborts", []))):
@@ -200,16 +204,18 @@ def main():
                 print(json.dumps([name, mode, status, reason]), file=out)
             if index % 2000 == 0:
                 print(index, total, flush=True)
-    print(len(paths), total)
+        print(len(paths), total, flush=True)
+        slow = set()
+        for name, status, reason in pool.imap_unordered(retry, sorted(deadlines)):
+            print("Past the deadline:", name, "passes in 10 s" if status == "PASS" else reason)
+            if status == "PASS":
+                slow.add(name)
     current = {"revision": REV, "files": len(paths), "groups": counts, "totals": total,
                "aborts": aborts}
     if args.record:
-        if args.baseline.exists():
-            old = json.loads(args.baseline.read_text())
-            current["variable_deadlines"] = old.get("variable_deadlines", [])
         args.baseline.write_text(json.dumps(current, sort_keys=True, indent=2) + "\n")
     else:
-        check(current, json.loads(args.baseline.read_text()), deadlines)
+        check(current, json.loads(args.baseline.read_text()), slow)
 
 
 if __name__ == "__main__":

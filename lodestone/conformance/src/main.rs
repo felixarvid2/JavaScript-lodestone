@@ -29,7 +29,8 @@ function print(s) {
 }
 "#;
 
-/// Wall-clock budget of one script, as Lodestone's `Limits::deadline`.
+/// Wall-clock budget of one script, as Lodestone's `Limits::deadline`. A
+/// request may ask for another, in seconds, as `deadline`.
 const DEADLINE: Duration = Duration::from_secs(1);
 const DEADLINE_ERROR: &str = "script deadline exceeded";
 const STACK: usize = 256 << 20;
@@ -171,13 +172,14 @@ struct Case {
     runtime: Runtime,
     context: Context,
     deadline: Rc<Cell<Instant>>,
+    budget: Duration,
 }
 
 impl Case {
     /// `can_block` is whether `Atomics.wait` may block the main agent (not
     /// under Test262's `CanBlockIsFalse`).
-    fn new(can_block: bool) -> Self {
-        let deadline = Rc::new(Cell::new(Instant::now() + DEADLINE));
+    fn new(can_block: bool, budget: Duration) -> Self {
+        let deadline = Rc::new(Cell::new(Instant::now() + budget));
         let runtime = Runtime::with_host(
             DeadlineHost(Rc::clone(&deadline)),
             RuntimeOptions::default(),
@@ -191,11 +193,12 @@ impl Case {
             runtime,
             context,
             deadline,
+            budget,
         }
     }
 
     fn arm(&self) {
-        self.deadline.set(Instant::now() + DEADLINE);
+        self.deadline.set(Instant::now() + self.budget);
     }
 
     fn string_property(&self, value: &Value, key: &str) -> Option<String> {
@@ -343,7 +346,10 @@ fn run(request: &Json) -> Result<(), String> {
     let phase = request["phase"].as_str().unwrap_or("");
     let expected = request["type"].as_str().unwrap_or("");
     let can_block = request["can_block"] != false;
-    let case = Case::new(can_block);
+    let budget = request["deadline"]
+        .as_u64()
+        .map_or(DEADLINE, Duration::from_secs);
+    let case = Case::new(can_block, budget);
     // Never execute a parse-negative test. Check early errors independently
     // of linking so a broken fixture cannot masquerade as a parser success.
     if matches!(phase, "parse" | "early" | "resolution") {
@@ -359,7 +365,7 @@ fn run(request: &Json) -> Result<(), String> {
     }
     // A parsed module stays registered under its name: the run uses a fresh
     // runtime so that the preflight cannot influence it.
-    let case = Case::new(can_block);
+    let case = Case::new(can_block, budget);
     let mut files = HashMap::new();
     if let Some(fixtures) = request["files"].as_object() {
         for (name, body) in fixtures {
