@@ -1,0 +1,5 @@
+7 <- let x = eval("if (true) function x() {} 7"); return x
+1 <- let x = 1; eval("{ function x() {} }"); return x
+1 <- { let x = 1; eval("if (true) function x() {}"); return x }
+1 <- let x = 1; eval("let y = 2; eval(\"{ function x() {} function y() {} }\")"); return x
+function <- { let x = 1 } eval("{ function x() {} }"); return typeof x
