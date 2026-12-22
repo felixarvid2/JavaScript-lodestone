@@ -1,5 +1,9 @@
 # Test262 baseline
 
+The figures here are upstream's at the import, measured in its own scope. What the engine
+passes today, over the whole suite and with Lodestone's method, is in
+[`lodestone/test262.json`](../lodestone/test262.json); `lodestone/test262.py` measures it.
+
 Test262 is the primary broad conformance signal for quickjs-oxide. The suite
 revision and the authenticated QuickJS 2026-06-04 patch and configuration are
 pinned in [`compat/upstream.toml`](../compat/upstream.toml) and mirrored by
