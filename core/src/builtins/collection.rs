@@ -21,6 +21,7 @@ use crate::heap::object::{InternalData, InternalTag, ObjectKind};
 use crate::heap::table::Table;
 use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::value::{Kind, ObjectId, Value};
+use crate::vm::iter::Stepped;
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
 use crate::vm::{Cx, Throw, error, iter, ops};
@@ -596,8 +597,17 @@ fn iterator_next(cx: &mut Cx<'_>, site: &CallSite, tag: InternalTag) -> Result<V
             return Err(error::object_expected(cx, class));
         }
     };
+    step_collection(cx, iterator, tag)?.into_result(cx)
+}
+
+/// One step of map or set iterator `iterator`. The value is unrooted.
+pub(crate) fn step_collection(
+    cx: &mut Cx<'_>,
+    iterator: ObjectId,
+    tag: InternalTag,
+) -> Result<Stepped, Throw> {
     let Some(object) = cx.heap.internal_slot(iterator, 0).as_object() else {
-        return iter::result_object(cx, Value::UNDEFINED, true);
+        return Ok(Stepped::Done(Value::UNDEFINED));
     };
     let InternalData::Cursor(cursor) = &cx.heap.internal(iterator).data else {
         unreachable!("a collection iterator");
@@ -606,7 +616,7 @@ fn iterator_next(cx: &mut Cx<'_>, site: &CallSite, tag: InternalTag) -> Result<V
     let Some((key, value)) = cx.heap.table_next(object, &cursor) else {
         cx.heap.set_internal_slot(iterator, 0, Value::UNDEFINED);
         cx.heap.internal_mut(iterator).data = InternalData::None;
-        return iter::result_object(cx, Value::UNDEFINED, true);
+        return Ok(Stepped::Done(Value::UNDEFINED));
     };
     let kind = cx.heap.internal_slot(iterator, 1).as_int32().unwrap();
     let result = match kind {
@@ -624,7 +634,7 @@ fn iterator_next(cx: &mut Cx<'_>, site: &CallSite, tag: InternalTag) -> Result<V
             Value::object(internal::array_from_list(cx, &[key, second])?)
         }
     };
-    iter::result_object(cx, result, false)
+    Ok(Stepped::Value(result))
 }
 
 pub(super) fn map_iterator_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {

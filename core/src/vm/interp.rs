@@ -337,11 +337,6 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             return property::define_accessor(cx, object, insn.key(), function, setter, flags);
         }
         Opcode::NewSpill => (insn.a, new_spill(cx, insn.imm)?),
-        Opcode::ClearCell => {
-            let cell = cell(reg(cx, insn.a));
-            cx.heap.scope_set(cell, 0, 0, Value::EMPTY);
-            return Ok(());
-        }
         Opcode::LoadSlot => {
             let spill = cell(reg(cx, insn.b));
             (insn.a, cx.heap.scope_get(spill, 0, insn.imm))
@@ -474,11 +469,16 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
                 "'",
             ));
         }
-        Opcode::ImportCall => {
+        Opcode::ImportCall | Opcode::ImportDefer | Opcode::ImportSource => {
             let (specifier, options) = (reg(cx, insn.b), reg(cx, insn.c));
+            let phase = match insn.op {
+                Opcode::ImportDefer => super::module::ImportPhase::Defer,
+                Opcode::ImportSource => super::module::ImportPhase::Source,
+                _ => super::module::ImportPhase::Evaluation,
+            };
             (
                 insn.a,
-                super::module::import(cx, frame.function, specifier, options)?,
+                super::module::import(cx, frame.function, specifier, options, phase)?,
             )
         }
         Opcode::ConcatN => {
@@ -899,12 +899,23 @@ fn call_exotic(
 ) -> Result<Value, Throw> {
     let end = (at + 1 + argc) as u32;
     cx.heap.vm.top = cx.heap.vm.top.max(end);
-    let args: Vec<Value> = cx.heap.vm.registers[at + 1..at + 1 + argc].to_vec();
     if construct {
-        super::construct(cx, function, &args, new_target)
-    } else {
-        super::call(cx, function, this, &args)
+        let args: Vec<Value> = cx.heap.vm.registers[at + 1..at + 1 + argc].to_vec();
+        return super::construct(cx, function, &args, new_target);
     }
+    let base = cx.heap.vm.top as usize;
+    let end = base + 1 + argc;
+    if !cx.heap.vm.reserve(end) {
+        return Err(error::stack_overflow(cx));
+    }
+    let saved_top = cx.heap.vm.top;
+    let registers = &mut cx.heap.vm.registers;
+    registers[base] = this;
+    registers.copy_within(at + 1..at + 1 + argc, base + 1);
+    cx.heap.vm.top = end as u32;
+    let result = call_from_rust(cx, function, base, argc);
+    cx.heap.vm.top = saved_top;
+    result
 }
 
 /// How entering a bytecode callee from the loop ended.
@@ -1067,12 +1078,24 @@ fn call_exotic_from_rust(
             if !cx.heap.vm.enter_native() {
                 return Err(error::stack_overflow(cx));
             }
-            let internal = cx.heap.internal(object);
-            let target = internal.slots[0];
-            let bound_this = internal.slots[1];
-            let mut args = internal.slots[2..].to_vec();
-            args.extend_from_slice(&cx.heap.vm.registers[base + 1..base + 1 + argc]);
-            let result = super::call(cx, target, bound_this, &args);
+            // The window is this call's own, at the top of the register file:
+            // the bound arguments go in before the others.
+            let bound = cx.heap.internal(object).slots.len() - 2;
+            let end = base + 1 + bound + argc;
+            let result = if cx.heap.vm.reserve(end) {
+                let heap = &mut *cx.heap;
+                let payload = heap.objects.get(object.index()).payload;
+                let slots = &heap.payloads.internals.get(payload).slots;
+                let registers = &mut heap.vm.registers;
+                registers.copy_within(base + 1..base + 1 + argc, base + 1 + bound);
+                registers[base] = slots[1];
+                registers[base + 1..base + 1 + bound].copy_from_slice(&slots[2..]);
+                let target = slots[0];
+                heap.vm.top = end as u32;
+                call_from_rust(cx, target, base, bound + argc)
+            } else {
+                Err(error::stack_overflow(cx))
+            };
             cx.heap.vm.leave_native();
             result
         }
@@ -3079,7 +3102,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     Opcode::DefineGetter
                     | Opcode::DefineSetter
                     | Opcode::NewSpill
-                    | Opcode::ClearCell
                     | Opcode::LoadSlot
                     | Opcode::StoreSlot
                     | Opcode::NewArguments
@@ -3103,6 +3125,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::ThrowType
                     | Opcode::ThrowReference
                     | Opcode::ImportCall
+                    | Opcode::ImportDefer
+                    | Opcode::ImportSource
                     | Opcode::ConcatN
                     | Opcode::HasBinding
                     | Opcode::DeleteBinding

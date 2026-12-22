@@ -427,7 +427,7 @@ pub(crate) fn to_string(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
     let names = &cx.realm.names;
     match value.kind() {
         Kind::String => Ok(value),
-        Kind::Int32 => alloc_text(cx, &value.as_int32().unwrap().to_string()),
+        Kind::Int32 => alloc_text(cx, int32_digits(value.as_int32().unwrap(), &mut [0; 11])),
         Kind::Number => alloc_text(cx, &number::to_string(value.as_f64().unwrap())),
         Kind::Bool => Ok(Value::string(if value == Value::TRUE {
             names.true_
@@ -452,6 +452,25 @@ pub(crate) fn to_string(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
             to_string(cx, primitive)
         }
     }
+}
+
+/// The decimal digits of `value`, written at the end of `buffer`.
+pub(crate) fn int32_digits(value: i32, buffer: &mut [u8; 11]) -> &str {
+    let mut left = value.unsigned_abs();
+    let mut at = buffer.len();
+    loop {
+        at -= 1;
+        buffer[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        at -= 1;
+        buffer[at] = b'-';
+    }
+    core::str::from_utf8(&buffer[at..]).expect("ASCII digits")
 }
 
 /// `ToString` as Rust text.

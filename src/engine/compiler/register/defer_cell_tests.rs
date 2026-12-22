@@ -39,7 +39,6 @@ fn optional_callbacks_box_only_after_each_branch() {
                 op,
                 Opcode::JFalse
                     | Opcode::NewCellEmpty
-                    | Opcode::ClearCell
                     | Opcode::NewCell
                     | Opcode::StoreCell
                     | Opcode::MakeClosure
@@ -151,8 +150,8 @@ fn switch_entry_can_skip_an_initializer_but_still_capture_the_binding() {
 }
 
 #[test]
-fn loops_handlers_and_eval_keep_eager_cells() {
-    for (source, result) in [
+fn loops_and_handlers_box_at_the_initializer_and_eval_does_not() {
+    for (source, result, eager) in [
         (
             "function f(n) {
             var a = [];
@@ -160,19 +159,26 @@ fn loops_handlers_and_eval_keep_eager_cells() {
             return a[0]() + a[1]();
          } print(f(2));",
             "3\n",
+            false,
         ),
         (
             "function f() {
             try { let x = 7; throw () => x; } catch (e) { return e(); }
          } print(f());",
             "7\n",
+            false,
         ),
         (
             "function f() { eval(2); let x = 3; return () => x; } print(f()());",
             "3\n",
+            true,
         ),
     ] {
-        assert!(ops(source).contains(&Opcode::NewCellEmpty), "{source}");
+        assert_eq!(
+            ops(source).contains(&Opcode::NewCellEmpty),
+            eager,
+            "{source}"
+        );
         assert_eq!(run_on_core(source), result);
     }
 }

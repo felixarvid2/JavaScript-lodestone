@@ -116,11 +116,23 @@ pub(crate) struct LazyFunction {
     stub: LazyStub,
     /// The stub's captures; `None` for a global, read by its name.
     captures: Box<[Option<EvalRootBinding<JsString>>]>,
+    /// Which captures are initialized wherever the function is created, set
+    /// when the code around it is lowered.
+    initialized: OnceCell<Box<[bool]>>,
 }
 
 impl LazyFunction {
     pub(crate) fn length(&self) -> u16 {
         self.stub.length
+    }
+
+    pub(crate) fn set_initialized(&self, captures: &[bool]) {
+        // Lowering the tree again finds the same.
+        let _ = self.initialized.set(captures.into());
+    }
+
+    pub(crate) fn initialized(&self) -> &[bool] {
+        self.initialized.get().map_or(&[], |captures| captures)
     }
 }
 
@@ -395,6 +407,7 @@ pub(super) fn lazy_function(
         shared: Rc::clone(shared),
         stub,
         captures,
+        initialized: OnceCell::new(),
     }))
 }
 

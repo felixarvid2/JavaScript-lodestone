@@ -23,7 +23,7 @@
 //! frame that may use the binding again needs a fresh copy.
 
 mod analysis;
-mod defer_cell;
+mod binding_flow;
 #[cfg(test)]
 mod defer_cell_tests;
 #[cfg(test)]
@@ -35,11 +35,11 @@ mod tests;
 #[cfg(test)]
 mod window_tests;
 
-mod dead_close;
 #[cfg(test)]
 mod dead_close_tests;
 pub(crate) mod eval_environment;
 
+use oxide_core::vm::module::ImportPhase;
 use oxide_core::{FxHashMap, FxHashSet};
 use std::fmt;
 
@@ -52,7 +52,7 @@ use oxide_core::vm::compile::Compiler;
 use oxide_core::{HeapError, ObjectId, PropertyKey, Runtime, StringId, Value as CoreValue};
 
 use self::analysis::{Analysis, analyze_into};
-use self::defer_cell::DeferredCells;
+use self::binding_flow::BindingFlow;
 use crate::engine::code::bytecode::{
     ApplyKind, ArgumentsKind, DefineMethodKind, DynamicEnvironmentSource, EvalVariableSource,
     Instruction, IteratorCallKind, PrivateNameSource, WithObjectSource,
@@ -139,7 +139,7 @@ pub(crate) fn lower_script_into(
     let mark = runtime.heap_mut().roots().mark();
     let result = (|| {
         let mut constants = FxHashMap::default();
-        let root = lower_tree(runtime, &mut tree, script, None, None, &mut constants)?;
+        let root = lower_tree(runtime, &mut tree, script, None, None, &[], &mut constants)?;
         let order = runtime.units().tree(root);
         let tables: Vec<&[CoreValue]> = order.iter().map(|id| constants[id].as_slice()).collect();
         let function = runtime.instantiate(root, &tables)?;
@@ -150,11 +150,12 @@ pub(crate) fn lower_script_into(
 }
 
 /// Lowers the only child of `root`, the function `stub` stands for, and
-/// instantiates it.
+/// instantiates it. `initialized` says which of its captures always are.
 pub(crate) fn lower_lazy_into(
     runtime: &mut Compiler<'_>,
     root: &UnlinkedFunction,
     stub: &CodeUnit,
+    initialized: &[bool],
 ) -> Result<ObjectId, LowerError> {
     let function = root
         .constants()
@@ -174,7 +175,15 @@ pub(crate) fn lower_lazy_into(
         let mut constants = FxHashMap::default();
         // Its captures are its stub's, so nothing reads the layout.
         let parent = Some(Layout::EMPTY);
-        let root = lower_tree(runtime, &mut tree, function, parent, None, &mut constants)?;
+        let root = lower_tree(
+            runtime,
+            &mut tree,
+            function,
+            parent,
+            None,
+            initialized,
+            &mut constants,
+        )?;
         let order = runtime.units().tree(root);
         let tables: Vec<&[CoreValue]> = order.iter().map(|id| constants[id].as_slice()).collect();
         Ok(runtime.instantiate(root, &tables)?)
@@ -200,6 +209,7 @@ pub(crate) fn module_requests(
         .iter()
         .map(|request| oxide_core::vm::module::ModuleRequest {
             specifier: text(&request.specifier),
+            phase: request.phase,
             attributes: request
                 .attributes
                 .effective()
@@ -317,11 +327,10 @@ pub(crate) fn lower_module_tree_into(
 #[cfg(feature = "test262-host")]
 pub(crate) fn tree_has_import_call(units: oxide_core::Units<'_>, root: CodeUnitId) -> bool {
     units.tree(root).into_iter().any(|unit| {
-        units
-            .get(unit)
-            .code
-            .iter()
-            .any(|insn| insn.op == oxide_core::bytecode::Opcode::ImportCall)
+        units.get(unit).code.iter().any(|insn| {
+            use oxide_core::bytecode::Opcode::{ImportCall, ImportDefer, ImportSource};
+            matches!(insn.op, ImportCall | ImportDefer | ImportSource)
+        })
     })
 }
 
@@ -369,30 +378,37 @@ fn lower_tree(
     function: &UnlinkedFunction,
     parent: Option<Layout>,
     inferred: Option<&JsString>,
+    captures: &[bool],
     constants: &mut FxHashMap<CodeUnitId, Vec<CoreValue>>,
 ) -> Result<CodeUnitId, LowerError> {
     let stub = tree.stub.take();
     let mut analysis = tree.analyses.pop().unwrap_or_default();
     analyze_into(function.code(), &mut analysis, &mut tree.analysis_scratch)?;
     let layout = Layout::of(function, &analysis)?;
+    let flow = BindingFlow::plan(function, &analysis, captures);
     let names = inferred_names(function, &analysis);
     let mut children = Vec::new();
     for (index, constant) in function.constants().iter().enumerate() {
         if let Some(child) = constant.as_child() {
             let name = names.get(index).copied().flatten();
+            let captures = flow.child_captures(index).unwrap_or_default();
+            if let Some(lazy) = child.lazy() {
+                lazy.set_initialized(captures);
+            }
             children.push(lower_tree(
                 runtime,
                 tree,
                 child,
                 Some(layout),
                 name,
+                captures,
                 constants,
             )?);
         }
     }
     let named = names.iter().map(Option::is_some).collect();
     let (mut unit, pool) = lower_function(
-        runtime, tree, function, analysis, layout, parent, children, inferred, named,
+        runtime, tree, function, analysis, flow, layout, parent, children, inferred, named,
     )?;
     if let Some(stub) = stub {
         unit.captures = stub.captures;
@@ -468,6 +484,7 @@ fn lower_function(
     tree: &mut TreeCache,
     function: &UnlinkedFunction,
     analysis: Analysis,
+    flow: BindingFlow,
     layout: Layout,
     parent: Option<Layout>,
     children: Vec<CodeUnitId>,
@@ -475,7 +492,7 @@ fn lower_function(
     named: Vec<bool>,
 ) -> Result<(CodeUnit, Vec<CoreValue>), LowerError> {
     let is_script = parent.is_none() && !function.metadata().is_module;
-    let mut lowerer = Lowerer::new(runtime, tree, function, analysis, layout, is_script)?;
+    let mut lowerer = Lowerer::new(runtime, tree, function, analysis, flow, layout, is_script)?;
     lowerer.inferred_name = inferred.cloned();
     lowerer.named_children = named;
     lowerer.prologue()?;
@@ -790,7 +807,7 @@ fn unsupported_instruction(instruction: &Instruction) -> LowerError {
         | I::PutSuperValue => "classes",
         I::CopyDataProperties | I::CopyDataPropertiesExcluded { .. } => "object spread",
         I::ForInStart | I::ForInNext => "for-in",
-        I::Import => "modules",
+        I::Import(_) => "modules",
         _ => {
             let text = format!("{instruction:?}");
             let end = text.find(['(', ' ', '{']).unwrap_or(text.len());
@@ -862,7 +879,8 @@ struct Lowerer<'a, 'c> {
     layout: Layout,
     captured_arguments: Vec<bool>,
     captured_locals: Vec<bool>,
-    deferred_cells: DeferredCells,
+    /// Where the lexical bindings are initialized and their cells needed.
+    flow: BindingFlow,
     /// Register PC of each stack PC that starts a label.
     labels: Vec<Option<u32>>,
     /// Jumps to patch: register PC, stack target.
@@ -907,8 +925,6 @@ struct Lowerer<'a, 'c> {
     /// The children whose units carry the name the `SetName` after their
     /// `FClosure` gives: that `SetName` emits nothing.
     named_children: Vec<bool>,
-    /// Computed at the first captured close, consumed in stack PC order.
-    dead_closes: Option<Vec<usize>>,
 }
 
 impl<'a, 'c> Lowerer<'a, 'c> {
@@ -917,6 +933,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         tree: &'a mut TreeCache,
         function: &'a UnlinkedFunction,
         analysis: Analysis,
+        flow: BindingFlow,
         layout: Layout,
         is_script: bool,
     ) -> Result<Self, LowerError> {
@@ -991,7 +1008,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             temp_base: layout.temp_base,
             layout,
             captured_arguments,
-            deferred_cells: DeferredCells::plan(function, &captured_locals, &analysis),
+            flow,
             captured_locals,
             labels,
             fixups,
@@ -1002,7 +1019,6 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             store_stubs: Vec::new(),
             inferred_name: None,
             named_children: Vec::new(),
-            dead_closes: None,
             pc: 0,
             last_dest: None,
             checked: FxHashSet::default(),
@@ -1752,7 +1768,12 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             let register = self.local_register(local as u16);
             let lexical = self.function.local_definitions()[local].is_lexical;
             match (self.captured_locals[local], lexical) {
-                (true, true) if self.deferred_cells.contains(local as u16) => continue,
+                (_, true)
+                    if self.flow.starts_at_initializer(local as u16)
+                        || self.flow.is_reset(local as u16) =>
+                {
+                    continue;
+                }
                 (true, true) => {
                     self.on_local(register, false, true, |b, a| b.a(Opcode::NewCellEmpty, a))?
                 }
@@ -1936,8 +1957,11 @@ impl<'a, 'c> Lowerer<'a, 'c> {
 
             // ---- locals and parameters ----
             I::GetLocal(local) => self.get_local(local, false)?,
-            I::GetLocalCheck(local) => self.get_local(local, true)?,
-            I::InitializeLocal(local) if self.deferred_cells.contains(local) => {
+            I::GetLocalCheck(local) => self.get_local(local, !self.flow.is_proven(pc))?,
+            I::InitializeLocal(local)
+                if self.captured_locals[local as usize]
+                    && self.flow.starts_at_initializer(local) =>
+            {
                 // This is the first use of the binding. Its value is rooted
                 // in the source register until NewCell writes its result.
                 let register = self.local_register(local);
@@ -1950,33 +1974,29 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 self.put_local(local, false, false)?
             }
             I::SetLocal(local) => self.put_local(local, true, false)?,
-            I::PutLocalCheck(local) => self.put_local(local, false, true)?,
-            I::SetLocalCheck(local) => self.put_local(local, true, true)?,
-            I::SetLocalUninitialized(local) if self.deferred_cells.contains(local) => {}
+            I::PutLocalCheck(local) => self.put_local(local, false, !self.flow.is_proven(pc))?,
+            I::SetLocalCheck(local) => self.put_local(local, true, !self.flow.is_proven(pc))?,
+            I::SetLocalUninitialized(local) if self.flow.starts_at_initializer(local) => {
+                let register = self.local_register(local);
+                self.checked.remove(&register);
+            }
             I::SetLocalUninitialized(local) => {
                 let register = self.local_register(local);
                 self.spill_aliases(register)?;
                 self.checked.remove(&register);
-                // QuickJS's `set_loc_uninitialized` resets the slot a closure
-                // may already hold (a hoisted function's capture); a fresh
-                // binding comes from `close_loc`.
-                if self.captured_locals[local as usize] {
-                    self.on_local(register, true, false, |b, a| b.a(Opcode::ClearCell, a))?;
+                // A new binding: a closure may still hold the last one, whose
+                // scope an exception can have left without its `CloseLocal`.
+                let empty = if self.captured_locals[local as usize] {
+                    Opcode::NewCellEmpty
                 } else {
-                    self.on_local(register, false, true, |b, a| b.a(Opcode::LoadEmpty, a))?;
-                }
+                    Opcode::LoadEmpty
+                };
+                self.on_local(register, false, true, |b, a| b.a(empty, a))?;
             }
             I::CloseLocal(local) => {
-                let closes = self
-                    .dead_closes
-                    .get_or_insert_with(|| dead_close::find(self.function, &self.analysis, pc));
-                let dead = closes.last() == Some(&pc);
-                if dead {
-                    closes.pop();
-                }
                 if self.captured_locals[local as usize] {
                     let register = self.local_register(local);
-                    if dead {
+                    if self.flow.is_dead_close(pc) {
                         // The stack takes values from cells, never aliases
                         // their registers. Drop only the frame's reference.
                         self.on_local(register, false, true, |b, a| b.a(Opcode::LoadUndefined, a))?;
@@ -2004,7 +2024,8 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             I::GetVarRef(closure) => self.load_captured(closure)?,
             I::GetVarRefCheck(closure) => {
                 self.load_captured(closure)?;
-                if self.checked.insert(CAPTURE_BIT | u32::from(closure)) {
+                if !self.flow.is_proven(pc) && self.checked.insert(CAPTURE_BIT | u32::from(closure))
+                {
                     let name = self.closure_key(closure)?;
                     let value = self.operand(self.stack.len() - 1)?;
                     self.emit(|b| b.a_key(Opcode::CheckInit, value, name));
@@ -2015,7 +2036,9 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
             I::SetVarRef(closure) => self.store_captured(closure, true)?,
             I::PutVarRefCheck(closure) => {
-                self.check_captured_init(closure)?;
+                if !self.flow.is_proven(pc) {
+                    self.check_captured_init(closure)?;
+                }
                 self.store_captured(closure, false)?;
             }
 
@@ -2301,10 +2324,15 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let (_, [value]) = self.pop_operands::<1>()?;
                 self.emit(|b| b.a(Opcode::Throw, value));
             }
-            I::Import => {
+            I::Import(phase) => {
+                let op = match phase {
+                    ImportPhase::Evaluation => Opcode::ImportCall,
+                    ImportPhase::Defer => Opcode::ImportDefer,
+                    ImportPhase::Source => Opcode::ImportSource,
+                };
                 let (_, [specifier, options]) = self.pop_operands::<2>()?;
                 let dst = self.result_register()?;
-                let at = self.emit(|b| b.abc(Opcode::ImportCall, dst, specifier, options));
+                let at = self.emit(|b| b.abc(op, dst, specifier, options));
                 self.push_result(at)?;
             }
             I::InitializeModuleImportCollision(closure) => self.store_captured(closure, false)?,

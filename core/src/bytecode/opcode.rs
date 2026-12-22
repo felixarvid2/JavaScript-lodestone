@@ -496,9 +496,6 @@ opcodes! {
     /// `a = ToPropertyKey(b)` for the base `c` of a compound assignment: a
     /// `null` or `undefined` base throws first.
     ToPropertyKeyOf: ABC,
-    /// Puts the cell in `a` back in the TDZ (a lexical scope entered again):
-    /// closures already holding it see the new binding state.
-    ClearCell: A,
     /// `a = b + (b + 1) + … + (b + imm - 1)`, a chain of `+` from the left
     /// whose string concatenations join once; past the first two, the
     /// operands are primitive constants.
@@ -543,6 +540,10 @@ opcodes! {
     /// compiles the function, puts its unit in the stub's place and enters
     /// it with the call's own window.
     CompileLazy: None,
+    /// `ImportCall` for `import.defer(b, c)`.
+    ImportDefer: ABC,
+    /// `ImportCall` for `import.source(b, c)`.
+    ImportSource: ABC,
 }
 
 /// The forms of [`Opcode::Dispose`].

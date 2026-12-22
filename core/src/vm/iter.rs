@@ -118,6 +118,60 @@ pub(crate) fn direct(cx: &mut Cx<'_>, iterator: Value) -> Result<Iter, Throw> {
     Ok(Iter::Protocol { iterator, next })
 }
 
+/// What the `next` of an intrinsic iterator came to, before
+/// [`Stepped::into_result`] makes the result object of it.
+pub(crate) enum Stepped {
+    Value(Value),
+    /// Finished, with a generator's return value.
+    Done(Value),
+    /// The delegate's own result object, from a `yield*`.
+    Result(Value),
+}
+
+impl Stepped {
+    /// The object `next` returns.
+    pub(crate) fn into_result(self, cx: &mut Cx<'_>) -> Result<Value, Throw> {
+        match self {
+            Stepped::Value(value) => result_object(cx, value, false),
+            Stepped::Done(value) => result_object(cx, value, true),
+            Stepped::Result(result) => Ok(result),
+        }
+    }
+}
+
+/// Steps an iterator whose `next` is the running realm's intrinsic one
+/// without the result object, which nothing could observe: `value` and
+/// `done` would be its own data properties. `None` for any other iterator.
+fn native_step(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Option<Result<Stepped, Throw>> {
+    use crate::builtins::{self, Native};
+    use crate::heap::object::InternalTag;
+    let object = iterator.as_object()?;
+    let next = next.as_object()?;
+    let tag = cx.heap.internal_tag(object);
+    let native = match tag {
+        InternalTag::Generator => Native::GeneratorNext,
+        InternalTag::ArrayIterator => Native::ArrayIteratorNext,
+        InternalTag::StringIterator => Native::StringIteratorNext,
+        InternalTag::MapIterator => Native::MapIteratorNext,
+        InternalTag::SetIterator => Native::SetIteratorNext,
+        _ => return None,
+    };
+    if cx.heap.object_kind(next) != ObjectKind::Function
+        || !cx.heap.is_current_native(next, native.index())
+    {
+        return None;
+    }
+    let mark = cx.heap.roots().mark();
+    let stepped = match tag {
+        InternalTag::Generator => builtins::step_generator(cx, object),
+        InternalTag::ArrayIterator => builtins::step_array(cx, object),
+        InternalTag::StringIterator => builtins::step_string(cx, object),
+        _ => builtins::step_collection(cx, object, tag),
+    };
+    cx.heap.roots().truncate(mark);
+    Some(stepped)
+}
+
 /// `IteratorStepValue`: the next value, or `None` when done. The value is
 /// unrooted.
 pub(crate) fn step(cx: &mut Cx<'_>, iter: &mut Iter) -> Result<Option<Value>, Throw> {
@@ -141,7 +195,14 @@ pub(crate) fn step(cx: &mut Cx<'_>, iter: &mut Iter) -> Result<Option<Value>, Th
             Ok(Some(value))
         }
         Iter::Protocol { iterator, next } => {
-            let result = super::call_next(cx, *next, *iterator)?;
+            let result = match native_step(cx, *iterator, *next) {
+                Some(stepped) => match stepped? {
+                    Stepped::Value(value) => return Ok(Some(value)),
+                    Stepped::Done(_) => return Ok(None),
+                    Stepped::Result(result) => result,
+                },
+                None => super::call_next(cx, *next, *iterator)?,
+            };
             let Some(result) = result.as_object() else {
                 return Err(error::type_error(cx, "iterator must return an object"));
             };

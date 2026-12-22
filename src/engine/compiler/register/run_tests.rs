@@ -249,6 +249,8 @@ const NOT_EMITTED: &[Opcode] = &[
     // `import()` needs the module host, which the corpus's scripts run
     // without; Test262's dynamic-import tests run it.
     Opcode::ImportCall,
+    Opcode::ImportDefer,
+    Opcode::ImportSource,
     // The start of a function compiled when it is called, which only the
     // embedding API's entry points make: `tests/lazy_functions.rs` runs it.
     Opcode::CompileLazy,
@@ -409,6 +411,7 @@ fn census(script: &crate::engine::code::function::UnlinkedFunction) -> Census {
                 &mut super::TreeCache::default(),
                 function,
                 analysis,
+                Default::default(),
                 layout,
                 *parent,
                 children,

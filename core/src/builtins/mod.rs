@@ -30,6 +30,7 @@ mod generator;
 mod global;
 mod iterator;
 mod iterator_helpers;
+mod iterator_zip;
 mod json;
 mod math;
 mod number;
@@ -38,6 +39,7 @@ mod promise;
 mod proxy;
 mod reflect;
 mod regexp;
+mod regexp_legacy;
 mod species;
 mod string;
 mod symbol;
@@ -87,6 +89,7 @@ impl Native {
                 | Native::AsyncFromSyncCloseRejected
                 | Native::ModuleAsyncRejected
                 | Native::ModuleImportRejected
+                | Native::ModuleDeferFulfilled
         )
     }
 }
@@ -399,6 +402,13 @@ natives! {
 
     RegExpConstructor => regexp::constructor, "RegExp", 2, constructor;
     RegExpEscape => regexp::escape, "escape", 1;
+    RegExpLegacyInput => regexp_legacy::input, "input", 0;
+    RegExpLegacySetInput => regexp_legacy::set_input, "input", 1;
+    RegExpLegacyLastMatch => regexp_legacy::last_match_text, "lastMatch", 0;
+    RegExpLegacyLastParen => regexp_legacy::last_paren, "lastParen", 0;
+    RegExpLegacyLeftContext => regexp_legacy::left_context, "leftContext", 0;
+    RegExpLegacyRightContext => regexp_legacy::right_context, "rightContext", 0;
+    RegExpLegacyParen => regexp_legacy::paren, "paren", 0;
     RegExpCompile => regexp::compile, "compile", 2;
     RegExpExec => regexp::exec, "exec", 1;
     RegExpTest => regexp::test, "test", 1;
@@ -453,6 +463,8 @@ natives! {
     PromiseTry => promise::try_, "try", 1;
     PromiseAll => promise::all, "all", 1;
     PromiseAllSettled => promise::all_settled, "allSettled", 1;
+    PromiseAllKeyed => promise::all_keyed, "allKeyed", 1;
+    PromiseAllSettledKeyed => promise::all_settled_keyed, "allSettledKeyed", 1;
     PromiseAny => promise::any, "any", 1;
     PromiseRace => promise::race, "race", 1;
     PromiseAllResolveElement => promise::all_resolve_element, "", 1;
@@ -622,6 +634,12 @@ natives! {
     IteratorSome => iterator_helpers::some, "some", 1;
     IteratorReduce => iterator_helpers::reduce, "reduce", 1;
     IteratorToArray => iterator_helpers::to_array, "toArray", 0;
+    IteratorIncludes => iterator_helpers::includes, "includes", 1;
+    IteratorJoin => iterator_helpers::join, "join", 1;
+    IteratorChunks => iterator_helpers::chunks, "chunks", 1;
+    IteratorWindows => iterator_helpers::windows, "windows", 1;
+    IteratorZip => iterator_zip::zip, "zip", 1;
+    IteratorZipKeyed => iterator_zip::zip_keyed, "zipKeyed", 1;
     IteratorHelperNext => iterator_helpers::helper_next, "next", 0;
     IteratorHelperReturn => iterator_helpers::helper_return, "return", 0;
 
@@ -736,6 +754,7 @@ natives! {
     AtomicsWait => atomics::wait, "wait", 4;
     AtomicsXor => atomics::xor, "xor", 3;
     AtomicsPause => atomics::pause, "pause", 0;
+    AtomicsWaitAsync => atomics::wait_async, "waitAsync", 4;
 
     AgentStart => agent::start, "start", 1;
     AgentBroadcast => agent::broadcast, "broadcast", 2;
@@ -751,6 +770,7 @@ natives! {
     ModuleImportFulfilled => crate::vm::module::module_import_fulfilled, "", 1;
     ModuleImportJob => crate::vm::module::module_import_job, "", 0;
     ModuleImportRejected => crate::vm::module::module_import_rejected, "", 1;
+    ModuleDeferFulfilled => crate::vm::module::module_defer_fulfilled, "", 1;
 
     Test262CreateRealm => test262::create_realm, "createRealm", 0;
     Test262Gc => test262::gc, "gc", 0;
@@ -1512,11 +1532,14 @@ pub(crate) fn detach_array_buffer(cx: &mut Cx<'_>, site: CallSite) -> Result<Val
     Ok(Value::UNDEFINED)
 }
 
+pub(crate) use atomics::settle_async_waits;
 pub(crate) use bigint::to_bigint;
 pub(crate) use buffer::detach as detach_buffer;
 pub(crate) use buffer::{new_array_buffer, new_static_array_buffer};
+pub(crate) use collection::step_collection;
 pub(crate) use date::iso_string as date_iso_string;
-pub(crate) use generator::async_from_sync_iterator;
+pub(crate) use generator::{async_from_sync_iterator, step_generator};
+pub(crate) use iterator::{step_array, step_string};
 pub(crate) use json::json_module_text;
 pub(crate) use regexp::RegExpFlagCache;
 

@@ -825,7 +825,7 @@ fn joined_room(
     error::tick_n(cx, more >> 8)
 }
 
-fn append_units(
+pub(crate) fn append_units(
     cx: &mut Cx<'_>,
     joined: &mut Vec<u16>,
     units: &[u16],
@@ -836,7 +836,11 @@ fn append_units(
     Ok(())
 }
 
-fn append_string(cx: &mut Cx<'_>, joined: &mut Vec<u16>, string: StringId) -> Result<(), Throw> {
+pub(crate) fn append_string(
+    cx: &mut Cx<'_>,
+    joined: &mut Vec<u16>,
+    string: StringId,
+) -> Result<(), Throw> {
     let length = cx.heap.string_len(string);
     joined_room(cx, joined, length, &[Value::string(string)])?;
     joined.extend(cx.heap.string(string).repr().units());

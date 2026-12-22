@@ -24,7 +24,7 @@ use alloc::{format, string::ToString, vec::Vec};
 use super::arguments;
 use super::error::{self, ErrorKind};
 use super::ops;
-use super::property::{self, length_value};
+use super::property::{self, Lookup, length_value};
 use super::proxy;
 use super::{Cx, Throw, module, typed};
 use crate::heap::atom::{KeyKind, PropertyKey};
@@ -205,13 +205,16 @@ pub(crate) fn get_own_attributes(
                 .map(|value| Descriptor::data(value, true, true, true))),
             None => Ok(ordinary_get_own(cx, object, key)),
         },
-        ObjectKind::ModuleNamespace => match module::namespace_position(cx, object, key) {
-            Some(position) => {
-                let value = module::namespace_value(cx, object, position)?;
-                Ok(Some(Descriptor::data(value, true, true, false)))
+        ObjectKind::ModuleNamespace => {
+            module::touch_namespace(cx, object, key)?;
+            match module::namespace_position(cx, object, key) {
+                Some(position) => {
+                    let value = module::namespace_value(cx, object, position)?;
+                    Ok(Some(Descriptor::data(value, true, true, false)))
+                }
+                None => Ok(ordinary_get_own(cx, object, key)),
             }
-            None => Ok(ordinary_get_own(cx, object, key)),
-        },
+        }
         _ => Ok(ordinary_get_own(cx, object, key)),
     }
 }
@@ -797,7 +800,11 @@ pub(crate) fn has_property(
     object: ObjectId,
     key: PropertyKey,
 ) -> Result<bool, Throw> {
-    let mut current = object;
+    let mut current = match property::lookup(cx.heap, &cx.realm.names, object, key) {
+        Lookup::Hit(_) => return Ok(true),
+        Lookup::Miss => return Ok(false),
+        Lookup::Exotic(holder) => holder,
+    };
     loop {
         materialize_for(cx, current, key)?;
         match cx.heap.object_kind(current) {
@@ -813,6 +820,7 @@ pub(crate) fn has_property(
                 }
             }
             ObjectKind::ModuleNamespace => {
+                module::touch_namespace(cx, current, key)?;
                 if module::namespace_position(cx, current, key).is_some() {
                     return Ok(true);
                 }
@@ -836,7 +844,11 @@ pub(crate) fn get(
     key: PropertyKey,
     receiver: Value,
 ) -> Result<Value, Throw> {
-    let mut current = object;
+    let mut current = match property::lookup(cx.heap, &cx.realm.names, object, key) {
+        Lookup::Hit(found) => return property::value_of(cx, Some(found), receiver),
+        Lookup::Miss => return Ok(Value::UNDEFINED),
+        Lookup::Exotic(holder) => holder,
+    };
     loop {
         materialize_value(cx, current, key)?;
         let descriptor = match cx.heap.object_kind(current) {
@@ -851,10 +863,13 @@ pub(crate) fn get(
                 }
                 None => ordinary_get_own(cx, current, key),
             },
-            ObjectKind::ModuleNamespace => match module::namespace_position(cx, current, key) {
-                Some(position) => return module::namespace_value(cx, current, position),
-                None => ordinary_get_own(cx, current, key),
-            },
+            ObjectKind::ModuleNamespace => {
+                module::touch_namespace(cx, current, key)?;
+                match module::namespace_position(cx, current, key) {
+                    Some(position) => return module::namespace_value(cx, current, position),
+                    None => ordinary_get_own(cx, current, key),
+                }
+            }
             _ => ordinary_get_own(cx, current, key),
         };
         if let Some(descriptor) = descriptor {
@@ -884,6 +899,17 @@ pub(crate) fn set(
     value: Value,
     receiver: Value,
 ) -> Result<bool, Throw> {
+    if receiver == Value::object(object)
+        && cx.heap.object_kind(object) == ObjectKind::Ordinary
+        && !matches!(key.kind(), KeyKind::Index(_))
+        && let Some((slot, flags)) = cx.heap.lookup_own(object, key)
+        && flags.has(PropertyFlags::WRITABLE)
+        && !flags.has(PropertyFlags::ACCESSOR)
+        && !flags.has(PropertyFlags::AUTOINIT)
+    {
+        cx.heap.set_slot(object, slot, value);
+        return Ok(true);
+    }
     let mut current = object;
     let own = loop {
         materialize_for(cx, current, key)?;
@@ -967,6 +993,7 @@ pub(crate) fn delete(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Res
             }
         }
         ObjectKind::ModuleNamespace => {
+            module::touch_namespace(cx, object, key)?;
             if module::namespace_position(cx, object, key).is_some() {
                 return Ok(false);
             }
@@ -1072,6 +1099,7 @@ pub(crate) fn own_property_keys(
             keys
         }
         ObjectKind::ModuleNamespace => {
+            module::evaluate_deferred(cx, object)?;
             let mut keys = module::namespace_keys(cx, object).to_vec();
             keys.extend(ordinary_own_keys(cx, object));
             keys

@@ -330,8 +330,8 @@ fn annex_b_single_and_labelled_declarations_preserve_scope_shape() {
             .iter()
             .filter(|instruction| matches!(instruction, Instruction::Dup))
             .count(),
-        1,
-        "only the first same-scope if declaration is Annex-eligible"
+        2,
+        "each arm of the if is its own block"
     );
 
     for source in [

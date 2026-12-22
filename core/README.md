@@ -227,16 +227,17 @@ and caches.
 - Bindings captured by an inner function live in *cells* (one-slot scope
   objects). The lowering consumes the front end's finished stack code, where
   block structure is expanded into QuickJS's `close_loc` discipline; cells
-  reproduce that discipline exactly. The binding's register holds its cell
+  reproduce that discipline. The binding's register holds its cell
   (`NewCell`, `LoadCell`, `StoreCell`), the stack code's `CloseLocal` is
   `CloseCell` (a fresh cell holding the current value: a `for (let …)`
   iteration), and a closure holds one cell per captured binding, listed by
   the child unit's `captures` and read with `LoadCaptured`/`StoreCaptured`.
   A function reaches its captures through its function object; a frame has
   no scope field.
-- `ClearCell a` puts a captured lexical binding back in the TDZ when its
-  scope is entered again (QuickJS's `set_loc_uninitialized`), keeping the
-  cell that hoisted closures already hold.
+- Entering a scope gives each captured lexical binding a new cell
+  (`NewCellEmpty`, or `NewCell` at the initializer when nothing can see the
+  binding before it). QuickJS resets the old cell instead, which closures
+  still share when an exception left the scope without its `close_loc`.
 - A function whose locals do not fit the 256-register window keeps the rest
   in the slots of a spill scope (`NewSpill`, `LoadSlot`, `StoreSlot`, and
   `Capture::Slot` for a child capturing one), held in the register after the

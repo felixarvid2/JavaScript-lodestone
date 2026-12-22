@@ -13,7 +13,9 @@ use super::{Cx, Throw};
 use crate::heap::Heap;
 use crate::heap::atom::{KeyKind, PropertyKey};
 use crate::heap::object::{ObjectKind, flags};
-use crate::value::{ObjectId, Value};
+use crate::runtime::Names;
+use crate::shape::PropertyFlags;
+use crate::value::{ObjectId, StringId, Value};
 
 const REVOKED: usize = 2;
 
@@ -44,7 +46,7 @@ fn root_key(cx: &mut Cx<'_>, key: PropertyKey) {
     }
 }
 
-fn key_value(key: PropertyKey) -> Value {
+pub(crate) fn key_value(key: PropertyKey) -> Value {
     match key.kind() {
         KeyKind::Index(index) => Value::int32(index as i32),
         _ => key.to_value(),
@@ -83,6 +85,27 @@ fn invariant(cx: &mut Cx<'_>, trap: &str) -> Throw {
     error::type_error(cx, &format!("proxy: inconsistent {trap}"))
 }
 
+/// The target's own property when a trap's result has to agree with it, for
+/// the checks after `get` and `set`: `None` for a missing or configurable
+/// one, which an ordinary target answers without a descriptor.
+fn fixed_property(
+    cx: &mut Cx<'_>,
+    target: ObjectId,
+    key: PropertyKey,
+) -> Result<Option<Descriptor>, Throw> {
+    if cx.heap.object_kind(target) == ObjectKind::Ordinary
+        && !matches!(key.kind(), KeyKind::Index(_))
+    {
+        match cx.heap.lookup_own(target, key) {
+            None => return Ok(None),
+            Some((_, flags)) if flags.has(PropertyFlags::CONFIGURABLE) => return Ok(None),
+            _ => {}
+        }
+    }
+    let current = object::get_own_property(cx, target, key)?;
+    Ok(current.filter(|current| current.configurable == Some(false)))
+}
+
 /// What an internal method of a proxy runs.
 enum Dispatch {
     /// No proxy on the chain had the trap: the method of this object, which
@@ -104,13 +127,10 @@ enum Dispatch {
 fn dispatch(
     cx: &mut Cx<'_>,
     mut proxy: ObjectId,
-    name: &str,
+    name: fn(&Names) -> StringId,
     frame: Option<usize>,
 ) -> Result<Dispatch, Throw> {
-    let key = cx
-        .heap
-        .property_key(name)
-        .map_err(|error| object::heap_error(cx, error))?;
+    let key = Names::key(name(&cx.realm.names));
     let budget = cx.heap.vm.native_remaining();
     let mut used = 0usize;
     loop {
@@ -150,15 +170,16 @@ fn dispatch(
 
 pub(crate) fn get_prototype_of(cx: &mut Cx<'_>, proxy: ObjectId) -> Result<Value, Throw> {
     scoped(cx, |cx| {
-        let (target, handler, trap) = match dispatch(cx, proxy, "getPrototypeOf", Some(128))? {
-            Dispatch::Forward(target) => return object::get_prototype_of(cx, target),
-            Dispatch::Trap {
-                target,
-                handler,
-                trap,
-                ..
-            } => (target, handler, trap),
-        };
+        let (target, handler, trap) =
+            match dispatch(cx, proxy, |names| names.get_prototype_of, Some(128))? {
+                Dispatch::Forward(target) => return object::get_prototype_of(cx, target),
+                Dispatch::Trap {
+                    target,
+                    handler,
+                    trap,
+                    ..
+                } => (target, handler, trap),
+            };
         let result = super::call(cx, trap, Value::object(handler), &[Value::object(target)])?;
         if result.as_object().is_none() && !result.is_null() {
             return Err(invariant(cx, "prototype"));
@@ -181,17 +202,18 @@ pub(crate) fn set_prototype_of(
     prototype: Value,
 ) -> Result<bool, Throw> {
     scoped(cx, |cx| {
-        let (target, handler, trap) = match dispatch(cx, proxy, "setPrototypeOf", Some(64))? {
-            Dispatch::Forward(target) => {
-                return object::set_prototype_of(cx, target, prototype);
-            }
-            Dispatch::Trap {
-                target,
-                handler,
-                trap,
-                ..
-            } => (target, handler, trap),
-        };
+        let (target, handler, trap) =
+            match dispatch(cx, proxy, |names| names.set_prototype_of, Some(64))? {
+                Dispatch::Forward(target) => {
+                    return object::set_prototype_of(cx, target, prototype);
+                }
+                Dispatch::Trap {
+                    target,
+                    handler,
+                    trap,
+                    ..
+                } => (target, handler, trap),
+            };
         let result = super::call(
             cx,
             trap,
@@ -214,7 +236,8 @@ pub(crate) fn set_prototype_of(
 
 pub(crate) fn is_extensible(cx: &mut Cx<'_>, proxy: ObjectId) -> Result<bool, Throw> {
     scoped(cx, |cx| {
-        let (target, handler, trap) = match dispatch(cx, proxy, "isExtensible", None)? {
+        let (target, handler, trap) = match dispatch(cx, proxy, |names| names.is_extensible, None)?
+        {
             Dispatch::Forward(target) => return object::is_extensible(cx, target),
             Dispatch::Trap {
                 target,
@@ -234,15 +257,16 @@ pub(crate) fn is_extensible(cx: &mut Cx<'_>, proxy: ObjectId) -> Result<bool, Th
 
 pub(crate) fn prevent_extensions(cx: &mut Cx<'_>, proxy: ObjectId) -> Result<bool, Throw> {
     scoped(cx, |cx| {
-        let (target, handler, trap) = match dispatch(cx, proxy, "preventExtensions", None)? {
-            Dispatch::Forward(target) => return object::prevent_extensions(cx, target),
-            Dispatch::Trap {
-                target,
-                handler,
-                trap,
-                ..
-            } => (target, handler, trap),
-        };
+        let (target, handler, trap) =
+            match dispatch(cx, proxy, |names| names.prevent_extensions, None)? {
+                Dispatch::Forward(target) => return object::prevent_extensions(cx, target),
+                Dispatch::Trap {
+                    target,
+                    handler,
+                    trap,
+                    ..
+                } => (target, handler, trap),
+            };
         let result = super::call(cx, trap, Value::object(handler), &[Value::object(target)])?;
         let result = ops::to_boolean(cx.heap, result);
         if result && object::is_extensible(cx, target)? {
@@ -259,23 +283,24 @@ pub(crate) fn get_own_property(
 ) -> Result<Option<Descriptor>, Throw> {
     let result = scoped(cx, |cx| {
         root_key(cx, key);
-        let (target, handler, trap) = match dispatch(cx, proxy, "getOwnPropertyDescriptor", None)? {
-            Dispatch::Forward(target) => {
-                let descriptor = object::get_own_property(cx, target, key)?;
-                let values = descriptor
-                    .iter()
-                    .flat_map(|d| [d.value, d.get, d.set])
-                    .flatten()
-                    .collect();
-                return Ok(descriptor.map(|descriptor| (descriptor, values)));
-            }
-            Dispatch::Trap {
-                target,
-                handler,
-                trap,
-                ..
-            } => (target, handler, trap),
-        };
+        let (target, handler, trap) =
+            match dispatch(cx, proxy, |names| names.get_own_property_descriptor, None)? {
+                Dispatch::Forward(target) => {
+                    let descriptor = object::get_own_property(cx, target, key)?;
+                    let values = descriptor
+                        .iter()
+                        .flat_map(|d| [d.value, d.get, d.set])
+                        .flatten()
+                        .collect();
+                    return Ok(descriptor.map(|descriptor| (descriptor, values)));
+                }
+                Dispatch::Trap {
+                    target,
+                    handler,
+                    trap,
+                    ..
+                } => (target, handler, trap),
+            };
         let name = key_argument(cx, key)?;
         let result = super::call(
             cx,
@@ -359,17 +384,18 @@ pub(crate) fn define_own_property(
     cx.heap.vm.proxy_refused = false;
     scoped(cx, |cx| {
         root_key(cx, key);
-        let (target, handler, trap) = match dispatch(cx, proxy, "defineProperty", None)? {
-            Dispatch::Forward(target) => {
-                return object::define_own_property(cx, target, key, descriptor);
-            }
-            Dispatch::Trap {
-                target,
-                handler,
-                trap,
-                ..
-            } => (target, handler, trap),
-        };
+        let (target, handler, trap) =
+            match dispatch(cx, proxy, |names| names.define_property, None)? {
+                Dispatch::Forward(target) => {
+                    return object::define_own_property(cx, target, key, descriptor);
+                }
+                Dispatch::Trap {
+                    target,
+                    handler,
+                    trap,
+                    ..
+                } => (target, handler, trap),
+            };
         let name = key_argument(cx, key)?;
         let object = object::from_property_descriptor(cx, descriptor)?;
         root(cx, object);
@@ -416,7 +442,7 @@ pub(crate) fn define_own_property(
 pub(crate) fn has(cx: &mut Cx<'_>, proxy: ObjectId, key: PropertyKey) -> Result<bool, Throw> {
     scoped(cx, |cx| {
         root_key(cx, key);
-        let (target, handler, trap) = match dispatch(cx, proxy, "has", Some(128))? {
+        let (target, handler, trap) = match dispatch(cx, proxy, |names| names.has, Some(128))? {
             Dispatch::Forward(target) => return object::has_property(cx, target, key),
             Dispatch::Trap {
                 target,
@@ -452,7 +478,7 @@ pub(crate) fn get(
 ) -> Result<Value, Throw> {
     scoped(cx, |cx| {
         root_key(cx, key);
-        let (target, handler, trap) = match dispatch(cx, proxy, "get", Some(512))? {
+        let (target, handler, trap) = match dispatch(cx, proxy, |names| names.get, Some(512))? {
             Dispatch::Forward(target) => return object::get(cx, target, key, receiver),
             Dispatch::Trap {
                 target,
@@ -469,9 +495,7 @@ pub(crate) fn get(
             &[Value::object(target), name, receiver],
         )?;
         root(cx, result);
-        if let Some(current) = object::get_own_property(cx, target, key)?
-            && current.configurable == Some(false)
-        {
+        if let Some(current) = fixed_property(cx, target, key)? {
             if current.is_data()
                 && current.writable == Some(false)
                 && !object::same_value(cx, result, current.value.unwrap_or(Value::UNDEFINED))
@@ -499,7 +523,7 @@ pub(crate) fn set(
     cx.heap.vm.proxy_refused = false;
     scoped(cx, |cx| {
         root_key(cx, key);
-        let (target, handler, trap) = match dispatch(cx, proxy, "set", Some(256))? {
+        let (target, handler, trap) = match dispatch(cx, proxy, |names| names.set, Some(256))? {
             Dispatch::Forward(target) => return object::set(cx, target, key, value, receiver),
             Dispatch::Trap {
                 target,
@@ -519,9 +543,7 @@ pub(crate) fn set(
             cx.heap.vm.proxy_refused = true;
             return Ok(false);
         }
-        if let Some(current) = object::get_own_property(cx, target, key)?
-            && current.configurable == Some(false)
-        {
+        if let Some(current) = fixed_property(cx, target, key)? {
             if current.is_data()
                 && current.writable == Some(false)
                 && !object::same_value(cx, value, current.value.unwrap_or(Value::UNDEFINED))
@@ -539,15 +561,16 @@ pub(crate) fn set(
 pub(crate) fn delete(cx: &mut Cx<'_>, proxy: ObjectId, key: PropertyKey) -> Result<bool, Throw> {
     scoped(cx, |cx| {
         root_key(cx, key);
-        let (target, handler, trap) = match dispatch(cx, proxy, "deleteProperty", Some(256))? {
-            Dispatch::Forward(target) => return object::delete(cx, target, key),
-            Dispatch::Trap {
-                target,
-                handler,
-                trap,
-                ..
-            } => (target, handler, trap),
-        };
+        let (target, handler, trap) =
+            match dispatch(cx, proxy, |names| names.delete_property, Some(256))? {
+                Dispatch::Forward(target) => return object::delete(cx, target, key),
+                Dispatch::Trap {
+                    target,
+                    handler,
+                    trap,
+                    ..
+                } => (target, handler, trap),
+            };
         let name = key_argument(cx, key)?;
         let result = super::call(
             cx,
@@ -573,7 +596,8 @@ pub(crate) fn delete(cx: &mut Cx<'_>, proxy: ObjectId, key: PropertyKey) -> Resu
 pub(crate) fn own_keys(cx: &mut Cx<'_>, proxy: ObjectId) -> Result<Vec<PropertyKey>, Throw> {
     let mark = cx.heap.roots().mark();
     let keys = scoped(cx, |cx| {
-        let (target, handler, trap) = match dispatch(cx, proxy, "ownKeys", Some(256))? {
+        let (target, handler, trap) = match dispatch(cx, proxy, |names| names.own_keys, Some(256))?
+        {
             Dispatch::Forward(target) => return object::own_property_keys(cx, target),
             Dispatch::Trap {
                 target,
@@ -688,7 +712,7 @@ pub(crate) fn call(
             root(cx, arg);
         }
         root(cx, this);
-        let (target, handler, trap) = match dispatch(cx, proxy, "apply", Some(1024))? {
+        let (target, handler, trap) = match dispatch(cx, proxy, |names| names.apply, Some(1024))? {
             Dispatch::Forward(target) => {
                 return super::call(cx, Value::object(target), this, args);
             }
@@ -734,7 +758,8 @@ pub(crate) fn construct(
             root(cx, arg);
         }
         root(cx, new_target);
-        let (target, handler, trap) = match dispatch(cx, proxy, "construct", Some(256))? {
+        let (target, handler, trap) = match dispatch(cx, proxy, |names| names.construct, Some(256))?
+        {
             Dispatch::Forward(target) => {
                 return super::construct(cx, Value::object(target), args, new_target);
             }

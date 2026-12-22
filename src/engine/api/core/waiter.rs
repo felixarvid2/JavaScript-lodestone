@@ -8,7 +8,7 @@
 //! leaf, establishing the fixed coordinator -> backing lock order.
 
 use core::time::Duration;
-use oxide_core::vm::waiter::{WaitLocation, WaitOutcome, Waiter};
+use oxide_core::vm::waiter::{AsyncStart, WaitLocation, WaitOutcome, Waiter};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
@@ -27,7 +27,35 @@ impl ProcessWaiter {
 struct WaiterRegistration {
     id: u64,
     location: WaitLocation,
-    signal: Arc<Condvar>,
+    signal: Signal,
+}
+
+/// How a waiter learns that it was notified.
+enum Signal {
+    /// A blocked thread.
+    Thread(Arc<Condvar>),
+    /// `Atomics.waitAsync`, with when it times out.
+    Async(Option<Instant>),
+}
+
+/// Wakes the threads that sleep on their asynchronous waits.
+static ASYNC_NOTIFIED: Condvar = Condvar::new();
+
+impl Signal {
+    #[cfg(test)]
+    fn wake_handle(&self) -> Arc<Condvar> {
+        match self {
+            Self::Thread(signal) => Arc::clone(signal),
+            Self::Async(_) => unreachable!("a blocked thread's waiter"),
+        }
+    }
+
+    fn wake(&self) {
+        match self {
+            Self::Thread(signal) => signal.notify_one(),
+            Self::Async(_) => ASYNC_NOTIFIED.notify_all(),
+        }
+    }
 }
 
 struct AtomicCoordinator {
@@ -55,6 +83,14 @@ impl AtomicCoordinator {
 
     fn contains(&self, id: u64) -> bool {
         self.waiters.iter().any(|waiter| waiter.id == id)
+    }
+
+    /// When asynchronous wait `id` times out, if it does.
+    fn deadline(&self, id: u64) -> Option<Instant> {
+        match self.waiters.iter().find(|waiter| waiter.id == id)?.signal {
+            Signal::Async(deadline) => deadline,
+            Signal::Thread(_) => None,
+        }
     }
 
     fn remove(&mut self, id: u64) -> Option<WaiterRegistration> {
@@ -94,7 +130,7 @@ impl Waiter for ProcessWaiter {
         coordinator.waiters.push_back(WaiterRegistration {
             id,
             location,
-            signal: Arc::clone(&signal),
+            signal: Signal::Thread(Arc::clone(&signal)),
         });
 
         match timeout {
@@ -148,13 +184,83 @@ impl Waiter for ProcessWaiter {
                     .waiters
                     .remove(index)
                     .expect("indexed waiter must remain in the coordinator queue");
-                waiter.signal.notify_one();
+                waiter.signal.wake();
                 notified += 1;
             } else {
                 index += 1;
             }
         }
         notified
+    }
+
+    fn wait_async(
+        &self,
+        location: WaitLocation,
+        timeout: Option<Duration>,
+        compare: &mut dyn FnMut() -> bool,
+    ) -> AsyncStart {
+        let mut coordinator = lock_coordinator();
+        if !compare() {
+            return AsyncStart::NotEqual;
+        }
+        if timeout == Some(Duration::ZERO) {
+            return AsyncStart::TimedOut;
+        }
+        let id = coordinator.allocate_waiter_id();
+        // A timeout past the clock's range never comes.
+        let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+        coordinator.waiters.push_back(WaiterRegistration {
+            id,
+            location,
+            signal: Signal::Async(deadline),
+        });
+        AsyncStart::Pending(id)
+    }
+
+    fn poll_async(&self, id: u64) -> Option<WaitOutcome> {
+        let mut coordinator = lock_coordinator();
+        if !coordinator.contains(id) {
+            return Some(WaitOutcome::Ok);
+        }
+        let deadline = coordinator.deadline(id)?;
+        (Instant::now() >= deadline).then(|| {
+            coordinator.remove(id);
+            WaitOutcome::TimedOut
+        })
+    }
+
+    fn block_async(&self, ids: &[u64], limit: Option<Duration>) {
+        let end = limit.and_then(|limit| Instant::now().checked_add(limit));
+        let mut coordinator = lock_coordinator();
+        loop {
+            if ids.iter().any(|&id| !coordinator.contains(id)) {
+                return;
+            }
+            let wake = ids
+                .iter()
+                .filter_map(|&id| coordinator.deadline(id))
+                .chain(end)
+                .min();
+            coordinator = match wake {
+                Some(wake) => {
+                    let now = Instant::now();
+                    if now >= wake {
+                        return;
+                    }
+                    ASYNC_NOTIFIED
+                        .wait_timeout(coordinator, wake - now)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .0
+                }
+                None => ASYNC_NOTIFIED
+                    .wait(coordinator)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            };
+        }
+    }
+
+    fn cancel_async(&self, id: u64) {
+        lock_coordinator().remove(id);
     }
 }
 
@@ -292,7 +398,7 @@ mod tests {
                 .find(|waiter| waiter.location == first)
                 .unwrap()
                 .signal
-                .clone()
+                .wake_handle()
         };
         signal.notify_one();
         assert!(result_rx.recv_timeout(Duration::from_millis(5)).is_err());

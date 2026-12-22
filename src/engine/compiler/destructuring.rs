@@ -1401,7 +1401,7 @@ impl<'source> Parser<'source> {
             if !shorthand {
                 // Keep the same malformed-pattern error priority as object
                 // binding lowering and pinned QuickJS.
-                self.advance()?;
+                self.expect_property_colon()?;
             }
 
             let computed_key_is_canonical =
@@ -1906,7 +1906,7 @@ impl<'source> Parser<'source> {
                 // Pinned QuickJS advances over the expected colon here rather
                 // than validating it in `js_parse_property_name`. Preserve its
                 // malformed-pattern error priority as well as the valid path.
-                self.advance()?;
+                self.expect_property_colon()?;
             }
 
             let computed_key_is_canonical =
@@ -1983,6 +1983,18 @@ impl<'source> Parser<'source> {
                 self.emit_instruction(Instruction::Perm3)?;
                 Ok(true)
             }
+        }
+    }
+
+    /// The `:` of a property that is not a shorthand. Without one, the
+    /// error is at the token after, as QuickJS reports it.
+    fn expect_property_colon(&mut self) -> Result<(), Error> {
+        let colon = self.is_punctuator(Punctuator::Colon);
+        self.advance()?;
+        if colon {
+            Ok(())
+        } else {
+            Err(self.syntax_here("invalid destructuring target"))
         }
     }
 

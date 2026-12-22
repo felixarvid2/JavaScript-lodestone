@@ -9,8 +9,6 @@
 //! and a [`SavedFrame`] header. While an activation runs, its record is on
 //! `VmStack::active`, where `Yield` and `Await` find it.
 
-use alloc::vec::Vec;
-
 use super::error;
 use super::interp;
 use super::jobs;
@@ -151,14 +149,16 @@ fn resume_frame(cx: &mut Cx<'_>, record: ObjectId, resumption: Resumption) -> Re
         .internal_slot(record, 0)
         .as_object()
         .expect("a function");
-    let registers: Vec<Value> = cx.heap.internal(record).slots[FRAME_SLOTS..].to_vec();
     let saved_top = cx.heap.vm.top;
     let base = saved_top as usize;
-    let end = base + registers.len();
+    let end = base + cx.heap.internal(record).slots.len() - FRAME_SLOTS;
     if !cx.heap.vm.reserve(end) {
         return Err(error::stack_overflow(cx));
     }
-    cx.heap.vm.registers[base..end].copy_from_slice(&registers);
+    let heap = &mut *cx.heap;
+    let payload = heap.objects.get(record.index()).payload;
+    let registers = &heap.payloads.internals.get(payload).slots[FRAME_SLOTS..];
+    heap.vm.registers[base..end].copy_from_slice(registers);
     cx.heap.vm.top = end as u32;
     set_state(cx, record, EXECUTING);
     let unit_id = crate::bytecode::CodeUnitId(saved.unit);

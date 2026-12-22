@@ -419,6 +419,27 @@ impl Runtime {
         self.run_pending_job()
     }
 
+    /// Whether `Atomics.waitAsync` promises are pending. They settle as jobs
+    /// run, also when notified or timed out meanwhile.
+    pub fn has_async_waits(&self) -> Result<bool, RuntimeError> {
+        Ok(self.enter()?.core.has_async_waits())
+    }
+
+    /// Whether a pending `Atomics.waitAsync` wait has a timeout.
+    pub fn has_timed_async_waits(&self) -> Result<bool, RuntimeError> {
+        Ok(self.enter()?.core.has_timed_async_waits())
+    }
+
+    /// Blocks until a pending `Atomics.waitAsync` wait is notified or times
+    /// out, for `limit` at most, and queues the reactions of what finished.
+    pub fn wait_for_async_waits(
+        &self,
+        limit: Option<std::time::Duration>,
+    ) -> Result<(), RuntimeError> {
+        self.enter()?.inner.core.wait_for_async_waits(limit);
+        Ok(())
+    }
+
     /// Runs jobs until the queue is empty or one throws.
     pub fn run_jobs(&self) -> Result<(), RuntimeError> {
         while self.run_pending_job()?.executed() {}
