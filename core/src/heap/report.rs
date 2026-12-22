@@ -215,7 +215,7 @@ impl Heap {
                 capacity_slots: self.values.used_slots() + self.values.free_slots(),
                 reserved_bytes: self.values.bytes(),
             },
-            rope_bytes: self.rope_bytes.get(),
+            rope_bytes: self.rope_bytes.get() + self.sliced_bytes.get(),
             flattening_reserve: if self.gc.limits.max_bytes == usize::MAX {
                 0
             } else {

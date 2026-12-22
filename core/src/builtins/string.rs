@@ -15,7 +15,7 @@ use super::{
 };
 use crate::heap::HeapError;
 use crate::heap::object::ObjectKind;
-use crate::heap::string::StringRepr;
+use crate::heap::string::{StringRepr, UnitSlice};
 use crate::runtime::{Intrinsic, Names};
 use crate::shape::PropertyFlags;
 use crate::value::{Kind, ObjectId, StringId, Value};
@@ -163,10 +163,13 @@ pub(crate) fn substring_value(
     if start == 0 && end == length(cx, string) {
         return Ok(Value::string(string));
     }
+    if let Some(slice) = cx.heap.slice_string(string, start, end) {
+        return string_repr(cx, slice);
+    }
     cx.heap.vm.work(end - start);
-    let repr = match &cx.heap.string(string).repr() {
-        StringRepr::OneByte(bytes) => StringRepr::OneByte(bytes[start..end].into()),
-        StringRepr::TwoByte(units) => StringRepr::from_units(&units[start..end]),
+    let repr = match cx.heap.string(string).repr().view() {
+        UnitSlice::OneByte(bytes) => StringRepr::OneByte(bytes[start..end].into()),
+        UnitSlice::TwoByte(units) => StringRepr::from_units(&units[start..end]),
     };
     string_repr(cx, repr)
 }
@@ -261,7 +264,7 @@ impl Text {
         }
         let keep = [Value::string(string)];
         if let Text::OneByte(bytes) = self
-            && let StringRepr::TwoByte(_) = cx.heap.string(string).repr()
+            && !cx.heap.string_is_one_byte(string)
         {
             let mut units = Vec::new();
             error::reserve(cx, &mut units, bytes.len() + length, &keep)?;
@@ -278,11 +281,11 @@ impl Text {
             }
             Text::TwoByte(units) => {
                 error::reserve(cx, units, length, &keep)?;
-                match cx.heap.string(string).repr() {
-                    StringRepr::OneByte(more) => {
+                match cx.heap.string(string).repr().view() {
+                    UnitSlice::OneByte(more) => {
                         units.extend(more.iter().map(|&byte| u16::from(byte)));
                     }
-                    StringRepr::TwoByte(more) => units.extend_from_slice(more),
+                    UnitSlice::TwoByte(more) => units.extend_from_slice(more),
                 }
             }
         }

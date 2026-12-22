@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use oxide_core::heap::Heap;
-use oxide_core::heap::string::{Latin1, StringRepr};
+use oxide_core::heap::string::{Latin1, StringRepr, UnitSlice};
 use oxide_core::value::Kind;
 use oxide_core::vm::INTERRUPT_INTERVAL;
 use oxide_core::{NativeCx, Runtime, RuntimeOptions, Throw, Value};
@@ -386,9 +386,11 @@ impl<'a> Context<'a> {
                 JsVariant::String(match heap.share_latin1(id) {
                     Some(units) => JsString(Units::Latin1(units)),
                     None => {
-                        let units: Rc<[u16]> = match heap.string(id).repr() {
-                            StringRepr::TwoByte(units) => Rc::from(&**units),
-                            other => other.units().collect(),
+                        let units: Rc<[u16]> = match heap.string(id).repr().view() {
+                            UnitSlice::TwoByte(units) => Rc::from(units),
+                            UnitSlice::OneByte(units) => {
+                                units.iter().map(|&unit| u16::from(unit)).collect()
+                            }
                         };
                         JsString(Units::Utf16(units))
                     }

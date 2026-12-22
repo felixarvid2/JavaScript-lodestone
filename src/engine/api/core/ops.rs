@@ -5,7 +5,7 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use oxide_core::heap::string::StringRepr;
+use oxide_core::heap::string::{StringRepr, UnitSlice};
 use oxide_core::{Intrinsic, NativeCx, RootMark, Rooted};
 
 use super::RuntimeError;
@@ -64,11 +64,13 @@ impl View<'_> {
             Kind::Bool => Value::Bool(value.as_bool().unwrap_or(false)),
             Kind::Int32 => Value::Int(value.as_int32().unwrap_or(0)),
             Kind::Number => Value::Float(value.as_f64().unwrap_or(f64::NAN)),
-            Kind::String => Value::String(match self.core.string_repr(value) {
-                Some(StringRepr::OneByte(units)) => JsString::try_from_latin1(units)?,
-                Some(StringRepr::TwoByte(units)) => JsString::try_from_utf16_slice(units)?,
-                None => JsString::from_static(""),
-            }),
+            Kind::String => {
+                Value::String(match self.core.string_repr(value).map(StringRepr::view) {
+                    Some(UnitSlice::OneByte(units)) => JsString::try_from_latin1(units)?,
+                    Some(UnitSlice::TwoByte(units)) => JsString::try_from_utf16_slice(units)?,
+                    None => JsString::from_static(""),
+                })
+            }
             Kind::BigInt => {
                 let decimal = self.core.bigint_decimal(value).unwrap_or_default();
                 Value::BigInt(

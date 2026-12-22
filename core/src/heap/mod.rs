@@ -146,6 +146,8 @@ pub struct Heap {
     traced_hosts: Vec<ObjectId>,
     /// Bytes of flattened ropes (the arena counts a rope as empty).
     pub(crate) rope_bytes: core::cell::Cell<usize>,
+    /// Bytes shared between strings ([`string::SliceBase`]).
+    pub(crate) sliced_bytes: Rc<core::cell::Cell<usize>>,
     /// Future flattening costs. A shared subtree can represent many more
     /// bytes than its physical size, even on a 32-bit target.
     deferred_ropes: core::cell::Cell<u64>,
@@ -262,6 +264,7 @@ impl Heap {
             modules: Vec::new(),
             traced_hosts: Vec::new(),
             rope_bytes: core::cell::Cell::new(0),
+            sliced_bytes: Rc::default(),
             deferred_ropes: core::cell::Cell::new(0),
             ropes: FxHashMap::default(),
             html_dda: false,
@@ -344,6 +347,7 @@ impl Heap {
             + self.shapes.bytes()
             + self.strings.bytes()
             + self.rope_bytes.get()
+            + self.sliced_bytes.get()
             + self.symbols.bytes()
             + self.bigints.bytes()
             + self.cells.bytes()
@@ -390,6 +394,7 @@ impl Heap {
             + self.shapes.used_bytes()
             + self.strings.used_bytes()
             + self.rope_bytes.get()
+            + self.sliced_bytes.get()
             + self.symbols.used_bytes()
             + self.bigints.used_bytes()
             + self.cells.used_bytes()
@@ -844,6 +849,19 @@ impl Heap {
         }
         if header.has(flags::USED_AS_PROTOTYPE) {
             self.holes_writable = false;
+        }
+        Ok(())
+    }
+
+    /// Makes storage for the elements below `count`; new ones are holes.
+    pub(crate) fn reserve_elements(
+        &mut self,
+        object: ObjectId,
+        count: u32,
+    ) -> Result<(), HeapError> {
+        let elements = self.objects.get(object.0).elements();
+        if count > elements.len {
+            self.prepare_elements(object, elements, count - 1, Value::UNDEFINED, false)?;
         }
         Ok(())
     }
@@ -1382,7 +1400,7 @@ impl Heap {
                 let part = self.strings.get(id.0);
                 match (part.flat(), halves(id)) {
                     (Some(StringRepr::OneByte(flat)), _) => bytes.extend_from_slice(flat),
-                    (Some(StringRepr::TwoByte(_)), _) => unreachable!("a one-byte rope"),
+                    (Some(_), _) => unreachable!("a one-byte rope"),
                     (None, Some((left, right))) => {
                         stack.push(right);
                         stack.push(left);

@@ -1,0 +1,282 @@
+splice  0: 6:1,2,b,2,0,NaN
+splice 1 5:2,b,2,0,NaN 1:1
+splice 0/2 2:1,2 4:b,2,0,NaN
+splice 1/1/x 1:2 6:1,x,b,2,0,NaN
+splice 1/0/x/y/z 0: 9:1,x,y,z,2,b,2,0,NaN
+splice -2/1/p/q 1:0 7:1,2,b,2,p,q,NaN
+splice 9/1/end 0: 7:1,2,b,2,0,NaN,end
+splice 0/9/1/2/3 6:1,2,b,2,0,NaN 3:1,2,3
+unshift  6 6:1,2,b,2,0,NaN
+unshift 1 7 7:1,1,2,b,2,0,NaN
+unshift 1/2/3/4/5/6 12 12:1,2,3,4,5,6,1,2,b,2,0,NaN
+concat 1,,3/4/5 11:1,2,b,2,0,NaN,1,_,3,4,5 6:1,2,b,2,0,NaN
+concat  6:1,2,b,2,0,NaN 6:1,2,b,2,0,NaN
+slice 1/3 2:2,b 6:1,2,b,2,0,NaN
+slice -2 2:0,NaN 6:1,2,b,2,0,NaN
+indexOf 2 1 6:1,2,b,2,0,NaN
+indexOf undefined -1 6:1,2,b,2,0,NaN
+indexOf b/-1 -1 6:1,2,b,2,0,NaN
+lastIndexOf 2 3 6:1,2,b,2,0,NaN
+lastIndexOf 2/-2 3 6:1,2,b,2,0,NaN
+lastIndexOf 1/-9 -1 6:1,2,b,2,0,NaN
+includes undefined false 6:1,2,b,2,0,NaN
+includes NaN true 6:1,2,b,2,0,NaN
+indexOf NaN -1 6:1,2,b,2,0,NaN
+includes 0 true 6:1,2,b,2,0,NaN
+reverse  6:NaN,0,2,b,2,1 6:NaN,0,2,b,2,1
+shift  1 5:2,b,2,0,NaN
+map x => x + x 6:2,4,bb,4,0,NaN 6:1,2,b,2,0,NaN
+filter x => x !== 2 4:1,b,0,NaN 6:1,2,b,2,0,NaN
+reduce (a, b) => a + "" + b/ 12b20NaN 6:1,2,b,2,0,NaN
+reduceRight (a, b) => a + "" + b NaN02b21 6:1,2,b,2,0,NaN
+forEach x => x undefined 6:1,2,b,2,0,NaN
+find x => x === undefined undefined 6:1,2,b,2,0,NaN
+findLastIndex x => x === 2 3 6:1,2,b,2,0,NaN
+splice  0: 5:1,_,2,_,_
+splice 1 4:_,2,_,_ 1:1
+splice 0/2 2:1,_ 3:2,_,_
+splice 1/1/x 1:_ 5:1,x,2,_,_
+splice 1/0/x/y/z 0: 8:1,x,y,z,_,2,_,_
+splice -2/1/p/q 1:_ 6:1,_,2,p,q,_
+splice 9/1/end 0: 6:1,_,2,_,_,end
+splice 0/9/1/2/3 5:1,_,2,_,_ 3:1,2,3
+unshift  5 5:1,_,2,_,_
+unshift 1 6 6:1,1,_,2,_,_
+unshift 1/2/3/4/5/6 11 11:1,2,3,4,5,6,1,_,2,_,_
+concat 1,,3/4/5 10:1,_,2,_,_,1,_,3,4,5 5:1,_,2,_,_
+concat  5:1,_,2,_,_ 5:1,_,2,_,_
+slice 1/3 2:_,2 5:1,_,2,_,_
+slice -2 2:_,_ 5:1,_,2,_,_
+indexOf 2 2 5:1,_,2,_,_
+indexOf undefined -1 5:1,_,2,_,_
+indexOf b/-1 -1 5:1,_,2,_,_
+lastIndexOf 2 2 5:1,_,2,_,_
+lastIndexOf 2/-2 2 5:1,_,2,_,_
+lastIndexOf 1/-9 -1 5:1,_,2,_,_
+includes undefined true 5:1,_,2,_,_
+includes NaN false 5:1,_,2,_,_
+indexOf NaN -1 5:1,_,2,_,_
+includes 0 false 5:1,_,2,_,_
+reverse  5:_,_,2,_,1 5:_,_,2,_,1
+shift  1 4:_,2,_,_
+map x => x + x 5:2,_,4,_,_ 5:1,_,2,_,_
+filter x => x !== 2 1:1 5:1,_,2,_,_
+reduce (a, b) => a + "" + b/ 12 5:1,_,2,_,_
+reduceRight (a, b) => a + "" + b 21 5:1,_,2,_,_
+forEach x => x undefined 5:1,_,2,_,_
+find x => x === undefined undefined 5:1,_,2,_,_
+findLastIndex x => x === 2 2 5:1,_,2,_,_
+splice  0: 0:
+splice 1 0: 0:
+splice 0/2 0: 0:
+splice 1/1/x 0: 1:x
+splice 1/0/x/y/z 0: 3:x,y,z
+splice -2/1/p/q 0: 2:p,q
+splice 9/1/end 0: 1:end
+splice 0/9/1/2/3 0: 3:1,2,3
+unshift  0 0:
+unshift 1 1 1:1
+unshift 1/2/3/4/5/6 6 6:1,2,3,4,5,6
+concat 1,,3/4/5 5:1,_,3,4,5 0:
+concat  0: 0:
+slice 1/3 0: 0:
+slice -2 0: 0:
+indexOf 2 -1 0:
+indexOf undefined -1 0:
+indexOf b/-1 -1 0:
+lastIndexOf 2 -1 0:
+lastIndexOf 2/-2 -1 0:
+lastIndexOf 1/-9 -1 0:
+includes undefined false 0:
+includes NaN false 0:
+indexOf NaN -1 0:
+includes 0 false 0:
+reverse  0: 0:
+shift  undefined 0:
+map x => x + x 0: 0:
+filter x => x !== 2 0: 0:
+reduce (a, b) => a + "" + b/  0:
+reduceRight (a, b) => a + "" + b TypeError 0:
+forEach x => x undefined 0:
+find x => x === undefined undefined 0:
+findLastIndex x => x === 2 -1 0:
+splice  0: 5:3,2,1,_,_
+splice 1 4:2,1,_,_ 1:3
+splice 0/2 2:3,2 3:1,_,_
+splice 1/1/x 1:2 5:3,x,1,_,_
+splice 1/0/x/y/z 0: 8:3,x,y,z,2,1,_,_
+splice -2/1/p/q 1:_ 6:3,2,1,p,q,_
+splice 9/1/end 0: 6:3,2,1,_,_,end
+splice 0/9/1/2/3 5:3,2,1,_,_ 3:1,2,3
+unshift  5 5:3,2,1,_,_
+unshift 1 6 6:1,3,2,1,_,_
+unshift 1/2/3/4/5/6 11 11:1,2,3,4,5,6,3,2,1,_,_
+concat 1,,3/4/5 10:3,2,1,_,_,1,_,3,4,5 5:3,2,1,_,_
+concat  5:3,2,1,_,_ 5:3,2,1,_,_
+slice 1/3 2:2,1 5:3,2,1,_,_
+slice -2 2:_,_ 5:3,2,1,_,_
+indexOf 2 1 5:3,2,1,_,_
+indexOf undefined -1 5:3,2,1,_,_
+indexOf b/-1 -1 5:3,2,1,_,_
+lastIndexOf 2 1 5:3,2,1,_,_
+lastIndexOf 2/-2 1 5:3,2,1,_,_
+lastIndexOf 1/-9 -1 5:3,2,1,_,_
+includes undefined true 5:3,2,1,_,_
+includes NaN false 5:3,2,1,_,_
+indexOf NaN -1 5:3,2,1,_,_
+includes 0 false 5:3,2,1,_,_
+reverse  5:_,_,1,2,3 5:_,_,1,2,3
+shift  3 4:2,1,_,_
+map x => x + x 5:6,4,2,_,_ 5:3,2,1,_,_
+filter x => x !== 2 2:3,1 5:3,2,1,_,_
+reduce (a, b) => a + "" + b/ 321 5:3,2,1,_,_
+reduceRight (a, b) => a + "" + b 123 5:3,2,1,_,_
+forEach x => x undefined 5:3,2,1,_,_
+find x => x === undefined undefined 5:3,2,1,_,_
+findLastIndex x => x === 2 1 5:3,2,1,_,_
+splice  TypeError 2:1,2
+splice 1 TypeError 2:1,2
+splice 0/2 TypeError 2:1,2
+splice 1/1/x TypeError 2:1,2
+splice 1/0/x/y/z TypeError 2:1,2
+splice -2/1/p/q TypeError 2:1,2
+splice 9/1/end TypeError 2:1,2
+splice 0/9/1/2/3 TypeError 2:1,2
+unshift  TypeError 2:1,2
+unshift 1 TypeError 2:1,2
+unshift 1/2/3/4/5/6 TypeError 2:1,2
+concat 1,,3/4/5 7:1,2,1,_,3,4,5 2:1,2
+concat  2:1,2 2:1,2
+slice 1/3 1:2 2:1,2
+slice -2 2:1,2 2:1,2
+indexOf 2 1 2:1,2
+indexOf undefined -1 2:1,2
+indexOf b/-1 -1 2:1,2
+lastIndexOf 2 1 2:1,2
+lastIndexOf 2/-2 -1 2:1,2
+lastIndexOf 1/-9 -1 2:1,2
+includes undefined false 2:1,2
+includes NaN false 2:1,2
+indexOf NaN -1 2:1,2
+includes 0 false 2:1,2
+reverse  TypeError 2:1,2
+shift  TypeError 2:1,2
+map x => x + x 2:2,4 2:1,2
+filter x => x !== 2 1:1 2:1,2
+reduce (a, b) => a + "" + b/ 12 2:1,2
+reduceRight (a, b) => a + "" + b 21 2:1,2
+forEach x => x undefined 2:1,2
+find x => x === undefined undefined 2:1,2
+findLastIndex x => x === 2 1 2:1,2
+splice  0: 3:2,_,1
+splice 1 2:_,1 1:2
+splice 0/2 2:2,_ 1:1
+splice 1/1/x 1:_ 3:2,x,1
+splice 1/0/x/y/z 0: 6:2,x,y,z,_,1
+splice -2/1/p/q 1:_ 4:2,p,q,1
+splice 9/1/end 0: 4:2,_,1,end
+splice 0/9/1/2/3 3:2,_,1 3:1,2,3
+unshift  3 3:2,_,1
+unshift 1 4 4:1,2,_,1
+unshift 1/2/3/4/5/6 9 9:1,2,3,4,5,6,2,_,1
+concat 1,,3/4/5 6:2,,1,1,_,3,4,5 3:2,_,1
+concat  1:2,,1 3:2,_,1
+slice 1/3 2:_,1 3:2,_,1
+slice -2 2:_,1 3:2,_,1
+indexOf 2 0 3:2,_,1
+indexOf undefined -1 3:2,_,1
+indexOf b/-1 -1 3:2,_,1
+lastIndexOf 2 0 3:2,_,1
+lastIndexOf 2/-2 0 3:2,_,1
+lastIndexOf 1/-9 -1 3:2,_,1
+includes undefined true 3:2,_,1
+includes NaN false 3:2,_,1
+indexOf NaN -1 3:2,_,1
+includes 0 false 3:2,_,1
+reverse  1,,2 3:1,_,2
+shift  2 2:_,1
+map x => x + x 3:4,_,2 3:2,_,1
+filter x => x !== 2 1:1 3:2,_,1
+reduce (a, b) => a + "" + b/ 21 3:2,_,1
+reduceRight (a, b) => a + "" + b 12 3:2,_,1
+forEach x => x undefined 3:2,_,1
+find x => x === undefined undefined 3:2,_,1
+findLastIndex x => x === 2 0 3:2,_,1
+splice  TypeError 3:1,2,3
+splice 1 TypeError 3:1,_,_
+splice 0/2 TypeError 3:3,_,_
+splice 1/1/x TypeError 3:1,x,3
+splice 1/0/x/y/z TypeError 3:1,2,3
+splice -2/1/p/q TypeError 3:1,2,3
+splice 9/1/end TypeError 3:1,2,3
+splice 0/9/1/2/3 TypeError 3:1,2,3
+unshift  TypeError 3:1,2,3
+unshift 1 TypeError 3:1,2,3
+unshift 1/2/3/4/5/6 TypeError 3:1,2,3
+concat 1,,3/4/5 8:1,2,3,1,_,3,4,5 3:1,2,3
+concat  3:1,2,3 3:1,2,3
+slice 1/3 2:2,3 3:1,2,3
+slice -2 2:2,3 3:1,2,3
+indexOf 2 1 3:1,2,3
+indexOf undefined -1 3:1,2,3
+indexOf b/-1 -1 3:1,2,3
+lastIndexOf 2 1 3:1,2,3
+lastIndexOf 2/-2 1 3:1,2,3
+lastIndexOf 1/-9 -1 3:1,2,3
+includes undefined false 3:1,2,3
+includes NaN false 3:1,2,3
+indexOf NaN -1 3:1,2,3
+includes 0 false 3:1,2,3
+reverse  3:3,2,1 3:3,2,1
+shift  TypeError 3:2,3,_
+map x => x + x 3:2,4,6 3:1,2,3
+filter x => x !== 2 2:1,3 3:1,2,3
+reduce (a, b) => a + "" + b/ 123 3:1,2,3
+reduceRight (a, b) => a + "" + b 321 3:1,2,3
+forEach x => x undefined 3:1,2,3
+find x => x === undefined undefined 3:1,2,3
+findLastIndex x => x === 2 1 3:1,2,3
+4:1,2,3,_
+2:2,_ 3:1,n,_
+-1 true
+Sub true true 2:2,3
+{"0":1,"made":1,"length":1} {"0":5,"made":0,"length":1}
+4
+6:5,6,5,6,5,6 6:5,6,_,_,_,7
+3 0 1 1
+2431 2999 2992 s u
+splice  0: 3:1,proto,2
+splice 1 2:proto,2 1:1
+splice 0/2 2:1,proto 1:2
+splice 1/1/x 1:proto 3:1,x,2
+splice 1/0/x/y/z 0: 6:1,x,y,z,proto,2
+splice -2/1/p/q 1:proto 4:1,p,q,2
+splice 9/1/end 0: 4:1,proto,2,end
+splice 0/9/1/2/3 3:1,proto,2 3:1,2,3
+unshift  3 3:1,proto,2
+unshift 1 4 4:1,1,proto,2
+unshift 1/2/3/4/5/6 9 9:1,2,3,4,5,6,1,proto,2
+concat 1,proto,3/4/5 8:1,proto,2,1,proto,3,4,5 3:1,proto,2
+concat  3:1,proto,2 3:1,proto,2
+slice 1/3 2:proto,2 3:1,proto,2
+slice -2 2:proto,2 3:1,proto,2
+indexOf 2 2 3:1,proto,2
+indexOf undefined -1 3:1,proto,2
+indexOf b/-1 -1 3:1,proto,2
+lastIndexOf 2 2 3:1,proto,2
+lastIndexOf 2/-2 -1 3:1,proto,2
+lastIndexOf 1/-9 -1 3:1,proto,2
+includes undefined false 3:1,proto,2
+includes NaN false 3:1,proto,2
+indexOf NaN -1 3:1,proto,2
+includes 0 false 3:1,proto,2
+reverse  3:2,proto,1 3:2,proto,1
+shift  1 2:proto,2
+map x => x + x 3:2,protoproto,4 3:1,proto,2
+filter x => x !== 2 2:1,proto 3:1,proto,2
+reduce (a, b) => a + "" + b/ 1proto2 3:1,proto,2
+reduceRight (a, b) => a + "" + b 2proto1 3:1,proto,2
+forEach x => x undefined 3:1,proto,2
+find x => x === undefined undefined 3:1,proto,2
+findLastIndex x => x === 2 2 3:1,proto,2
+4:0,proto,proto,9 1 true

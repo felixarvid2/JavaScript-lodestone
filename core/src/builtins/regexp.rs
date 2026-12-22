@@ -20,7 +20,7 @@ use super::{
 };
 use crate::heap::HeapError;
 use crate::heap::object::{InternalTag, ObjectKind};
-use crate::heap::string::StringRepr;
+use crate::heap::string::UnitSlice;
 use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, StringId, Value};
@@ -614,15 +614,15 @@ pub(super) fn run(
     let flag = &cx.host.interrupt;
     let hooks = &mut cx.host.hooks;
     let mut stop = || flag.load(core::sync::atomic::Ordering::Relaxed) || hooks.interrupt();
-    let result = match &cx.heap.string(string).repr() {
-        StringRepr::OneByte(bytes) => oxide_regexp::execute_latin1_with_interrupt(
+    let result = match cx.heap.string(string).repr().view() {
+        UnitSlice::OneByte(bytes) => oxide_regexp::execute_latin1_with_interrupt(
             &cx.host.regexp_scratch,
             compiled,
             bytes,
             start,
             &mut stop,
         ),
-        StringRepr::TwoByte(units) => oxide_regexp::execute_with_interrupt(
+        UnitSlice::TwoByte(units) => oxide_regexp::execute_with_interrupt(
             &cx.host.regexp_scratch,
             compiled,
             units,

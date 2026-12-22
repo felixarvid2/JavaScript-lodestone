@@ -2,7 +2,7 @@ use alloc::{vec, vec::Vec};
 
 use super::{ENGINE_FINGERPRINT, HEADER_SIZE, ImageError, MAGIC, NONE, VERSION, Writer, wire};
 use crate::bytecode::{Capture, CodeUnit, Insn, flags};
-use crate::heap::string::StringRepr;
+use crate::heap::string::UnitSlice;
 use crate::{FxHashMap, Heap, KeyKind, Kind, ObjectId, ObjectKind, Runtime, StringId, Value};
 
 /// Exports a freshly compiled classic script before it has executed.
@@ -96,12 +96,12 @@ fn encode(
     body.count(key_count)?;
     body.count(encoder.text.len())?;
     for id in encoder.text {
-        match heap.string(id).repr() {
-            StringRepr::OneByte(bytes) => {
+        match heap.string(id).repr().view() {
+            UnitSlice::OneByte(bytes) => {
                 body.u8(0);
                 body.blob(bytes)?;
             }
-            StringRepr::TwoByte(units) => {
+            UnitSlice::TwoByte(units) => {
                 body.u8(1);
                 body.count(units.len())?;
                 for &unit in units {

@@ -23,7 +23,43 @@ pub enum Latin1 {
     Static(&'static [u8]),
     /// Shared with the embedder ([`super::Heap::share_latin1`]).
     Shared(Rc<[u8]>),
+    /// Part or all of what several strings share ([`super::Heap::slice_string`]).
+    Slice {
+        base: Rc<SliceBase>,
+        start: u32,
+        len: u32,
+    },
 }
+
+/// The units a string shares with the strings cut from it. They count
+/// toward the heap cap until the last of those is freed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SliceBase {
+    bytes: Latin1,
+    counter: Rc<Cell<usize>>,
+}
+
+impl SliceBase {
+    fn new(bytes: Latin1, counter: &Rc<Cell<usize>>) -> Rc<Self> {
+        counter.set(counter.get() + bytes.len());
+        Rc::new(SliceBase {
+            bytes,
+            counter: Rc::clone(counter),
+        })
+    }
+}
+
+impl Drop for SliceBase {
+    fn drop(&mut self) {
+        self.counter.set(self.counter.get() - self.bytes.len());
+    }
+}
+
+/// Shorter substrings are copied.
+pub(crate) const SHORTEST_SLICE: usize = 1024;
+
+/// A slice keeps at most this many times its own length alive.
+const SLICE_SHARE: usize = 8;
 
 impl Deref for Latin1 {
     type Target = [u8];
@@ -34,6 +70,9 @@ impl Deref for Latin1 {
             Self::Owned(bytes) => bytes,
             Self::Static(bytes) => bytes,
             Self::Shared(bytes) => bytes,
+            Self::Slice { base, start, len } => {
+                &base.bytes[*start as usize..*start as usize + *len as usize]
+            }
         }
     }
 }
@@ -62,10 +101,92 @@ impl From<Box<[u8]>> for Latin1 {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum StringRepr {
     OneByte(Latin1),
     TwoByte(Box<[u16]>),
+    /// Part or all of what several strings share, some of it wide.
+    TwoByteSlice {
+        base: Rc<WideBase>,
+        start: u32,
+        len: u32,
+    },
+}
+
+/// The units of a string, however it holds them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitSlice<'a> {
+    OneByte(&'a [u8]),
+    TwoByte(&'a [u16]),
+}
+
+impl PartialEq for StringRepr {
+    fn eq(&self, other: &Self) -> bool {
+        self.view() == other.view()
+    }
+}
+
+impl Eq for StringRepr {}
+
+/// [`SliceBase`] for a two-byte string.
+#[derive(Debug)]
+pub struct WideBase {
+    units: Box<[u16]>,
+    /// Where the units after the last wide one start.
+    narrow_from: usize,
+    /// Those units in one byte each, once a string is cut from them: a
+    /// single dash or quote in a source text does not make every string
+    /// that follows it a copy.
+    narrow: OnceCell<Rc<SliceBase>>,
+    counter: Rc<Cell<usize>>,
+}
+
+impl WideBase {
+    fn new(units: Box<[u16]>, counter: &Rc<Cell<usize>>) -> Rc<Self> {
+        counter.set(counter.get() + units.len() * 2);
+        Rc::new(WideBase {
+            narrow_from: units
+                .iter()
+                .rposition(|&unit| unit > 0xFF)
+                .map_or(0, |last| last + 1),
+            units,
+            narrow: OnceCell::new(),
+            counter: Rc::clone(counter),
+        })
+    }
+
+    /// The units `start..end`, sharing storage; `None` for a part before the
+    /// last wide unit with no wide unit of its own.
+    fn slice(self: &Rc<Self>, start: usize, end: usize) -> Option<StringRepr> {
+        let len = (end - start) as u32;
+        if start >= self.narrow_from {
+            let base = self.narrow.get_or_init(|| {
+                let narrow: Vec<u8> = self.units[self.narrow_from..]
+                    .iter()
+                    .map(|&unit| unit as u8)
+                    .collect();
+                SliceBase::new(narrow.into(), &self.counter)
+            });
+            return Some(StringRepr::OneByte(Latin1::Slice {
+                base: Rc::clone(base),
+                start: (start - self.narrow_from) as u32,
+                len,
+            }));
+        }
+        let wide =
+            end >= self.narrow_from || self.units[start..end].iter().any(|&unit| unit > 0xFF);
+        wide.then(|| StringRepr::TwoByteSlice {
+            base: Rc::clone(self),
+            start: start as u32,
+            len,
+        })
+    }
+}
+
+impl Drop for WideBase {
+    fn drop(&mut self) {
+        self.counter.set(self.counter.get() - self.units.len() * 2);
+    }
 }
 
 impl StringRepr {
@@ -95,10 +216,21 @@ impl StringRepr {
         }
     }
 
-    pub fn len(&self) -> usize {
+    #[inline]
+    pub fn view(&self) -> UnitSlice<'_> {
         match self {
-            StringRepr::OneByte(bytes) => bytes.len(),
-            StringRepr::TwoByte(units) => units.len(),
+            StringRepr::OneByte(bytes) => UnitSlice::OneByte(bytes),
+            StringRepr::TwoByte(units) => UnitSlice::TwoByte(units),
+            StringRepr::TwoByteSlice { base, start, len } => {
+                UnitSlice::TwoByte(&base.units[*start as usize..*start as usize + *len as usize])
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self.view() {
+            UnitSlice::OneByte(bytes) => bytes.len(),
+            UnitSlice::TwoByte(units) => units.len(),
         }
     }
 
@@ -107,20 +239,24 @@ impl StringRepr {
     }
 
     pub fn unit(&self, index: usize) -> u16 {
-        match self {
-            StringRepr::OneByte(bytes) => u16::from(bytes[index]),
-            StringRepr::TwoByte(units) => units[index],
+        match self.view() {
+            UnitSlice::OneByte(bytes) => u16::from(bytes[index]),
+            UnitSlice::TwoByte(units) => units[index],
         }
     }
 
     pub fn units(&self) -> impl Iterator<Item = u16> + '_ {
-        (0..self.len()).map(|index| self.unit(index))
+        let view = self.view();
+        (0..self.len()).map(move |index| match view {
+            UnitSlice::OneByte(bytes) => u16::from(bytes[index]),
+            UnitSlice::TwoByte(units) => units[index],
+        })
     }
 
     pub fn content_bytes(&self) -> usize {
-        match self {
-            StringRepr::OneByte(bytes) => bytes.len(),
-            StringRepr::TwoByte(units) => units.len() * 2,
+        match self.view() {
+            UnitSlice::OneByte(bytes) => bytes.len(),
+            UnitSlice::TwoByte(units) => units.len() * 2,
         }
     }
 
@@ -129,16 +265,17 @@ impl StringRepr {
         match self {
             Self::OneByte(Latin1::Owned(bytes)) => bytes.len(),
             Self::OneByte(Latin1::Shared(bytes)) => bytes.len(),
-            Self::OneByte(Latin1::Static(_)) => 0,
+            Self::OneByte(Latin1::Static(_) | Latin1::Slice { .. }) => 0,
             Self::TwoByte(units) => core::mem::size_of_val(&**units),
+            Self::TwoByteSlice { .. } => 0,
         }
     }
 
     /// Lossy conversion for diagnostics and tests.
     pub fn to_rust_string(&self) -> String {
-        match self {
-            StringRepr::OneByte(bytes) => bytes.iter().map(|&byte| char::from(byte)).collect(),
-            StringRepr::TwoByte(units) => String::from_utf16_lossy(units),
+        match self.view() {
+            UnitSlice::OneByte(bytes) => bytes.iter().map(|&byte| char::from(byte)).collect(),
+            UnitSlice::TwoByte(units) => String::from_utf16_lossy(units),
         }
     }
 
@@ -263,11 +400,79 @@ impl StringRecord {
         if let Latin1::Shared(shared) = bytes {
             return Some(Rc::clone(shared));
         }
+        if let Latin1::Slice { base, len, .. } = bytes
+            && *len as usize == base.bytes.len()
+            && let Latin1::Shared(shared) = &base.bytes
+        {
+            return Some(Rc::clone(shared));
+        }
         let shared: Rc<[u8]> = Rc::from(&**bytes);
         if matches!(bytes, Latin1::Owned(_)) {
             *bytes = Latin1::Shared(Rc::clone(&shared));
         }
         Some(shared)
+    }
+
+    /// The units `start..end` without copying them; the record then shares
+    /// its own. `None` when a copy is better.
+    fn slice(&mut self, start: usize, end: usize, counter: &Rc<Cell<usize>>) -> Option<StringRepr> {
+        let len = end - start;
+        let bytes = match self.flat.get_mut()? {
+            StringRepr::OneByte(bytes) => bytes,
+            repr => {
+                let whole = match &*repr {
+                    StringRepr::TwoByteSlice { base, .. } => base.units.len(),
+                    repr => repr.len(),
+                };
+                if len < whole.div_ceil(SLICE_SHARE) {
+                    return None;
+                }
+                if let StringRepr::TwoByte(units) = repr {
+                    *repr = StringRepr::TwoByteSlice {
+                        base: WideBase::new(core::mem::take(units), counter),
+                        start: 0,
+                        len: whole as u32,
+                    };
+                }
+                let StringRepr::TwoByteSlice {
+                    base, start: from, ..
+                } = repr
+                else {
+                    unreachable!("shared above");
+                };
+                let from = *from as usize;
+                return base.slice(from + start, from + end);
+            }
+        };
+        let whole = match bytes {
+            Latin1::Static(bytes) => {
+                return Some(StringRepr::OneByte(Latin1::Static(&bytes[start..end])));
+            }
+            Latin1::Slice { base, .. } => base.bytes.len(),
+            _ => bytes.len(),
+        };
+        if len < whole.div_ceil(SLICE_SHARE) {
+            return None;
+        }
+        if let Latin1::Owned(_) | Latin1::Shared(_) = bytes {
+            let owned = core::mem::replace(bytes, Latin1::Static(&[]));
+            *bytes = Latin1::Slice {
+                len: whole as u32,
+                base: SliceBase::new(owned, counter),
+                start: 0,
+            };
+        }
+        let Latin1::Slice {
+            base, start: from, ..
+        } = bytes
+        else {
+            unreachable!("shared above");
+        };
+        Some(StringRepr::OneByte(Latin1::Slice {
+            base: Rc::clone(base),
+            start: *from + start as u32,
+            len: len as u32,
+        }))
     }
 
     pub(super) fn deferred_bytes(&self) -> u64 {
@@ -282,7 +487,7 @@ impl StringRecord {
     /// counted the rope as empty).
     pub(crate) fn flattened_rope_bytes(&self) -> usize {
         match self.flat.get() {
-            Some(flat) if self.born_rope => flat.content_bytes(),
+            Some(flat) if self.born_rope => flat.owned_bytes(),
             _ => 0,
         }
     }
@@ -328,6 +533,28 @@ impl Record for StringRecord {
 }
 
 impl Heap {
+    /// The units `start..end` of `id` as a representation that shares them,
+    /// where that is better than a copy.
+    pub(crate) fn slice_string(
+        &mut self,
+        id: StringId,
+        start: usize,
+        end: usize,
+    ) -> Option<StringRepr> {
+        if end - start < SHORTEST_SLICE {
+            return None;
+        }
+        self.string(id);
+        let record = self.strings.get_mut(id.0);
+        let (own, rope) = (record.extra_bytes(), record.flattened_rope_bytes());
+        let slice = record.slice(start, end, &self.sliced_bytes);
+        let (own_after, rope_after) = (record.extra_bytes(), record.flattened_rope_bytes());
+        self.strings.adjust_extra(own, own_after);
+        self.rope_bytes
+            .set(self.rope_bytes.get() - rope + rope_after);
+        slice
+    }
+
     /// Join the given numbers of units, repeating each nonempty input as
     /// needed. Admit the final representation before allocating a buffer.
     pub(crate) fn join_strings<const N: usize>(
