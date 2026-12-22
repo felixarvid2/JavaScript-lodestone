@@ -123,7 +123,7 @@ Non-moving mark-sweep (`heap/gc.rs`). Marking uses an explicit stack, never recu
 | Root | Content |
 | --- | --- |
 | the root stack | `RootStack`: values Rust code holds across an allocation; `mark()`, `push()`, `truncate(mark)` |
-| handles | `Handles`: values held by the embedder, released explicitly; the embedding API's object and symbol values each own one |
+| handles | `HandleTable`: values the embedder holds, shared with it by `Rc`; a `Handle` is released explicitly, a `Rooted` counts its clones (the embedding API's object and symbol values) |
 | fixed roots | the realm's global object and intrinsics |
 | the register file | `registers[..top]`: the running frame's window and every frame below it |
 | the frame table | each frame's function object |
