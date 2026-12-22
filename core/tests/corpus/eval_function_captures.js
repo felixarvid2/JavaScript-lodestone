@@ -16,3 +16,6 @@ show(eval("function s() { return t; } let t = 11; s();"));
 show(eval("let u = 12; function v(x = u) { return eval('x + u'); } v();"));
 for (var i = 0; i < 2; i++) show(eval("let w = i; function x() { return w; } x"  )());
 with ({ y: 1 }) { eval("let z = 13; function aa() { return z + y; } show(aa());"); }
+// `this` and `new.target` are not references, wherever they are read.
+show([(() => delete this)(), eval("delete this"), (function () { "use strict"; return (() => delete this)(); })()]);
+show((function () { return [eval("delete new.target"), (() => delete new.target)(), eval("delete arguments")]; })());

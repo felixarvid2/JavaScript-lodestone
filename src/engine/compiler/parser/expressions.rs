@@ -28,6 +28,7 @@ use crate::engine::compiler::parser::context::MemberReference;
 use crate::engine::compiler::parser::context::Parser;
 use crate::engine::compiler::parser::context::PowerMode;
 use crate::engine::compiler::parser::diagnostics::source_offset;
+use crate::engine::compiler::pseudo_binding::PseudoBinding;
 use crate::engine::compiler::stack_guard::ParserStackFrame;
 use crate::engine::value::JsString;
 use crate::engine::value::PrimitiveValue as Value;
@@ -767,10 +768,13 @@ impl<'source> Parser<'source> {
             } else if self.current_ir().ops.len() == operand_start + 1
                 && matches!(
                     self.current_ir().ops[operand_start].op,
+                    // `this` and `new.target` are read by name in arrow
+                    // functions and `eval` code, but are values here.
                     IrOp::Identifier {
                         access: IdentifierAccess::Get,
+                        name,
                         ..
-                    }
+                    } if PseudoBinding::from_name(self.names.name(name)).is_none()
                 )
             {
                 if self.current_ir().strict {

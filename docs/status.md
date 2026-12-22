@@ -15,6 +15,10 @@ quickjs-oxide is a Rust JavaScript engine available through its command-line app
 
 ## Test262 baseline
 
+The figures here are upstream's at the import, measured in its own scope. What the engine
+passes today, over the whole suite and with Lodestone's method, is in
+[`lodestone/test262.json`](../lodestone/test262.json); `lodestone/test262.py` measures it.
+
 <!-- current-test262-metrics:start -->
 The authoritative Test262 vector has:
 
