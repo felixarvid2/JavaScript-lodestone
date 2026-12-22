@@ -1,12 +1,12 @@
 //! `Promise`: the constructor, `then`, `catch`, `finally` and the static
-//! combinators, over `vm::jobs`. `Symbol.species` is dropped: `then` and
-//! `finally` use `%Promise%`.
+//! combinators, over `vm::jobs`. `then` and `finally` construct through
+//! `SpeciesConstructor`.
 
 use alloc::vec::Vec;
 
 use super::{
     Native, accessor, install_constructor, link_constructor, methods, native_closure, native_data,
-    to_string_tag,
+    species, to_string_tag,
 };
 use crate::heap::HeapError;
 use crate::runtime::{Intrinsic, Names, WellKnown};
@@ -63,7 +63,7 @@ fn root(cx: &mut Cx<'_>, value: Value) {
     cx.heap.roots().push(value);
 }
 
-/// `get [Symbol.species]`: `this` (the accessor exists; nothing reads it).
+/// `get [Symbol.species]`: `this`, on every constructor that has one.
 pub(super) fn species_getter(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     Ok(site.this(cx))
 }
@@ -117,11 +117,22 @@ fn this_promise(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
     Err(error::object_expected(cx, "Promise"))
 }
 
+/// `SpeciesConstructor(promise, %Promise%)`, rooted.
+fn species_constructor(cx: &mut Cx<'_>, promise: ObjectId) -> Result<Value, Throw> {
+    species::constructor(
+        cx,
+        promise,
+        Intrinsic::PromisePrototype,
+        Intrinsic::Promise,
+        Intrinsic::Promise,
+    )
+}
+
 /// `Promise.prototype.then(onFulfilled, onRejected)`.
 pub(super) fn then(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let promise = this_promise(cx, &site)?;
     let (on_fulfilled, on_rejected) = (site.arg(cx, 0), site.arg(cx, 1));
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
+    let constructor = species_constructor(cx, promise)?;
     let capability = jobs::new_capability(cx, constructor)?;
     jobs::perform_then(
         cx,
@@ -145,12 +156,12 @@ pub(super) fn catch(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 /// `Promise.prototype.finally(onFinally)`.
 pub(super) fn finally(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.this(cx);
-    if this.as_object().is_none() {
+    let Some(promise) = this.as_object() else {
         return Err(error::type_error(cx, "not an object"));
-    }
+    };
+    let constructor = species_constructor(cx, promise)?;
     let on_finally = site.arg(cx, 0);
     let (then_finally, catch_finally) = if ops::is_callable(cx.heap, on_finally) {
-        let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
         let data = native_data(cx, &[on_finally, constructor])?;
         root(cx, Value::object(data));
         let then_finally = native_closure(cx, Native::PromiseThenFinally, data)?;
