@@ -1272,3 +1272,16 @@ fn identifier_rest_parameter_early_errors_match_quickjs_policy() {
     compile_unlinked_script("'use strict';function f(...rest){}")
         .expect("inherited strictness does not make a rest parameter directive invalid");
 }
+
+#[test]
+fn a_slash_after_a_template_divides_in_arrow_parameter_defaults() {
+    for source in [
+        "((a=`8`/2)=>a)()",
+        "((a=`8${''}`/2)=>a)()",
+        "((a=`${`16`/2}`/2)=>a)()",
+        "((a=`8`/2,b=/[)]/.source)=>a)()",
+        "(([a=`8`/2]=[])=>a)()",
+    ] {
+        assert_eq!(evaluate_in_context(source), Value::Int(4), "{source}");
+    }
+}
