@@ -6,7 +6,8 @@
 Loads every page of SITES (`id | category | url | ...`) once per shell, the shells at the same time,
 under `perf record`. Build the shells with `RUSTFLAGS="-Cforce-frame-pointers=yes"`. A sample belongs
 to the innermost frame that is the engine's or Lodestone's; what both call (the allocator, `core`,
-hash tables) goes to the caller. A frame that has neither is `unknown`.
+hash tables) goes to the caller. Lodestone's work is `dom` when a script waits for it, else `host`; a
+`called` line sums what one function that scripts call costs with everything below it.
 """
 
 import argparse
@@ -49,8 +50,20 @@ def group(names):
                 return "collect"
             return "compile" if COMPILE.search(name) else "run"
         if host:
-            return "host"
+            # Work of Lodestone that a script waits for, or the page's own.
+            return "dom" if any(ENGINE.search(outer) and not HOST.search(outer) for outer in names) else "host"
     return "unknown"
+
+
+def entry(frames):
+    """The function of Lodestone that a script called: the outermost one inside the engine."""
+    inside = None
+    for name in frames:
+        if ENGINE.search(name) and not HOST.search(name):
+            return inside
+        if HOST.search(name):
+            inside = name
+    return None
 
 
 def profile(perf, data, names):
@@ -66,6 +79,8 @@ def profile(perf, data, names):
             groups[kind] += 1
             owner = next((f for f in frames if ENGINE.search(f) or HOST.search(f)), frames[0])
             hot[f"{kind} {owner[:110]}"] += 1
+            if kind == "dom" and (called := entry(frames)):
+                hot[f"called {called[:110]}"] += 1
     return groups, hot
 
 
@@ -77,6 +92,8 @@ def main():
     parser.add_argument("--only")
     parser.add_argument("--perf", default="perf")
     parser.add_argument("--rate", type=int, default=250)
+    parser.add_argument("--keep", action="store_true", help="keep the samples")
+    parser.add_argument("--top", type=int, default=40, help="functions to list")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     shells = dict(shell.split("=", 1) for shell in args.shells)
@@ -98,7 +115,8 @@ def main():
                 row[name] = None
                 return
         groups, hot = profile(args.perf, data, names[name])
-        data.unlink(missing_ok=True)
+        if not args.keep:
+            data.unlink(missing_ok=True)
         row[name] = {kind: round(count / args.rate, 3) for kind, count in groups.items()}
         text = (args.out / f"{site}-{name}.log").read_text(errors="replace")
         row[name]["stopped"] = text.count("deadline exceeded")
@@ -123,7 +141,7 @@ def main():
     for name in shells:
         engine = sum(totals[name][kind] for kind in ("compile", "run", "collect", "regexp")) / args.rate
         print(name, {kind: round(n / args.rate, 1) for kind, n in totals[name].items()}, f"engine {engine:.1f} s")
-        for function, count in hots[name].most_common(40):
+        for function, count in hots[name].most_common(args.top):
             print(f"  {count / args.rate:6.2f} s {function}")
 
 
