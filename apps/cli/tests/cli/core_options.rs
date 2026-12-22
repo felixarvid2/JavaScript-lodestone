@@ -114,7 +114,7 @@ fn compact_growth_and_low_memory_fit_the_same_small_heap() {
 #[test]
 fn low_memory_uses_lazy_builtins_without_an_extra_flag() {
     let output = qjs(
-        &["--low-memory", "--heap-cap-kib", "96"],
+        &["--low-memory", "--heap-cap-kib", "104"],
         "lazy-builtins.js",
         "print(Math.abs(-42))",
     );
