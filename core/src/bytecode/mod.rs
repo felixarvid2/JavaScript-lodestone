@@ -540,7 +540,7 @@ pub struct CodeStore {
     late: LateUnits,
 }
 
-struct StoredUnit {
+pub(crate) struct StoredUnit {
     unit: CodeUnit,
     call: call_plan::CallPlan,
 }
@@ -640,6 +640,17 @@ impl CodeStore {
     /// [`CodeStore::push`] while the loop borrows the store.
     pub(crate) fn push_late(&self, unit: CodeUnit) -> CodeUnitId {
         self.late.push(StoredUnit::new(unit))
+    }
+
+    pub(crate) fn late_len(&self) -> usize {
+        self.late.len.get() as usize
+    }
+
+    /// Appends validated units, in order, while the loop borrows the store.
+    pub(crate) fn append_late(&self, units: Vec<StoredUnit>) {
+        for unit in units {
+            self.late.push(unit);
+        }
     }
 
     #[inline(always)]

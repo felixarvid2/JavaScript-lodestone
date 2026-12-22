@@ -8,6 +8,7 @@ use crate::bytecode::{
     Capture, CodeStore, CodeUnit, CodeUnitId, EvalEnvironment, Format, Handler, Insn, Instructions,
     Opcode, SourcePosition, UnitMetadata, flags,
 };
+use crate::embed::{CodeView, NativeCx};
 use crate::heap::atom::KEY_INDEX_LIMIT;
 use crate::vm::compile::Compiler;
 use crate::{
@@ -137,50 +138,61 @@ impl<'a> ScriptImage<'a> {
 
     /// Install the verified script. Run the unrooted result or hold it before
     /// allocating again. A failed load publishes no units or cache sites.
-    pub fn instantiate(mut self, runtime: &mut Runtime) -> Result<ObjectId, HeapError> {
-        let base = runtime.code.units.len();
+    pub fn instantiate(self, runtime: &mut Runtime) -> Result<ObjectId, HeapError> {
+        self.install(&mut runtime.native_cx())
+    }
+
+    /// [`ScriptImage::instantiate`], also inside a host function: the loop
+    /// then borrows the code store, and the units go where they do not move
+    /// the running ones.
+    pub fn install(mut self, cx: &mut NativeCx<'_>) -> Result<ObjectId, HeapError> {
         let count = self.code.len();
-        if base
+        let (stored, first) = match &cx.code {
+            CodeView::Owned(code) => (code.units.len(), 0),
+            CodeView::Shared(code) => (code.late_len(), crate::bytecode::LATE),
+        };
+        if stored
             .checked_add(count)
             .is_none_or(|end| end > crate::bytecode::LATE as usize)
         {
             return Err(HeapError::OutOfMemory);
         }
+        let base = first | stored as u32;
 
         // Use Hold, not Pin, while allocation can still fail. Every new atom
         // and constant is reachable during staging. None becomes permanent
         // if the heap refuses even the final bytecode or cache allocation.
-        let defer_caches = runtime.realm.lazy_image_caches;
-        let mut compiler = runtime.transient_compiler();
+        let defer_caches = cx.realm.lazy_image_caches;
+        let mut compiler = cx.compiler(true);
         let mark = compiler.heap_mut().roots().mark();
-        let result = self.stage(&mut compiler, base as u32, defer_caches);
+        let result = self.stage(&mut compiler, base, defer_caches);
         compiler.heap_mut().roots().truncate(mark);
         drop(compiler);
-        runtime.heap.finish_installation();
+        cx.heap.finish_installation();
         let (function, atoms) = result?;
 
         // Only static IDs are referenced. No safepoint or guest call may
         // intervene between releasing the temporary roots and publication.
-        if base != 0 {
-            runtime
-                .code
-                .units
+        if let CodeView::Owned(code) = &mut cx.code
+            && stored != 0
+        {
+            code.units
                 .try_reserve(count)
                 .map_err(|_| HeapError::OutOfMemory)?;
         }
         for &key in &atoms[..self.key_count] {
-            runtime.heap.pin_atom(key);
+            cx.heap.pin_atom(key);
         }
         link_keys(&mut self.code, atoms, self.key_count);
         if !defer_caches {
             for stored in &self.code.units {
-                runtime.heap.ics.reserve(&stored.unit, false);
+                cx.heap.ics.reserve(&stored.unit, false);
             }
         }
-        if runtime.code.is_empty() {
-            runtime.code = self.code;
-        } else {
-            runtime.code.units.append(&mut self.code.units);
+        match &mut cx.code {
+            CodeView::Owned(code) if code.is_empty() => **code = self.code,
+            CodeView::Owned(code) => code.units.append(&mut self.code.units),
+            CodeView::Shared(code) => code.append_late(self.code.units),
         }
         Ok(function)
     }
@@ -302,6 +314,15 @@ fn reserved<T>(count: usize) -> Result<Vec<T>, HeapError> {
     v.try_reserve_exact(count)
         .map_err(|_| HeapError::OutOfMemory)?;
     Ok(v)
+}
+
+impl NativeCx<'_> {
+    /// [`Runtime::load_image`], also inside a host function.
+    pub fn load_image(&mut self, bytes: &[u8]) -> Result<ObjectId, LoadError> {
+        ScriptImage::decode(bytes)?
+            .install(self)
+            .map_err(LoadError::Heap)
+    }
 }
 
 impl Runtime {
