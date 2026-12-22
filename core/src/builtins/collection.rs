@@ -339,9 +339,9 @@ fn construct_collection(
                 let Some(entry) = item.as_object() else {
                     return Err(error::type_error(cx, "not an object"));
                 };
-                let key = internal::get_property(cx, entry, PropertyKey::index(0).unwrap())?;
+                let key = super::object::entry_part(cx, entry, 0)?;
                 root(cx, key);
-                let value = internal::get_property(cx, entry, PropertyKey::index(1).unwrap())?;
+                let value = super::object::entry_part(cx, entry, 1)?;
                 root(cx, value);
                 if direct && tag == InternalTag::Map {
                     set_entry(cx, object, key, value)
@@ -787,6 +787,14 @@ impl SetRecord {
 fn copy_set(cx: &mut Cx<'_>, set: ObjectId) -> Result<ObjectId, Throw> {
     let prototype = cx.realm.intrinsic(Intrinsic::SetPrototype);
     let result = new_collection(cx, InternalTag::Set, prototype)?;
+    error::tick_n(cx, cx.heap.table(set).entries())?;
+    if cx
+        .heap
+        .table_copy(set, result)
+        .map_err(|e| error::heap_error(cx, e))?
+    {
+        return Ok(result);
+    }
     let cursor = cx
         .heap
         .table_cursor(set)
