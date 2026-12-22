@@ -344,7 +344,7 @@ fn set_prototype_on_the_chain_invalidates() {
 }
 
 #[test]
-fn dictionary_receivers_and_misses_stay_uncached() {
+fn dictionary_receivers_are_cached_and_misses_are_not() {
     let mut reader = Reader::new("x");
     let object = reader.object(None);
     reader.add(object, "x", 1);
@@ -357,7 +357,16 @@ fn dictionary_receivers_and_misses_stay_uncached() {
         .unwrap();
     assert!(reader.runtime.heap().is_dictionary(object));
     assert_eq!(reader.read(Value::object(object)), Value::int32(1));
-    assert!(reader.entry().is_empty());
+    assert_eq!(
+        reader.entry().w0,
+        reader.runtime.heap().shape_of(object).index()
+    );
+    // An edit that may move the slot gives the object another shape.
+    let x = key(&mut reader.runtime, "x");
+    let heap = reader.runtime.heap_mut();
+    heap.delete_property(object, x).unwrap();
+    assert_eq!(reader.read(Value::object(object)), Value::UNDEFINED);
+    let mut reader = Reader::new("x");
     let empty = reader.object(None);
     assert_eq!(reader.read(Value::object(empty)), Value::UNDEFINED);
     assert!(reader.entry().is_empty());
@@ -365,7 +374,10 @@ fn dictionary_receivers_and_misses_stay_uncached() {
     let global = reader.runtime.global_object();
     reader.add(global, "x", 3);
     assert_eq!(reader.read(Value::object(global)), Value::int32(3));
-    assert!(reader.entry().is_empty());
+    assert_eq!(
+        reader.entry().w0,
+        reader.runtime.heap().shape_of(global).index()
+    );
 }
 
 #[test]

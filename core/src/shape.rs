@@ -10,6 +10,10 @@
 //! Dictionary mode gives an object an unshared shape with its own hash table
 //! and insertion-ordered entry list. It is entered on deletion, past
 //! [`DICTIONARY_THRESHOLD`] properties, and always for the global object.
+//! An inline cache may hold a slot of such a shape, or that a key is absent
+//! from it; the dictionary notes which, and an edit that would make the
+//! entry wrong moves the dictionary to a shape of a new id
+//! ([`Heap::note_cached`]).
 //!
 //! Only guarded prototype chains need `PrototypeInfo` records, with a
 //! validity cell and the list of guarded objects that inherit from it. Any
@@ -271,6 +275,19 @@ impl DictEntry {
     }
 }
 
+/// What an inline cache entry relies on in a dictionary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cached {
+    /// The slot and the flags of an own property.
+    Own = 1,
+    /// That a key is absent, and the prototype.
+    Absent = 2,
+}
+
+/// The shapes a dictionary moves through before its object goes uncached:
+/// an object used as a map would otherwise take one per edit.
+const MAX_RENEWALS: u8 = 200;
+
 /// The unshared table of a dictionary-mode object.
 #[derive(Default)]
 pub struct Dictionary {
@@ -280,6 +297,9 @@ pub struct Dictionary {
     /// Deleting a key never needs a separate allocation for a free list.
     free_head: Option<u32>,
     next_slot: u32,
+    /// The [`Cached`] bits of the entries made for the current shape.
+    cached: u8,
+    renewals: u8,
 }
 
 enum DictionaryEdit {
@@ -1178,6 +1198,7 @@ impl Heap {
             return Err(HeapError::DuplicateKey);
         }
         let keep = [Value::object(object), key.to_value(), values[0], values[1]];
+        self.renew_dictionary(object, Cached::Absent, &keep)?;
         self.prepare_dictionary(object, DictionaryEdit::Insert(flags), &keep)?;
         let header = *self.objects.get(object.0);
         let slots = header.slots();
@@ -1196,6 +1217,63 @@ impl Heap {
         if header.has(flags::USED_AS_PROTOTYPE) {
             self.invalidate(object);
         }
+        Ok(())
+    }
+
+    /// Whether an inline cache may hold what [`Heap::note_cached`] names of
+    /// `object`, a dictionary.
+    pub(crate) fn may_cache_dictionary(&self, object: ObjectId) -> bool {
+        self.shape(self.shape_of(object))
+            .dictionary
+            .as_ref()
+            .is_some_and(|dictionary| dictionary.renewals < MAX_RENEWALS)
+    }
+
+    /// Notes that an inline cache holds something of `object`, if that is a
+    /// dictionary.
+    pub(crate) fn note_cached(&mut self, object: ObjectId, what: Cached) {
+        let shape = self.shape_of(object);
+        if let Some(dictionary) = &mut self.shapes.get_mut(shape.0).dictionary {
+            dictionary.cached |= what as u8;
+        }
+    }
+
+    /// Gives a dictionary object a new shape before an edit that would make
+    /// what a cache holds of it (`what`) wrong. `keep` as in
+    /// [`Heap::prepare_dictionary`].
+    #[inline]
+    fn renew_dictionary(
+        &mut self,
+        object: ObjectId,
+        what: Cached,
+        keep: &[Value],
+    ) -> Result<(), HeapError> {
+        let shape = self.shape(self.shape_of(object));
+        match &shape.dictionary {
+            Some(dictionary) if dictionary.cached & what as u8 != 0 => {
+                self.renew_dictionary_slow(object, keep)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    #[cold]
+    fn renew_dictionary_slow(&mut self, object: ObjectId, keep: &[Value]) -> Result<(), HeapError> {
+        let need = Need {
+            shapes: 1,
+            ..Need::default()
+        };
+        self.safepoint(&need, keep)?;
+        let old = self.shapes.get_mut(self.objects.get(object.0).shape.0);
+        let mut shape = Shape::root(old.prototype, old.kind);
+        shape.validity = old.validity;
+        let mut dictionary = old.dictionary.take().expect("a dictionary shape");
+        dictionary.cached = 0;
+        dictionary.renewals += 1;
+        self.shapes.adjust_extra(dictionary.owned_bytes(), 0);
+        shape.dictionary = Some(dictionary);
+        let shape = ShapeId(self.shapes.alloc(shape, &mut self.gc.room));
+        self.objects.get_mut(object.0).shape = shape;
         Ok(())
     }
 
@@ -1342,6 +1420,9 @@ impl Heap {
         if !self.is_dictionary(object) {
             self.prepare_dictionary(object, DictionaryEdit::Remove, &[Value::object(object)])?;
         }
+        if !flags.has(PropertyFlags::AUTOINIT) {
+            self.renew_dictionary(object, Cached::Own, &[Value::object(object)])?;
+        }
         let header = *self.objects.get(object.0);
         let dictionary = self
             .shapes
@@ -1376,6 +1457,10 @@ impl Heap {
         }
         debug_assert!(!self.is_pending_closure(object), "a pending closure");
         debug_assert_eq!(old.width(), flags.width(), "a data/accessor change");
+        // No entry holds a property that is yet to be made.
+        if !old.has(PropertyFlags::AUTOINIT) {
+            self.renew_dictionary(object, Cached::Own, &[Value::object(object)])?;
+        }
         let header = *self.objects.get(object.0);
         if header.has(flags::DICTIONARY) {
             let dictionary = self
@@ -1421,6 +1506,9 @@ impl Heap {
                 self.set_property_flags(object, key, flags)?;
                 old_slot
             } else {
+                if !old.has(PropertyFlags::AUTOINIT) {
+                    self.renew_dictionary(object, Cached::Own, &[Value::object(object)])?;
+                }
                 self.prepare_dictionary(
                     object,
                     DictionaryEdit::Reslot(flags),
@@ -1496,6 +1584,8 @@ impl Heap {
             }
             walk = self.prototype_of(current);
         }
+        let new = prototype.map_or(Value::NULL, Value::object);
+        self.renew_dictionary(object, Cached::Absent, &[Value::object(object), new])?;
         let header = *self.objects.get(object.0);
         if header.has(flags::DICTIONARY) {
             if let Some(prototype) = prototype {

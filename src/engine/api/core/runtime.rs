@@ -590,7 +590,7 @@ impl Runtime {
         let debug_info = self.shared.debug_info.get();
         let lowered = {
             let mut compiler = entry.inner.core.compiler();
-            super::compile::compile_script(&mut compiler, source, filename, debug_info)
+            super::compile::compile_script(&mut compiler, source, filename, debug_info, false)
         };
         let lowered = match lowered {
             Ok(lowered) => lowered,

@@ -402,7 +402,7 @@ impl View<'_> {
         let debug_info = self.shared.debug_info.get();
         let lowered = {
             let mut compiler = self.core.compiler(transient);
-            compile_script(&mut compiler, source, filename, debug_info)
+            compile_script(&mut compiler, source, filename, debug_info, true)
         };
         match lowered {
             Ok(lowered) => Ok(FunctionBytecodeRef::new(

@@ -70,16 +70,19 @@ pub(crate) enum ScriptCompileError {
     Lower(LowerError),
 }
 
-/// Compiles and lowers the script `source` into `compiler`.
+/// Compiles and lowers the script `source` into `compiler`. With `lazy`,
+/// functions wait for their first call: the runtime must have this compiler
+/// installed.
 pub(crate) fn compile_script(
     compiler: &mut Compiler<'_>,
     source: &[u8],
     filename: &str,
     debug_info: DebugInfoMode,
+    lazy: bool,
 ) -> Result<LoweredScript, ScriptCompileError> {
     let script = validate_source_length(source.len())
         .and_then(|()| Ok(SourceText::try_from_raw_bytes(source)?))
-        .and_then(|source| compile_script_source(&source, filename, debug_info, true))
+        .and_then(|source| compile_script_source(&source, filename, debug_info, lazy))
         .map_err(ScriptCompileError::Front)?;
     lower_script_into(compiler, &script).map_err(ScriptCompileError::Lower)
 }
@@ -215,6 +218,7 @@ pub(crate) fn run_agent_script(
         source.as_bytes(),
         "<agent>",
         DebugInfoMode::Full,
+        false,
     )
     .map_err(|error| match error {
         ScriptCompileError::Front(error) => error.to_string(),

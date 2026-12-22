@@ -33,7 +33,7 @@ pub fn compile_script(
     filename: &str,
 ) -> Result<ObjectId, CompileError> {
     let mut compiler = cx.compiler(source.len() < KEPT);
-    match compile::compile_script(&mut compiler, source, filename, DebugInfoMode::Full) {
+    match compile::compile_script(&mut compiler, source, filename, DebugInfoMode::Full, true) {
         Ok(lowered) => Ok(lowered.function),
         Err(ScriptCompileError::Front(error)) => {
             Err(compile::front_compile_error(&error, source, filename))
