@@ -73,6 +73,9 @@ pub mod frame_flags {
     pub const VIA_APPLY: u8 = 1 << 4;
     /// Called through a chain of them: `ViaCalls::frames` lists it.
     pub const VIA_CHAIN: u8 = 1 << 5;
+    /// The callback of a builtin the loop runs: its return goes to
+    /// `interp::walk`.
+    pub const WALK: u8 = 1 << 6;
 }
 
 /// One activation. `return_pc` and `return_dst` belong to the caller: where
@@ -169,6 +172,8 @@ pub struct VmStack {
     /// backtrace's `at name (native)` lines and the positions of the frames
     /// that called them.
     pub(crate) natives: Vec<NativeSite>,
+    /// The builtins whose callback is a frame of the loop, innermost last.
+    pub(crate) walks: Vec<interp::Walk>,
     /// The next native called from Rust is listed in no backtrace: an
     /// iterator's `next` stepped by [`call_next`].
     pub(crate) frameless_native: bool,
@@ -214,6 +219,7 @@ impl Default for VmStack {
             native_budget: NATIVE_STACK_BUDGET,
             native_depth: u32::MAX,
             natives: Vec::new(),
+            walks: Vec::new(),
             frameless_native: false,
             via: Box::default(),
             unpositioned: None,

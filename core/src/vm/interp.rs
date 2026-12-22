@@ -37,6 +37,9 @@ use crate::value::{BytecodeId, ObjectId, ScopeId, ShapeId, Value};
 
 mod call_plan;
 mod combined;
+mod walk;
+
+pub(crate) use walk::Walk;
 
 /// What a call's callee value is.
 enum Callee {
@@ -2060,7 +2063,7 @@ enum Called<'a> {
     Entered(UnitRef<'a>),
     Value(Value),
     Threw(Throw),
-    Exit(Value),
+    Exit(Result<Value, Throw>),
     Resume(Resume),
 }
 
@@ -2093,6 +2096,25 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
             Ok(rewritten) => (target, function, window, this, argc, via) = rewritten,
             Err(throw) => return Called::Threw(throw),
         }
+    }
+    if !CONSTRUCT
+        && let Callee::Native(native) = target
+        && native.walks()
+        && cx.heap.vm.via.calls.is_empty()
+        && let Some(called) = walk::start(
+            cx,
+            frame_end(frame, caller),
+            native,
+            function,
+            base + window,
+            this,
+            argc,
+            pc,
+            (base + dst as usize) as u32,
+            TAIL,
+        )
+    {
+        return called;
     }
     match target {
         Callee::Bytecode(object, bytecode) => {
@@ -2499,7 +2521,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                 }
                 Called::Value(value) => set!($dispatch, $insn.a, value),
                 Called::Threw(throw) => Err(throw),
-                Called::Exit(value) => return Ok(value),
+                Called::Exit(value) => return value,
                 Called::Resume(resume) => break $restore resume,
             }
         }};
@@ -3438,7 +3460,10 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         // a tail call) returns to the frame below, loaded once;
                         // the backtrace's `VIA_*` marks do not matter here.
                         if frame.flags
-                            & (frame_flags::ENTRY | frame_flags::CONSTRUCT | frame_flags::TAIL)
+                            & (frame_flags::ENTRY
+                                | frame_flags::CONSTRUCT
+                                | frame_flags::TAIL
+                                | frame_flags::WALK)
                             == 0
                         {
                             break 'restore Resume {
@@ -3448,7 +3473,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             };
                         }
                         match finish_popped_return(cx, frame, value) {
-                            Returned::Exit(value) => return Ok(value),
+                            Returned::Exit(value) => return value,
                             Returned::Resume(resume) => break 'restore resume,
                         }
                     }
@@ -3463,7 +3488,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::Await => {
                         let frame = current_frame!();
                         match suspend_op(cx, &frame, unit, *insn, pc) {
-                            Ok(Returned::Exit(value)) => return Ok(value),
+                            Ok(Returned::Exit(value)) => return value,
                             Ok(Returned::Resume(resume)) => break 'restore resume,
                             Err(throw) => Err(throw),
                         }
@@ -3517,6 +3542,9 @@ fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut next: usize) -> Result<R
         if done.flags & frame_flags::ENTRY != 0 {
             return Err(Throw(thrown));
         }
+        if done.flags & frame_flags::WALK != 0 {
+            walk::end(cx);
+        }
         let caller = top_frame(&cx.heap.vm.frames);
         let caller_unit = cx.unit(caller.unit);
         raise_top(cx, frame_end(&caller, &caller_unit));
@@ -3533,6 +3561,9 @@ fn unwind_uncatchable(cx: &mut Cx<'_>, thrown: Value) -> Throw {
     while let Some(done) = cx.heap.vm.frames.pop() {
         if done.flags & frame_flags::ENTRY != 0 {
             break;
+        }
+        if done.flags & frame_flags::WALK != 0 {
+            walk::end(cx);
         }
     }
     Throw(thrown)
@@ -3857,8 +3888,8 @@ struct Resume {
 }
 
 enum Returned {
-    /// The entry frame returned this value.
-    Exit(Value),
+    /// The entry frame returned this value, or a throw left it.
+    Exit(Result<Value, Throw>),
     /// The caller is on top; restore its roots before installing the value.
     Resume(Resume),
 }
@@ -3975,7 +4006,10 @@ fn suspension(
             }
             let promise = promise?;
             if done.flags & frame_flags::ENTRY != 0 {
-                return Ok(Returned::Exit(promise));
+                return Ok(Returned::Exit(Ok(promise)));
+            }
+            if done.flags & frame_flags::WALK != 0 {
+                return Ok(walk::returned(cx, promise));
             }
             Ok(Returned::Resume(Resume {
                 pc: done.return_pc,
@@ -4025,7 +4059,10 @@ fn finish_popped_return(cx: &mut Cx<'_>, mut done: Frame, mut value: Value) -> R
             }
         }
         if done.flags & frame_flags::ENTRY != 0 {
-            return Returned::Exit(value);
+            return Returned::Exit(Ok(value));
+        }
+        if done.flags & frame_flags::WALK != 0 {
+            return walk::returned(cx, value);
         }
         if done.flags & frame_flags::TAIL != 0 {
             done = cx.heap.vm.frames.pop().expect("a tail caller");

@@ -305,7 +305,7 @@ fn key_at(cx: &mut Cx<'_>, index: u64) -> Result<PropertyKey, Throw> {
 }
 
 /// `Get(O, ToString(index))`.
-fn get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw> {
+pub(crate) fn get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw> {
     error::tick(cx)?;
     if index < u64::from(u32::MAX) {
         let value = cx.heap.get_element(object, index as u32);
@@ -342,7 +342,11 @@ fn has_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<bool, Throw> 
 
 /// The element at `index` if there is one: `HasProperty`, then `Get`.
 #[inline]
-fn present_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Option<Value>, Throw> {
+pub(crate) fn present_at(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    index: u64,
+) -> Result<Option<Value>, Throw> {
     if index < u64::from(u32::MAX) {
         let value = cx.heap.get_element(object, index as u32);
         if !value.is_empty() {
@@ -380,7 +384,7 @@ fn store_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Resu
 }
 
 /// `CreateDataPropertyOrThrow(O, ToString(index), value)`.
-pub(super) fn create_at(
+pub(crate) fn create_at(
     cx: &mut Cx<'_>,
     object: ObjectId,
     index: u64,
@@ -449,7 +453,11 @@ pub(super) fn index_value(index: u64) -> Value {
 }
 
 /// `ArraySpeciesCreate(originalArray, length)`, rooted.
-fn species_create(cx: &mut Cx<'_>, original: ObjectId, length: u64) -> Result<ObjectId, Throw> {
+pub(crate) fn species_create(
+    cx: &mut Cx<'_>,
+    original: ObjectId,
+    length: u64,
+) -> Result<ObjectId, Throw> {
     match species::array_create(cx, original, length)? {
         Some(object) => Ok(object),
         None => array_create(cx, length),
