@@ -270,7 +270,7 @@ impl<'source> Parser<'source> {
     /// and `source` before a binding and its `from`.
     fn parse_import_phase(&mut self) -> Result<ImportPhase, Error> {
         let is_from = |token: &Token<'source>| match &token.kind {
-            TokenKind::Identifier(identifier) => self.is_unescaped_name(&identifier, "from"),
+            TokenKind::Identifier(identifier) => self.is_unescaped_name(identifier, "from"),
             _ => false,
         };
         let phase = if self.is_contextual_keyword("defer") {

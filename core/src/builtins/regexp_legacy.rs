@@ -154,7 +154,7 @@ fn part(
 ) -> Result<Value, Throw> {
     let found = last_match(cx, site)?;
     let found = found.and_then(|(string, captures)| {
-        let length = cx.heap.string_len(string) as usize;
+        let length = cx.heap.string_len(string);
         range(&captures, length).map(|(start, end)| (string, start, end))
     });
     match found {
