@@ -554,6 +554,8 @@ fn store(
             // An index property outside the element range: the object goes
             // sparse, so the element fast paths never miss a named index.
             if !sparse && heap.object_kind(object).has_elements() {
+                // An index past 2^31 is an atom, perhaps a fresh one.
+                heap.roots().push(key.to_value());
                 heap.make_sparse(object)?;
             }
         }
