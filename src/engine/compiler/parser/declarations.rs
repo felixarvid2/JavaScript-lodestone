@@ -25,6 +25,7 @@ use crate::engine::compiler::model::bindings::IrScopedFunction;
 use crate::engine::compiler::model::bindings::binding_kind_from_closure_flags;
 use crate::engine::compiler::model::ir::IdentifierAccess;
 use crate::engine::compiler::model::ir::IrOp;
+use crate::engine::compiler::model::ir::function::FunctionIr;
 use crate::engine::compiler::model::ir::function::FunctionKind;
 use crate::engine::compiler::model::scope::ScopeKind;
 use crate::engine::compiler::module;
@@ -1094,12 +1095,10 @@ impl<'source> Parser<'source> {
         {
             return false;
         }
-        if (matches!(function.kind, FunctionKind::Ordinary | FunctionKind::Method)
-            && self.names.lookup("arguments") == Some(name))
-            || (matches!(
-                function.kind,
-                FunctionKind::Ordinary | FunctionKind::Method | FunctionKind::Arrow
-            ) && function.parameter_names.contains(&name))
+        if matches!(
+            function.kind,
+            FunctionKind::Ordinary | FunctionKind::Method | FunctionKind::Arrow
+        ) && function.parameter_names.contains(&name)
         {
             return false;
         }
@@ -1120,7 +1119,13 @@ impl<'source> Parser<'source> {
                 // block FunctionDeclaration. The catch-local lexical remains
                 // the function's inner binding; only the eligibility scan
                 // skips it while looking for a blocking lexical declaration.
-                if binding.is_catch_parameter {
+                // Sloppy code may declare a function twice in one block;
+                // each declaration then writes the `var`.
+                let earlier_function = scope == function.context.current_scope
+                    && function.scoped_functions.iter().any(|declared| {
+                        function.binding_id_in_scope(scope, name) == Some(declared.binding)
+                    });
+                if binding.is_catch_parameter || earlier_function {
                     let Some(parent) = function.scopes[scope.index()].parent else {
                         break;
                     };
@@ -1292,6 +1297,9 @@ impl<'source> Parser<'source> {
                 closure_index: None,
             });
         }
+        // An ordinary function's `var arguments` starts as its arguments
+        // object, one that only a block function asks for too.
+        let name_is_arguments = self.names.lookup("arguments") == Some(name);
         // The root's last binding of the name whose storage fits this
         // function: usually the last binding of the name.
         let fits = |binding: &IrBinding| match (function.kind, eval_mode) {
@@ -1327,6 +1335,7 @@ impl<'source> Parser<'source> {
                     "Annex B declaration found a malformed function-root binding",
                 ));
             }
+            select_annex_arguments(function, name_is_arguments, binding);
             return Ok(IrAnnexBinding::Static(binding));
         }
 
@@ -1352,6 +1361,18 @@ impl<'source> Parser<'source> {
             BindingKind::Normal,
             Some(declaration_span),
         );
+        select_annex_arguments(function, name_is_arguments, binding);
         Ok(IrAnnexBinding::Static(binding))
+    }
+}
+
+/// Makes an ordinary function's Annex B `var arguments` the local that its
+/// arguments object is stored in.
+fn select_annex_arguments(function: &mut FunctionIr, name_is_arguments: bool, binding: BindingId) {
+    if name_is_arguments
+        && matches!(function.kind, FunctionKind::Ordinary | FunctionKind::Method)
+        && let BindingStorage::Local(index) = function.bindings[binding.0].storage
+    {
+        function.arguments_local = Some(index);
     }
 }
