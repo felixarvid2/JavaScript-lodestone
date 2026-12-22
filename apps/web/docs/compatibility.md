@@ -69,7 +69,7 @@ In a few areas quickjs-oxide behaves as QuickJS does where both depart from the 
 | Annex B | Block-level functions; a global `var` beside a masked global lexical binding |
 | Syntax | Early errors and accepted forms around `async` methods, class bodies and directives |
 | TDZ | The error kind of a write to a function-body lexical binding before initialization |
-| Templates | A template calls the patchable `String.prototype.concat` and converts after evaluating every substitution |
+| Templates | A template calls the patchable `String.prototype.concat` |
 | References | `(a?.#m)()` loses its receiver; `null[k] = v` converts `k` before `ToObject` |
 | `%ThrowTypeError%` | `(function () {}).caller` is `undefined` |
 | `Function.prototype.toString` of a builtin | Prints the function's current own `name` |

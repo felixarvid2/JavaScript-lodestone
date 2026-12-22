@@ -141,7 +141,7 @@ Where pinned QuickJS departs from a clause of ECMA-262, quickjs-oxide follows
 the clause. Each such behavior is registered in
 [`quickjs-spec-departures.tsv`](../dev-support/quickjs-spec-departures.tsv)
 with an identifier `QUICKJS-SPEC-NNN`, the clause, a summary and, where one
-exists, the Test262 test that reaches it. The 68 entries cover, among others,
+exists, the Test262 test that reaches it. The 72 entries cover, among others,
 BigInt decrement outside `int64`, a bound function's prototype and
 `toString`, the order of `Object.defineProperties`, the Proxy invariants and
 traps, the Promise combinators, the Atomics, `ArrayBuffer`, `DataView` and
@@ -226,7 +226,7 @@ clause.
 | syntax | early errors and accepted forms around `async` methods, class bodies and directives |
 | TDZ | the error kind a function-body lexical write throws |
 | early errors | a top-level lexical beside a function of the same name (16.1.1); `delete a?.#x` |
-| templates | a template calls the patchable `String.prototype.concat` and converts after every substitution is evaluated (13.2.8.6) |
+| templates | a template calls the patchable `String.prototype.concat` (13.2.8.6) |
 | references | `(a?.#m)()` loses its receiver; `null[k] = v` converts `k` before `ToObject`; a strict write to a sloppy function's name binding |
 | lexer | `08.1_2`; `for (async <!-- …` |
 | `%ThrowTypeError%` | it returns `undefined` when its receiver is a sloppy ordinary function, so `(function () {}).caller` is `undefined` (10.2.4.1, 17.1) |
