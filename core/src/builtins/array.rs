@@ -25,7 +25,7 @@ use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, StringId, Value};
 use crate::vm::native::CallSite;
 use crate::vm::object::{self as internal};
-use crate::vm::{Cx, Throw, error, iter, number, ops};
+use crate::vm::{Cx, Throw, error, iter, number, ops, typed};
 
 /// `new Array(n)` allocates its elements eagerly up to this length; a
 /// longer one gets them as they are written.
@@ -269,11 +269,35 @@ fn copy_range(
     let source = cx.heap.header(object).elements();
     let target = cx.heap.header(result).elements();
     debug_assert!(start + copied <= source.len && copied <= target.len);
-    for offset in 0..copied {
-        let value = cx.heap.values.get(source, start + offset);
-        cx.heap.values.set(target, offset, value);
-    }
+    cx.heap.values.copy(source, start, target, 0, copied);
     Ok(result)
+}
+
+/// A new array of the elements `0..length` of a plain array with holes read
+/// as `undefined`, as the change-by-copy methods make it; `None` when a read
+/// could be observed. Rooted.
+fn dense_copy(cx: &mut Cx<'_>, object: ObjectId, length: u64) -> Result<Option<ObjectId>, Throw> {
+    if !plain(cx, object)
+        || length != u64::from(cx.heap.array_length(object))
+        || length > u64::from(EAGER_ELEMENTS)
+    {
+        return Ok(None);
+    }
+    let count = length as u32;
+    error::tick_n(cx, count as usize)?;
+    let result = internal::array_create_with_capacity(cx, length, count)?;
+    root(cx, Value::object(result));
+    let source = cx.heap.header(object).elements();
+    let target = cx.heap.header(result).elements();
+    cx.heap
+        .values
+        .copy(source, 0, target, 0, count.min(source.len));
+    for slot in &mut cx.heap.values.slice_mut(target)[..count as usize] {
+        if slot.is_empty() {
+            *slot = Value::UNDEFINED;
+        }
+    }
+    Ok(Some(result))
 }
 
 fn key_at(cx: &mut Cx<'_>, index: u64) -> Result<PropertyKey, Throw> {
@@ -291,6 +315,11 @@ fn get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw>
         if plain(cx, object) {
             return Ok(Value::UNDEFINED);
         }
+    }
+    // An integer index of a typed array never reaches its prototype.
+    if cx.heap.object_kind(object) == ObjectKind::TypedArray {
+        let value = typed::get_element(cx, object, index as f64)?;
+        return Ok(value.unwrap_or(Value::UNDEFINED));
     }
     let key = key_at(cx, index)?;
     internal::get_property(cx, object, key)
@@ -889,6 +918,34 @@ pub(super) fn copy_within(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
     Ok(Value::object(object))
 }
 
+/// `fill` of a plain, writable array all at once: nothing observes the
+/// writes. False when the elements must be set one by one.
+fn fill_dense(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    start: u64,
+    end: u64,
+    value: Value,
+) -> Result<bool, Throw> {
+    // Past the stored elements `start` would leave a gap, and a long hole
+    // may be better off sparse.
+    if start >= end
+        || !plain_writable(cx, object)
+        || end > u64::from(cx.heap.array_length(object).min(EAGER_ELEMENTS))
+        || start > u64::from(cx.heap.header(object).elements().len)
+    {
+        return Ok(false);
+    }
+    error::tick_n(cx, (end - start) as usize)?;
+    cx.heap
+        .reserve_elements(object, end as u32)
+        .map_err(|error| error::heap_error(cx, error))?;
+    let elements = cx.heap.header(object).elements();
+    cx.heap.values.slice_mut(elements)[start as usize..end as usize].fill(value);
+    cx.heap.note_prototype_index(object);
+    Ok(true)
+}
+
 /// `fill(value, start, end)`.
 pub(super) fn fill(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_object(cx, &site)?;
@@ -896,8 +953,10 @@ pub(super) fn fill(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (value, start, end) = (site.arg(cx, 0), site.arg(cx, 1), site.arg(cx, 2));
     let start = relative_index(cx, start, length, 0)?;
     let end = relative_index(cx, end, length, length)?;
-    for index in start..end {
-        set_at(cx, object, index, value)?;
+    if !fill_dense(cx, object, start, end, value)? {
+        for index in start..end {
+            set_at(cx, object, index, value)?;
+        }
     }
     Ok(Value::object(object))
 }
@@ -967,6 +1026,30 @@ pub(crate) fn join_with(
             if value.is_undefined() || value.is_null() {
                 continue;
             }
+            // A number's text goes straight into the buffer.
+            let mut digits = [0u8; 11];
+            let text;
+            let ascii = if let Some(int) = value.as_int32() {
+                Some(decimal(int, &mut digits))
+            } else if let Some(float) = value.as_f64() {
+                text = number::to_string(float);
+                Some(text.as_bytes())
+            } else {
+                None
+            };
+            if let Some(ascii) = ascii {
+                match &mut narrow {
+                    Some(bytes) => {
+                        joined_room(cx, bytes, ascii.len(), &[])?;
+                        bytes.extend_from_slice(ascii);
+                    }
+                    None => {
+                        joined_room(cx, &mut joined, ascii.len(), &[])?;
+                        joined.extend(ascii.iter().map(|&byte| u16::from(byte)));
+                    }
+                }
+                continue;
+            }
             // The text is copied out before anything else allocates.
             let string = match value.as_string() {
                 Some(string) => string,
@@ -992,6 +1075,25 @@ pub(crate) fn join_with(
     })();
     cx.heap.vm.leave_native();
     result
+}
+
+/// The decimal text of `int`, written into the end of `buffer`.
+fn decimal(int: i32, buffer: &mut [u8; 11]) -> &[u8] {
+    let mut at = buffer.len();
+    let mut rest = int.unsigned_abs();
+    loop {
+        at -= 1;
+        buffer[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if int < 0 {
+        at -= 1;
+        buffer[at] = b'-';
+    }
+    &buffer[at..]
 }
 
 /// Room for `more` units of a joined text, which is a string at most.
@@ -1138,10 +1240,7 @@ fn append_range(
         .map_err(|error| error::heap_error(cx, error))?;
     let from = cx.heap.header(source).elements();
     let to = cx.heap.header(result).elements();
-    for index in 0..count {
-        let value = cx.heap.values.get(from, index);
-        cx.heap.values.set(to, length + index, value);
-    }
+    cx.heap.values.copy(from, 0, to, length, count);
     Ok(())
 }
 
@@ -1832,6 +1931,65 @@ pub(crate) fn rqsort<T>(base: &mut [T], mut cmp: impl FnMut(&mut [T], usize, usi
     }
 }
 
+/// Where the decimal text of `int` sorts among those of other integers,
+/// without writing it: the negative ones first ('-' is below the digits),
+/// then digit by digit, a prefix before the longer text.
+fn decimal_order(int: i32) -> (bool, u64, u32) {
+    let magnitude = u64::from(int.unsigned_abs());
+    let digits = magnitude.checked_ilog10().unwrap_or(0) + 1;
+    (int >= 0, magnitude * 10u64.pow(10 - digits), digits)
+}
+
+/// [`compare_slots`]'s order without a comparator for values that are all
+/// numbers or all strings, whose conversion nothing observes: no heap string
+/// per number and no conversion state per comparison. False for other
+/// values, which are left as they were.
+fn sort_primitives(cx: &mut Cx<'_>, slots: &mut Vec<Slot>) -> Result<bool, Throw> {
+    let length = slots.len();
+    if length < 2 {
+        return Ok(true);
+    }
+    let integers = slots.iter().all(|slot| slot.value.as_int32().is_some());
+    let numbers = integers || slots.iter().all(|slot| slot.value.is_number());
+    if !numbers && !slots.iter().all(|slot| slot.value.as_string().is_some()) {
+        return Ok(false);
+    }
+    error::scratch(cx, length.saturating_mul(3 * size_of::<Slot>()), &[])?;
+    error::tick_n(cx, length.saturating_mul(length.ilog2() as usize))?;
+    if integers {
+        // Equal keys are equal values, so their order does not show.
+        slots.sort_unstable_by_key(|slot| decimal_order(slot.value.as_int32().unwrap()));
+    } else if numbers {
+        slots.sort_by_cached_key(|slot| number::to_string(slot.value.as_f64().unwrap()));
+    } else {
+        let heap = &*cx.heap;
+        slots.sort_by(|a, b| {
+            let a = heap.string(a.value.as_string().unwrap()).repr();
+            let b = heap.string(b.value.as_string().unwrap()).repr();
+            match (a.view(), b.view()) {
+                (UnitSlice::OneByte(a), UnitSlice::OneByte(b)) => a.cmp(b),
+                _ => a.units().cmp(b.units()),
+            }
+        });
+    }
+    Ok(true)
+}
+
+/// Sorts what `js_array_sort` gathered, as its `rqsort` does.
+fn sort_gathered(cx: &mut Cx<'_>, slots: &mut Vec<Slot>, comparator: Value) -> Result<(), Throw> {
+    if comparator.is_undefined() && sort_primitives(cx, slots)? {
+        return Ok(());
+    }
+    let mut failure = None;
+    rqsort(slots, |slots, a, b| {
+        compare_slots(cx, comparator, &mut failure, slots, a, b)
+    });
+    match failure {
+        Some(throw) => Err(throw),
+        None => Ok(()),
+    }
+}
+
 /// The elements `js_array_sort` sorts: every present non-`undefined` value
 /// with its index (read by `HasProperty` then `Get`), rooted, and the count
 /// of `undefined` values.
@@ -1860,14 +2018,8 @@ fn sort_slots(
             position: index,
         });
     }
-    let mut failure = None;
-    rqsort(&mut slots, |slots, a, b| {
-        compare_slots(cx, comparator, &mut failure, slots, a, b)
-    });
-    match failure {
-        Some(throw) => Err(throw),
-        None => Ok((slots, undefined)),
-    }
+    sort_gathered(cx, &mut slots, comparator)?;
+    Ok((slots, undefined))
 }
 
 fn comparator(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
@@ -1923,13 +2075,7 @@ pub(super) fn to_sorted(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
             position: index,
         });
     }
-    let mut failure = None;
-    rqsort(&mut slots, |slots, a, b| {
-        compare_slots(cx, comparator, &mut failure, slots, a, b)
-    });
-    if let Some(throw) = failure {
-        return Err(throw);
-    }
+    sort_gathered(cx, &mut slots, comparator)?;
     for (index, slot) in slots.iter().enumerate() {
         create_at(cx, target, index as u64, slot.value)?;
     }
@@ -1942,6 +2088,11 @@ pub(super) fn to_sorted(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
 pub(super) fn to_reversed(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_object(cx, &site)?;
     let length = length_of(cx, object)?;
+    if let Some(target) = dense_copy(cx, object, length)? {
+        let elements = cx.heap.header(target).elements();
+        cx.heap.values.slice_mut(elements)[..length as usize].reverse();
+        return Ok(Value::object(target));
+    }
     let target = fast_array_create(cx, length)?;
     for index in 0..length {
         let value = get_at(cx, object, length - 1 - index)?;
@@ -2016,6 +2167,11 @@ pub(super) fn with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         return Err(invalid_index(cx, length, relative));
     }
     let replacement = site.arg(cx, 1);
+    if let Some(target) = dense_copy(cx, object, length)? {
+        let elements = cx.heap.header(target).elements();
+        cx.heap.values.set(elements, actual as u32, replacement);
+        return Ok(Value::object(target));
+    }
     let target = fast_array_create(cx, length)?;
     for index in 0..length {
         let value = if index == actual as u64 {

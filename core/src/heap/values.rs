@@ -549,6 +549,14 @@ impl ValueHeap {
         &self.values[start..start + range.len as usize]
     }
 
+    /// Copies `count` slots between two ranges.
+    pub(crate) fn copy(&mut self, source: Range, from: u32, target: Range, to: u32, count: u32) {
+        debug_assert!(from + count <= source.len && to + count <= target.len);
+        let start = (source.start + from) as usize;
+        self.values
+            .copy_within(start..start + count as usize, (target.start + to) as usize);
+    }
+
     #[inline]
     pub fn slice_mut(&mut self, range: Range) -> &mut [Value] {
         let start = range.start as usize;

@@ -94,3 +94,61 @@ fn typed_array_bulk_writes() {
         "7,2,0,0;9,9",
     );
 }
+
+#[test]
+fn default_sort_order_of_primitives() {
+    check(
+        "[10, 1, -1, -10, 2, -2, 0, 100, 21, 2147483647, -2147483648, 3, undefined, 9]
+             .sort().join()",
+        "-1,-10,-2,-2147483648,0,1,10,100,2,21,2147483647,3,9,",
+    );
+    check(
+        "var a = [1.5, -0, NaN, 1e21, -Infinity, 10, 2, 0, 1e-7].sort();
+         a.map(x => Object.is(x, -0) ? '-0' : String(x)).join()",
+        "-Infinity,-0,0,1.5,10,1e+21,1e-7,2,NaN",
+    );
+    check(
+        "['b', 'aa', '\\u0100', 'a', '\\u00ff', '', '10', '9'].sort().join()",
+        ",10,9,a,aa,b,\u{ff},\u{100}",
+    );
+    // Mixed kinds take the general path; `toSorted` reads holes.
+    check(
+        "[[10, '9', 1, true, null].sort().join('|'), [3, , 1].toSorted().join()].join(';')",
+        "1|10|9||true;1,3,",
+    );
+}
+
+#[test]
+fn array_bulk_paths() {
+    check(
+        "[new Array(4).fill(7), [1, 2, 3, 4].fill(0, 1, -1), new Array(3).fill(1, 2),
+          [1, , 3].with(0, 9), [1, , 3].toReversed(),
+          [-5, 0, 2147483647, -2147483648, 1.5, -0, 'x', null, undefined, true, 2n].join()]
+             .map(a => String(a)).join(';')",
+        "7,7,7,7;1,0,0,4;,,1;9,,3;3,,1;-5,0,2147483647,-2147483648,1.5,0,x,,,true,2",
+    );
+    check(
+        "[[1, , 3].with(0, 9).hasOwnProperty(1), [1, , 3].toReversed().hasOwnProperty(1)].join()",
+        "true,true",
+    );
+    // A setter or a getter on the prototype chain sees every element.
+    check(
+        "var seen = [];
+         Object.defineProperty(Array.prototype, 1, {
+           configurable: true, get() { return 'p'; }, set(v) { seen.push(v); } });
+         var a = [0, , 2];
+         var w = a.with(0, 9), r = a.toReversed();
+         new Array(3).fill(5);
+         [w, r, seen, a.join()].join(';')",
+        "9,p,2;2,p,0;5;0,p,2",
+    );
+    check(
+        "var frozen = Object.freeze([1, 2]), e = [];
+         try { frozen.fill(0); } catch (x) { e.push(x.name); }
+         var proto = [], child = Object.create(proto);
+         proto.length = 2; proto.fill('f');
+         e.push(child[1], [, , 3].join(), Array.prototype.join.call(new Uint8Array([1, 2])));
+         e.join(';')",
+        "TypeError;f;,,3;1,2",
+    );
+}
