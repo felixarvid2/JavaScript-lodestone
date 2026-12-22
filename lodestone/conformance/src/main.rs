@@ -216,7 +216,15 @@ impl Case {
         self.arm();
         loop {
             match self.runtime.run_pending_job() {
-                Ok(PendingJobOutcome::NoJob) => return Ok(()),
+                Ok(PendingJobOutcome::NoJob) => {
+                    if !self.runtime.has_async_waits().unwrap_or(false) {
+                        return Ok(());
+                    }
+                    let left = self.deadline.get().saturating_duration_since(Instant::now());
+                    self.runtime
+                        .wait_for_async_waits(Some(left))
+                        .map_err(|error| self.failure(error))?;
+                }
                 Ok(_) | Err(RuntimeError::Exception(_)) => {}
                 Err(error) => return Err(self.failure(error)),
             }
@@ -454,6 +462,18 @@ mod tests {
             while ((report = $262.agent.getReport()) === null) $262.agent.sleep(1);
             if (report !== '42') throw new Error(report)";
         assert_eq!(request(json!({"source": source})), Ok(()));
+    }
+
+    #[test]
+    fn an_asynchronous_wait_is_notified_or_times_out() {
+        let source = "const view = new Int32Array(new SharedArrayBuffer(8));
+            const notified = Atomics.waitAsync(view, 0, 0);
+            const timed = Atomics.waitAsync(view, 1, 0, 5);
+            if (Atomics.notify(view, 0) !== 1) throw new Error('not queued');
+            Promise.all([notified.value, timed.value]).then(([a, b]) => {
+                if (a === 'ok' && b === 'timed-out') print('Test262:AsyncTestComplete');
+            });";
+        assert_eq!(request(json!({"source": source, "async": true})), Ok(()));
     }
 
     #[test]

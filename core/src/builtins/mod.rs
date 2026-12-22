@@ -736,6 +736,7 @@ natives! {
     AtomicsWait => atomics::wait, "wait", 4;
     AtomicsXor => atomics::xor, "xor", 3;
     AtomicsPause => atomics::pause, "pause", 0;
+    AtomicsWaitAsync => atomics::wait_async, "waitAsync", 4;
 
     AgentStart => agent::start, "start", 1;
     AgentBroadcast => agent::broadcast, "broadcast", 2;
@@ -1490,6 +1491,7 @@ pub(crate) fn detach_array_buffer(cx: &mut Cx<'_>, site: CallSite) -> Result<Val
     Ok(Value::UNDEFINED)
 }
 
+pub(crate) use atomics::settle_async_waits;
 pub(crate) use bigint::to_bigint;
 pub(crate) use buffer::detach as detach_buffer;
 pub(crate) use buffer::{new_array_buffer, new_static_array_buffer};

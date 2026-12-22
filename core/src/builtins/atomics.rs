@@ -13,7 +13,7 @@ use crate::runtime::Intrinsic;
 use crate::value::{ObjectId, Value};
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
-use crate::vm::waiter::{self, WaitLocation, WaitOutcome};
+use crate::vm::waiter::{self, AsyncStart, AsyncWait, WaitLocation, WaitOutcome};
 use crate::vm::{Cx, Throw, error, number, ops, typed};
 
 pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
@@ -36,6 +36,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
             Native::AtomicsPause,
             Native::AtomicsWait,
             Native::AtomicsNotify,
+            Native::AtomicsWaitAsync,
         ],
     )?;
     to_string_tag(cx, atomics, "Atomics")?;
@@ -295,6 +296,136 @@ fn location(cx: &Cx<'_>, object: ObjectId, byte_index: usize) -> Option<WaitLoca
 
 /// `Atomics.wait(typedArray, index, value, timeout)`.
 pub(super) fn wait(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let wait = prepare_wait(cx, site)?;
+    if !cx.host.can_block || cx.host.waiter.is_none() {
+        return Err(error::type_error(cx, "cannot block in this thread"));
+    }
+    let WaitArguments {
+        store,
+        place,
+        timeout,
+        ..
+    } = wait;
+    let buffer = typed::buffer(cx.heap, store);
+    let outcome = cx
+        .host
+        .waiter
+        .expect("a blocking waiter")
+        .wait(place, timeout, &mut || wait.holds(buffer));
+    super::string_text(cx, outcome_text(outcome))
+}
+
+/// `Atomics.waitAsync(typedArray, index, value, timeout)`: `{ async, value }`
+/// with the outcome, or with the promise of it.
+pub(super) fn wait_async(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let wait = prepare_wait(cx, site)?;
+    let waiter = cx.host.waiter;
+    let buffer = typed::buffer(cx.heap, wait.store);
+    let Store::Shared(backing) = &buffer.store else {
+        unreachable!("a shared buffer");
+    };
+    let backing = backing.clone();
+    let start = waiter.map_or(AsyncStart::Unsupported, |waiter| {
+        waiter.wait_async(wait.place, wait.timeout, &mut || wait.holds(buffer))
+    });
+    // A value that differs or a zero timeout needs no host support.
+    let start = match start {
+        AsyncStart::Unsupported if !wait.holds(buffer) => AsyncStart::NotEqual,
+        AsyncStart::Unsupported if wait.timeout == Some(Duration::ZERO) => AsyncStart::TimedOut,
+        other => other,
+    };
+    let mark = cx.heap.roots().mark();
+    let result = (|| {
+        let value = match start {
+            AsyncStart::NotEqual => super::string_text(cx, "not-equal")?,
+            AsyncStart::TimedOut => super::string_text(cx, "timed-out")?,
+            AsyncStart::Pending(id) => {
+                let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
+                let promise = crate::vm::jobs::new_promise(cx, prototype)?;
+                cx.heap.async_waits.waiter = waiter;
+                cx.heap.async_waits.pending.push(AsyncWait {
+                    id,
+                    promise,
+                    _backing: backing,
+                });
+                Value::object(promise)
+            }
+            AsyncStart::Unsupported => {
+                return Err(error::type_error(cx, "waiting is not supported by this host"));
+            }
+        };
+        cx.heap.roots().push(value);
+        let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+        let result = super::plain_object(cx, Some(prototype), 2)
+            .map_err(|e| error::heap_error(cx, e))?;
+        cx.heap.roots().push(Value::object(result));
+        let pending = matches!(start, AsyncStart::Pending(_));
+        for (name, value) in [("async", Value::bool(pending)), ("value", value)] {
+            super::define(cx, result, name, value, crate::PropertyFlags::DEFAULT)
+                .map_err(|e| error::heap_error(cx, e))?;
+        }
+        Ok(Value::object(result))
+    })();
+    cx.heap.roots().truncate(mark);
+    result
+}
+
+/// Resolves the promises of the asynchronous waits the host has finished,
+/// oldest first.
+#[cold]
+#[inline(never)]
+pub(crate) fn settle_async_waits(cx: &mut Cx<'_>) {
+    let Some(waiter) = cx.heap.async_waits.waiter else {
+        return;
+    };
+    let mut position = 0;
+    while let Some(wait) = cx.heap.async_waits.pending.get(position) {
+        let Some(outcome) = waiter.poll_async(wait.id) else {
+            position += 1;
+            continue;
+        };
+        let promise = cx.heap.async_waits.pending.remove(position).promise;
+        let mark = cx.heap.roots().mark();
+        cx.heap.roots().push(Value::object(promise));
+        // Out of memory leaves the promise pending.
+        if let Ok(text) = super::string_text(cx, outcome_text(outcome)) {
+            crate::vm::jobs::fulfill_promise(cx, promise, text);
+        }
+        cx.heap.roots().truncate(mark);
+    }
+}
+
+fn outcome_text(outcome: WaitOutcome) -> &'static str {
+    match outcome {
+        WaitOutcome::NotEqual => "not-equal",
+        WaitOutcome::Ok => "ok",
+        WaitOutcome::TimedOut => "timed-out",
+    }
+}
+
+/// What `wait` and `waitAsync` read from their arguments.
+struct WaitArguments {
+    store: ObjectId,
+    byte_index: usize,
+    size: usize,
+    place: WaitLocation,
+    /// The expected element's bits, under `mask`.
+    expected: u64,
+    mask: u64,
+    timeout: Option<Duration>,
+}
+
+impl WaitArguments {
+    /// Whether the element still holds the expected value.
+    fn holds(&self, buffer: &crate::heap::buffer::Buffer) -> bool {
+        let mut bytes = [0u8; 8];
+        buffer.read(self.byte_index, &mut bytes[..self.size]);
+        u64::from_le_bytes(bytes) & self.mask == self.expected
+    }
+}
+
+/// `DoWait` up to the check of whether the agent may suspend.
+fn prepare_wait(cx: &mut Cx<'_>, site: CallSite) -> Result<WaitArguments, Throw> {
     let array = site.arg(cx, 0);
     let (object, kind, length) = validate(cx, array, true, true)?;
     let index = site.arg(cx, 1);
@@ -316,28 +447,17 @@ pub(super) fn wait(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         // than panicking, while keeping NaN/+Infinity as untimed waits.
         Some(Duration::try_from_secs_f64(timeout.max(0.0) / 1000.0).unwrap_or(Duration::MAX))
     };
-    if !cx.host.can_block || cx.host.waiter.is_none() {
-        return Err(error::type_error(cx, "cannot block in this thread"));
-    }
     let (view, store) = typed::view(cx.heap, object);
-    let size = view.kind.size();
     let mask = mask(kind);
-    let buffer = typed::buffer(cx.heap, store);
-    let outcome = cx
-        .host
-        .waiter
-        .expect("a blocking waiter")
-        .wait(place, timeout, &mut || {
-            let mut bytes = [0u8; 8];
-            buffer.read(byte_index, &mut bytes[..size]);
-            u64::from_le_bytes(bytes) & mask == expected & mask
-        });
-    let text = match outcome {
-        WaitOutcome::NotEqual => "not-equal",
-        WaitOutcome::Ok => "ok",
-        WaitOutcome::TimedOut => "timed-out",
-    };
-    super::string_text(cx, text)
+    Ok(WaitArguments {
+        store,
+        byte_index,
+        size: view.kind.size(),
+        place,
+        expected: expected & mask,
+        mask,
+        timeout,
+    })
 }
 
 /// `Atomics.notify(typedArray, index, count)`.
@@ -364,6 +484,8 @@ pub(super) fn notify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         .host
         .waiter
         .map_or(0, |waiter| waiter.notify(place, count));
+    // This agent's own asynchronous waiters are settled at once.
+    crate::vm::jobs::poll_async_waits(cx);
     Ok(Value::number(notified as f64))
 }
 

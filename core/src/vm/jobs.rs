@@ -670,6 +670,7 @@ fn reaction_job(
 /// Runs the oldest pending job, then `ClearKeptObjects`; `false` when the
 /// queue was empty.
 pub(crate) fn run_one_job(cx: &mut Cx<'_>) -> Result<bool, Throw> {
+    poll_async_waits(cx);
     let Some((realm, job)) = cx.heap.jobs.pop_front() else {
         return Ok(false);
     };
@@ -683,10 +684,20 @@ pub(crate) fn run_one_job(cx: &mut Cx<'_>) -> Result<bool, Throw> {
 pub(crate) fn run_jobs(cx: &mut Cx<'_>) -> Result<(), Throw> {
     // `ClearKeptObjects` after the script and after each job.
     cx.heap.kept.clear();
-    while let Some((realm, job)) = cx.heap.jobs.pop_front() {
+    loop {
+        poll_async_waits(cx);
+        let Some((realm, job)) = cx.heap.jobs.pop_front() else {
+            return Ok(());
+        };
         let result = cx.in_realm(realm, |cx| run_job(cx, job));
         cx.heap.kept.clear();
         result?;
     }
-    Ok(())
+}
+
+/// Settles the `Atomics.waitAsync` promises that were notified or timed out.
+pub(crate) fn poll_async_waits(cx: &mut Cx<'_>) {
+    if !cx.heap.async_waits.pending.is_empty() {
+        crate::builtins::settle_async_waits(cx);
+    }
 }

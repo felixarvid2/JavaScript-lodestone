@@ -213,6 +213,8 @@ pub struct Heap {
     pub(crate) arguments_shapes: [Option<ShapeId>; 2],
     /// The job queue: roots until each runs.
     pub(crate) jobs: crate::vm::jobs::JobQueue,
+    /// Pending `Atomics.waitAsync` promises; roots until each settles.
+    pub(crate) async_waits: crate::vm::waiter::AsyncWaits,
     /// What `HostPromiseRejectionTracker` has to tell the embedder, in
     /// order; roots until it has heard.
     pub(crate) rejection_events: Vec<crate::vm::embedder::Rejection>,
@@ -289,6 +291,7 @@ impl Heap {
             pending_closure_shapes: [None; CLOSURE_SHAPES],
             arguments_shapes: [None; 2],
             jobs: Default::default(),
+            async_waits: Default::default(),
             rejection_events: Vec::new(),
         };
         let cell = heap
