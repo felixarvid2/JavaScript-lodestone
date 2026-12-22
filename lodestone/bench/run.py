@@ -37,8 +37,8 @@ OCTANE = {
     "Gameboy": ["gbemu-part1", "gbemu-part2"],
     "CodeLoad": ["code-load"],
     "Box2D": ["box2d"],
-    "zlib": ["zlib", "zlib-data"],
     "Typescript": ["typescript", "typescript-input", "typescript-compiler"],
+    # zlib is left out: it needs a shell's `read`, and with a stub no engine ends within 60 s.
 }
 OCTANE_RUN = """
 var __out = "";
@@ -151,7 +151,7 @@ def progress(*text):
 
 def octane(args, out):
     source = EXT / "octane"
-    reps = args.reps or 1
+    reps = args.reps or (1 if args.quick else 2)
     work = TARGET / "bench-work"
     work.mkdir(parents=True, exist_ok=True)
     scores, errors = {}, []
@@ -299,15 +299,14 @@ def calls(args, out):
 
 # --- report ------------------------------------------------------------------
 
-def header(args):
-    load = os.getloadavg()[0]
+def header(args, load):
     cpu = next((l.split(":", 1)[1].strip() for l in Path("/proc/cpuinfo").read_text().splitlines()
                 if l.startswith("model name")), platform.machine())
     rev = subprocess.run(["git", "-C", str(BENCH), "rev-parse", "--short", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
     boa = subprocess.run(["git", "-C", str(LODESTONE), "rev-parse", "--short", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
-    preliminary = args.quick or load > 1.0
+    preliminary = args.quick or load > 1.5
     title = "# Benchmark" + (" (PRELIMINARY: do not quote)" if preliminary else "")
     return (f"{title}\n\n{cpu}, {os.cpu_count()} cores, load {load:.1f} at start; "
             f"engine {rev}, Lodestone {boa}{'; --quick' if args.quick else ''}.\n")
@@ -325,11 +324,12 @@ def main():
         return setup(args)
     if args.command == "build":
         return build()
+    load = os.getloadavg()[0]  # before the build raises it
     setup(args)
     build()
     parts = {"octane": octane, "parse": parse, "startup": startup, "calls": calls}
     wanted = parts if args.command == "all" else {args.command: parts[args.command]}
-    out = [header(args)]
+    out = [header(args, load)]
     for part in wanted.values():
         part(args, out)
     report = "\n".join(out)

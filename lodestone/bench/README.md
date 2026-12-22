@@ -24,11 +24,13 @@ python3 lodestone/bench/run.py all --quick  # smoke test of each part
 
 Parts: `octane`, `parse`, `startup`, `calls`; `--reps N` changes the repetitions. The report is
 printed and written to `results/<part>.md` (gitignored). It is marked preliminary for `--quick`
-or when the load average is above 1 at the start.
+or when the load average is above 1.5 at the start. A full run takes about 10 minutes on a 4-core
+machine.
 
 ## What is measured
 
-- **Octane**: each program in its own process, 60 s limit, the program's own score (wall clock).
+- **Octane**: each program in its own process, 60 s limit, the program's own score (wall clock). zlib is left out (it
+  needs a shell's `read`; with a stub no engine ends in time).
 - **Parse and compile**: the files of `corpus.json` (production browser bundles from npm, pinned by
   version and sha256), classic scripts, not run. It stands in for Lodestone's live-site corpus.
 - **Start-up**: runtime, context and `eval("1+1")`; then parse and compile of the `.js` files under
