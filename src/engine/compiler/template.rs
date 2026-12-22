@@ -96,6 +96,13 @@ impl<'source> Parser<'source> {
             self.parse_recursion(ParserStackFrame::Template, Self::parse_expression)?;
             depth += 1;
             self.expect_template_substitution_end()?;
+            // `concat` converts its arguments only once all are evaluated.
+            if matches!(
+                self.current().kind,
+                TokenKind::Template(part) if part.kind == TemplatePartKind::Middle
+            ) {
+                self.emit_instruction(Instruction::ToTemplateString)?;
+            }
         }
     }
 

@@ -1,0 +1,14 @@
+this-o 1
+undefined
+undefined
+global 4
+this-o 5
+undefined
+true
+true
+undefined
+THIS-O 1
+local 6
+this-o 7
+ReferenceError
+this-o 8

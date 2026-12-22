@@ -1,0 +1,84 @@
+brk ok: return - after - ok v
+brk num: return - - no TypeError
+brk prim: return - - no TypeError
+brk rej: return - - no R
+brk thr: return - no T
+brk obj: return get-then - after - ok v
+brk pend: return - resolving - after - ok v
+cont ok: return - after - ok v
+cont num: return - - no TypeError
+cont prim: return - - no TypeError
+cont rej: return - - no R
+cont thr: return - no T
+cont obj: return get-then - after - ok v
+cont pend: return - resolving - after - ok v
+ret ok: return - - ok r
+ret num: return - - no TypeError
+ret prim: return - - no TypeError
+ret rej: return - - no R
+ret thr: return - no T
+ret obj: return get-then - - ok r
+ret pend: return - resolving - - ok r
+lab ok: return - - ok v
+lab num: return - - no TypeError
+lab prim: return - - no TypeError
+lab rej: return - - no R
+lab thr: return - no T
+lab obj: return get-then - - ok v
+lab pend: return - resolving - - ok v
+genret ok: - - - return - - - ok 9
+genret num: - - - return - - - no TypeError
+genret prim: - - - return - - - no TypeError
+genret rej: - - - return - - - no R
+genret thr: - - - return - - no T
+genret obj: - - - return get-then - - - ok 9
+genret pend: - - - return - resolving - - - ok 9
+genret2 ok: - return - - - ok 7
+genret2 num: - return - - - no TypeError
+genret2 prim: - return - - - no TypeError
+genret2 rej: - return - - - no R
+genret2 thr: - return - - no T
+genret2 obj: - return get-then - - - ok 7
+genret2 pend: - return - resolving - - - ok 7
+genbrk ok: return - - - ok true
+genbrk num: return - - - no TypeError
+genbrk prim: return - - - no TypeError
+genbrk rej: return - - - no R
+genbrk thr: return - - no T
+genbrk obj: return get-then - - - ok true
+genbrk pend: return - resolving - - - ok true
+sgenret ok: - - sreturn - - ok 9
+sgenret num: - - sreturn - - no TypeError
+sgenret prim: - - sreturn - - ok 9
+sgenret rej: - - sreturn - - ok 9
+sgenret thr: - - sreturn - - no T
+sgenret obj: - - sreturn - - ok 9
+sgenret pend: - - sreturn - resolving - ok 9
+sgenret2 ok: sreturn - - ok 7
+sgenret2 num: sreturn - - no TypeError
+sgenret2 prim: sreturn - - ok 7
+sgenret2 rej: sreturn - - ok 7
+sgenret2 thr: sreturn - - no T
+sgenret2 obj: sreturn - - ok 7
+sgenret2 pend: sreturn - resolving - ok 7
+sfa ok: - sreturn - - - ok v
+sfa num: - sreturn - - no TypeError
+sfa prim: - sreturn - - - ok v
+sfa rej: - sreturn - - - ok v
+sfa thr: - sreturn - - no T
+sfa obj: - sreturn - - - ok v
+sfa pend: - sreturn - resolving - - ok v
+sdest ok: sreturn - - ok 1
+sdest num: sreturn - no TypeError
+sdest prim: sreturn - - ok 1
+sdest rej: sreturn - - ok 1
+sdest thr: sreturn - no T
+sdest obj: sreturn - - ok 1
+sdest pend: sreturn resolving - - ok 1
+sdestret ok: - - sreturn - - ok 3
+sdestret num: - - sreturn - - no TypeError
+sdestret prim: - - sreturn - - ok 3
+sdestret rej: - - sreturn - - ok 3
+sdestret thr: - - sreturn - - no T
+sdestret obj: - - sreturn - - ok 3
+sdestret pend: - - sreturn - resolving - ok 3

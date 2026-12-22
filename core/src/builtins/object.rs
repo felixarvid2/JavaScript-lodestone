@@ -207,6 +207,7 @@ pub(super) fn is_prototype_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, 
     };
     let object = this_object(cx, &site)?;
     loop {
+        error::tick(cx)?;
         match internal::get_prototype_of(cx, current)?.as_object() {
             None => return Ok(Value::FALSE),
             Some(next) if next == object => return Ok(Value::TRUE),
@@ -297,6 +298,7 @@ fn lookup_accessor_half(cx: &mut Cx<'_>, site: CallSite, setter: bool) -> Result
             }
             return Ok(Value::UNDEFINED);
         }
+        error::tick(cx)?;
         match internal::get_prototype_of(cx, object)?.as_object() {
             Some(next) => object = next,
             None => return Ok(Value::UNDEFINED),

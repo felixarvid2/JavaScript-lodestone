@@ -370,6 +370,8 @@ const FINALLY_EVAL_RET_LOCAL_NAME: &str = "<finally-ret>";
 // The synthetic locals of `using` declarations.
 const DISPOSE_RECORD_LOCAL_NAME: &str = "<using>";
 const DISPOSE_VALUE_LOCAL_NAME: &str = "<using-value>";
+// The thrown value of a `catch` with a pattern parameter.
+const CATCH_VALUE_LOCAL_NAME: &str = "<catch-value>";
 
 #[cfg(test)]
 mod tests;

@@ -430,6 +430,11 @@ impl<'source> Parser<'source> {
             }
             ForIterationKind::Of => {
                 self.push_for_of_control(entry_depth, label_name, outer_scope)?;
+                if is_for_await
+                    && let Some(control) = self.current_ir_mut().context.break_controls.last_mut()
+                {
+                    control.is_for_await = true;
+                }
             }
         }
         // The full for-in/of head is consumed; charge at the body token.
@@ -467,15 +472,28 @@ impl<'source> Parser<'source> {
         // A completed enumeration contributes undefined above its retained
         // record. Natural exhaustion removes it and shares the break tail.
         self.emit_instruction(Instruction::Drop)?;
-        let break_target = self.current_ir().ops.len();
-        match iteration_kind {
-            ForIterationKind::In => {
-                self.emit_instruction(Instruction::Drop)?;
+        let break_target = if is_for_await {
+            // Exhaustion leaves a finished record; only a `break` closes.
+            self.emit_instruction(Instruction::IteratorClose)?;
+            let end = self.emit_instruction(Instruction::Goto(u32::MAX))?;
+            let break_target = self.current_ir().ops.len();
+            self.current_ir_mut().context.stack_depth = record_depth;
+            self.emit_for_await_close()?;
+            let end_target = self.current_ir().ops.len();
+            self.patch_jump(end, end_target)?;
+            break_target
+        } else {
+            let break_target = self.current_ir().ops.len();
+            match iteration_kind {
+                ForIterationKind::In => {
+                    self.emit_instruction(Instruction::Drop)?;
+                }
+                ForIterationKind::Of => {
+                    self.emit_instruction(Instruction::IteratorClose)?;
+                }
             }
-            ForIterationKind::Of => {
-                self.emit_instruction(Instruction::IteratorClose)?;
-            }
-        }
+            break_target
+        };
         self.require_stack_depth(entry_depth, "for-in/of close")?;
 
         let control = self.pop_break_control()?;

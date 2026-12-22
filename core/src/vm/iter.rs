@@ -347,6 +347,7 @@ fn iter_op_rooted(cx: &mut Cx<'_>, frame: &Frame, insn: Insn) -> Result<(), Thro
             cx.heap.vm.registers[at(insn.a)] = value;
             cx.heap.vm.registers[at(insn.c)] = Value::bool(done);
         }
+        Opcode::IterSkip => record_skip(cx, at(insn.a))?,
         Opcode::IterClose | Opcode::IterCloseThrow => {
             let record = at(insn.a);
             let registers = &cx.heap.vm.registers;
@@ -493,6 +494,46 @@ fn record_next(cx: &mut Cx<'_>, record: usize) -> Result<(Value, bool), Throw> {
         }
         None => Ok((Value::UNDEFINED, true)),
     }
+}
+
+/// `IteratorStep` on record `record`, for an array pattern's elision: the
+/// result's `value` is not read. An array's own iterator reads the element in
+/// `next` itself, so the fast record steps as usual.
+fn record_skip(cx: &mut Cx<'_>, record: usize) -> Result<(), Throw> {
+    let registers = &cx.heap.vm.registers;
+    let (iterator, next, state) = (
+        registers[record],
+        registers[record + 1],
+        registers[record + 2],
+    );
+    if next.is_empty() {
+        return record_next(cx, record).map(drop);
+    }
+    if state == Value::TRUE {
+        return Ok(());
+    }
+    cx.heap.vm.registers[record + 2] = Value::TRUE;
+    error::tick(cx)?;
+    let result = match native_step(cx, iterator, next) {
+        Some(stepped) => match stepped? {
+            Stepped::Value(_) => {
+                cx.heap.vm.registers[record + 2] = Value::FALSE;
+                return Ok(());
+            }
+            Stepped::Done(_) => return Ok(()),
+            Stepped::Result(result) => result,
+        },
+        None => super::call_next(cx, next, iterator)?,
+    };
+    let Some(result) = result.as_object() else {
+        return Err(error::type_error(cx, "iterator must return an object"));
+    };
+    cx.heap.roots().push(Value::object(result));
+    let done = object::get_property(cx, result, Names::key(cx.realm.names.done))?;
+    if !ops::to_boolean(cx.heap, done) {
+        cx.heap.vm.registers[record + 2] = Value::FALSE;
+    }
+    Ok(())
 }
 
 /// `GetIterator(value, async)`: the iterator and its `next`, rooted.

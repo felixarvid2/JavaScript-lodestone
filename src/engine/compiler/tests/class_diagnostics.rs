@@ -213,8 +213,15 @@ fn invalid_for_in_of_assignment_target_diagnostics_match_quickjs() {
         .span()
         .expect("invalid assignment error lost its span");
     assert_eq!((span.start.line, span.start.column), (1, 20));
-    // Annex B: in sloppy code these throw when they run.
-    for source in ["f() = 1", "for(f() in {}) {}", "for(f() of []) {}"] {
+
+    // Sloppy code compiles them: the error is a ReferenceError at run time.
+    for source in [
+        "f() = 1",
+        "f() += 0",
+        "f()++",
+        "for(f() in {}) {}",
+        "for(f() of []) {}",
+    ] {
         compile_unlinked_script(source).unwrap();
     }
 }

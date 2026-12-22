@@ -370,16 +370,6 @@ pub(super) fn create_at(
     internal::create_data_property_or_throw(cx, object, key, value)
 }
 
-/// QuickJS's `JS_TryGetPropertyInt64`: `HasProperty`, then `Get` when
-/// present, else `undefined`.
-fn try_get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw> {
-    if has_at(cx, object, index)? {
-        get_at(cx, object, index)
-    } else {
-        Ok(Value::UNDEFINED)
-    }
-}
-
 /// `DeletePropertyOrThrow(O, ToString(index))`.
 fn delete_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<(), Throw> {
     error::tick(cx)?;
@@ -1893,7 +1883,7 @@ pub(super) fn to_sorted(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     let mut slots = Vec::new();
     let mut undefined = 0u64;
     for index in 0..length {
-        let value = try_get_at(cx, object, index)?;
+        let value = get_at(cx, object, index)?;
         if value.is_undefined() {
             undefined += 1;
             continue;
@@ -1927,7 +1917,7 @@ pub(super) fn to_reversed(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
     let length = length_of(cx, object)?;
     let target = fast_array_create(cx, length)?;
     for index in 0..length {
-        let value = try_get_at(cx, object, length - 1 - index)?;
+        let value = get_at(cx, object, length - 1 - index)?;
         create_at(cx, target, index, value)?;
     }
     Ok(Value::object(target))
@@ -1955,7 +1945,7 @@ pub(super) fn to_spliced(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
     let target = fast_array_create(cx, new_length)?;
     let mut to = 0u64;
     for index in 0..start {
-        let value = try_get_at(cx, object, index)?;
+        let value = get_at(cx, object, index)?;
         create_at(cx, target, to, value)?;
         to += 1;
     }
@@ -1965,7 +1955,7 @@ pub(super) fn to_spliced(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
         to += 1;
     }
     for index in start + skip..length {
-        let value = try_get_at(cx, object, index)?;
+        let value = get_at(cx, object, index)?;
         create_at(cx, target, to, value)?;
         to += 1;
     }
@@ -2004,7 +1994,7 @@ pub(super) fn with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         let value = if index == actual as u64 {
             replacement
         } else {
-            try_get_at(cx, object, index)?
+            get_at(cx, object, index)?
         };
         create_at(cx, target, index, value)?;
     }

@@ -409,6 +409,10 @@ opcode_table! {
         /// QuickJS `OP_to_propkey`: observable `ToPropertyKey` while retaining a
         /// canonical Int/String/Symbol value on the VM stack.
         ToPropKey = (1, 1), CALL;
+        /// A template substitution with another after it: converted to a
+        /// string (only an object or a symbol can show it) before the next
+        /// one is evaluated.
+        ToTemplateString = (1, 1), CALL;
         /// QuickJS `OP_insert2`: `base value -> value base value`.
         Insert2 = (2, 3), PURE;
         /// QuickJS `OP_insert3`: `base key value -> value base key value`.
@@ -588,6 +592,8 @@ opcode_table! {
         /// QuickJS `OP_for_of_next`: retain the three-slot iterator record below
         /// `offset` intermediate operands and append `value`, `done`.
         ForOfNext(offset: u8) = (3, 5), CALL, state AdvanceIterator;
+        /// The step of an array pattern's elision on the record on top.
+        IteratorSkip = (0, 0), CALL;
         /// QuickJS `OP_for_await_of_next`: temporarily disable the async iterator
         /// unwind marker, call its cached `next` method without arguments, and
         /// append the raw result which the following [`Instruction::Await`] must

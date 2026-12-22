@@ -763,6 +763,7 @@ fn unary(instruction: &Instruction) -> Option<Opcode> {
         Instruction::Not => Opcode::Not,
         Instruction::TypeOf => Opcode::TypeOf,
         Instruction::ToPropKey => Opcode::ToPropertyKey,
+        Instruction::ToTemplateString => Opcode::ToTemplateString,
         Instruction::IsUndefinedOrNull => Opcode::IsUndefinedOrNull,
         _ => return None,
     })
@@ -2524,6 +2525,13 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 self.written(top, value)?;
                 self.written(top + 1, done)?;
                 self.push_canon(2);
+            }
+            I::IteratorSkip => {
+                let base = self.record_base(3)?;
+                let record = self.temps_window(base, 3, 3)?;
+                self.mark_record_done(record, base)?;
+                self.emit(|b| b.a(Opcode::IterSkip, record));
+                self.temps_written(record, base, 2..3)?;
             }
             I::IteratorClose => {
                 let base = self.record_base(3)?;

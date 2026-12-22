@@ -17,7 +17,13 @@ fn for_in_of_array_bindings_use_nested_iterator_records() {
             .iter()
             .filter(|instruction| matches!(instruction, Instruction::ForOfNext(0)))
             .count(),
-        4
+        3
+    );
+    assert!(
+        for_of
+            .code()
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::IteratorSkip))
     );
     assert_eq!(
         for_of

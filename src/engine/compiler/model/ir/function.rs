@@ -619,6 +619,15 @@ impl FunctionIr {
         binding
     }
 
+    /// Whether this root of direct `eval` code sees a `with` object of its
+    /// caller's.
+    pub(in crate::engine::compiler) fn captures_with_object(&self) -> bool {
+        self.bindings.iter().any(|binding| {
+            binding.kind == BindingKind::WithObject
+                && matches!(binding.storage, BindingStorage::External(_))
+        })
+    }
+
     pub(in crate::engine::compiler) fn add_synthetic_local(
         &mut self,
         kind: SyntheticLocalKind,
