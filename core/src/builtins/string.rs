@@ -903,6 +903,22 @@ pub(super) fn split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         for at in 0..length.min(limit as usize) {
             push_part(cx, array, string, at, at + 1)?;
         }
+    } else if let Some(needle) = one_byte(cx, separator)
+        && one_byte(cx, string).is_some()
+    {
+        let needle = needle.to_vec();
+        let mut start = 0;
+        let mut count = 0;
+        while count < limit
+            && let Some(at) = find_bytes(cx, string, &needle, start)?
+        {
+            push_part(cx, array, string, start, at)?;
+            start = at + needle.len();
+            count += 1;
+        }
+        if count < limit {
+            push_part(cx, array, string, start, length)?;
+        }
     } else {
         let haystack = units(cx, string)?;
         let needle = units(cx, separator)?;
@@ -920,6 +936,51 @@ pub(super) fn split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         }
     }
     Ok(Value::object(array))
+}
+
+/// The bytes of a string that holds one a unit.
+fn one_byte<'a>(cx: &'a Cx<'_>, string: StringId) -> Option<&'a [u8]> {
+    match cx.heap.string(string).repr().view() {
+        UnitSlice::OneByte(bytes) => Some(bytes),
+        UnitSlice::TwoByte(_) => None,
+    }
+}
+
+/// [`find`] in a string of one byte a unit, without a copy of it.
+fn find_bytes(
+    cx: &mut Cx<'_>,
+    string: StringId,
+    needle: &[u8],
+    from: usize,
+) -> Result<Option<usize>, Throw> {
+    /// Starts scanned between two polls.
+    const CHUNK: usize = 4096;
+    let compare = 1 + needle.len() / 64;
+    let mut at = from;
+    loop {
+        let haystack = one_byte(cx, string).unwrap_or_default();
+        let Some(end) = (haystack.len() + 1).checked_sub(needle.len()) else {
+            return Ok(None);
+        };
+        if at >= end {
+            return Ok(None);
+        }
+        let stop = end.min(at + CHUNK);
+        let Some(found) = haystack[at..stop]
+            .iter()
+            .position(|&byte| byte == needle[0])
+        else {
+            error::tick_n(cx, 1 + (stop - at) / 64)?;
+            at = stop;
+            continue;
+        };
+        at += found;
+        if haystack[at..at + needle.len()] == *needle {
+            return Ok(Some(at));
+        }
+        error::tick_n(cx, compare)?;
+        at += 1;
+    }
 }
 
 /// Appends `string[start..end]` to the rooted result of `split`.
