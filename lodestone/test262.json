@@ -54,8 +54,8 @@
       "PASS": 8
     },
     "built-ins/Atomics": {
-      "FAIL": 352,
-      "PASS": 444
+      "FAIL": 362,
+      "PASS": 434
     },
     "built-ins/BigInt": {
       "FAIL": 2,
@@ -209,12 +209,10 @@
       "PASS": 168
     },
     "built-ins/decodeURI": {
-      "FAIL": 1,
-      "PASS": 109
+      "PASS": 110
     },
     "built-ins/decodeURIComponent": {
-      "FAIL": 1,
-      "PASS": 111
+      "PASS": 112
     },
     "built-ins/encodeURI": {
       "PASS": 62
@@ -323,8 +321,8 @@
       "PASS": 287
     },
     "language/comments": {
-      "FAIL": 2,
-      "PASS": 79
+      "FAIL": 1,
+      "PASS": 80
     },
     "language/computed-property-names": {
       "PASS": 96
@@ -377,8 +375,8 @@
       "PASS": 82
     },
     "language/literals": {
-      "FAIL": 9,
-      "PASS": 1032
+      "FAIL": 1,
+      "PASS": 1040
     },
     "language/module-code": {
       "FAIL": 10,
@@ -436,8 +434,8 @@
     },
     "staging/sm": {
       "CRASH": 2,
-      "FAIL": 415,
-      "PASS": 2214
+      "FAIL": 401,
+      "PASS": 2228
     },
     "staging/source-phase-imports": {
       "FAIL": 4
@@ -449,7 +447,13 @@
   "revision": "2d7b22ad527737bf5017469aacffb5fa7ba19c60",
   "totals": {
     "CRASH": 2,
-    "FAIL": 21587,
-    "PASS": 82379
-  }
+    "FAIL": 21572,
+    "PASS": 82394
+  },
+  "variable_deadlines": [
+    "test/built-ins/decodeURI/S15.1.3.1_A2.5_T1.js sloppy",
+    "test/built-ins/decodeURI/S15.1.3.1_A2.5_T1.js strict",
+    "test/built-ins/decodeURIComponent/S15.1.3.2_A2.5_T1.js sloppy",
+    "test/built-ins/decodeURIComponent/S15.1.3.2_A2.5_T1.js strict"
+  ]
 }
