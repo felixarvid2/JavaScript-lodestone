@@ -202,12 +202,19 @@ impl Context {
         Ok(())
     }
 
-    /// Defines the Test262 host object `$262`; returns it.
+    /// Defines the Test262 host object `$262`; returns it. Its `agent` runs
+    /// each agent on a thread of its own, in a runtime of its own, sharing
+    /// `SharedArrayBuffer` memory with this one.
     #[cfg(feature = "test262-host")]
     pub fn install_test262_host(&mut self) -> Result<ObjectRef, RuntimeError> {
         {
             let mut entry = self.enter()?;
-            entry.inner.core.install_test262_host()?;
+            let core = &mut entry.inner.core;
+            core.set_agent_host_factory(|| {
+                std::sync::Arc::new(super::agent::ProcessAgents::default())
+            });
+            core.set_script_runner(super::compile::run_agent_script);
+            core.install_test262_host()?;
         }
         let global = self.global_object()?;
         let key = PropertyKey::from_js_string(crate::engine::value::JsString::from_static("$262"));
