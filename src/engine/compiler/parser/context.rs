@@ -25,6 +25,21 @@ pub(in crate::engine::compiler) struct FunctionParseContext {
     /// YieldExpression is disabled while generator formal initializers parse
     /// and becomes active only after the InitialYield boundary is installed.
     pub(in crate::engine::compiler) in_function_body: bool,
+    /// The scopes with a `using` region open, innermost last.
+    pub(in crate::engine::compiler) using_scopes: Vec<UsingScope>,
+    /// The record and hint of a `for (using …)` head, for the body to take.
+    pub(in crate::engine::compiler) for_using: Option<(u16, bool)>,
+}
+
+/// A scope's disposal region: see `parser/using.rs`.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine::compiler) struct UsingScope {
+    pub(in crate::engine::compiler) scope: ScopeId,
+    /// The synthetic local holding the disposal record.
+    pub(in crate::engine::compiler) record: u16,
+    /// Whether an `await using` added to it.
+    pub(in crate::engine::compiler) is_async: bool,
+    pub(in crate::engine::compiler) catch_jump: usize,
 }
 
 impl FunctionParseContext {
@@ -37,6 +52,8 @@ impl FunctionParseContext {
             stack_depth: 0,
             current_scope: body_scope,
             in_function_body: false,
+            using_scopes: Vec::new(),
+            for_using: None,
         }
     }
 }

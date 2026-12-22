@@ -536,6 +536,24 @@ opcodes! {
     /// Throws the `SyntaxError` of a declaration of `imm` that conflicts
     /// with a lexical one (a `var` in a direct `eval`).
     ThrowRedeclaration: Key,
+    /// Explicit resource management, `imm` a [`dispose`] form over the
+    /// registers `a` and `b`.
+    Dispose: ABInt,
+}
+
+/// The forms of [`Opcode::Dispose`].
+pub mod dispose {
+    /// `a` = a new disposal record.
+    pub const SCOPE: u32 = 0;
+    /// Adds `b` to record `a` as a `sync-dispose` resource.
+    pub const USE: u32 = 1;
+    /// Adds `b` to record `a` as an `async-dispose` resource.
+    pub const USE_ASYNC: u32 = 2;
+    /// Disposes of record `a` up to its next `Await`: the value to await to
+    /// `a`, whether there is one to `b`.
+    pub const NEXT: u32 = 3;
+    /// Merges the throw `a` into record `b`'s completion.
+    pub const FAIL: u32 = 4;
 }
 
 /// The flags of `CheckGlobalVar`, `DeclareGlobal` and `DefineGlobal`, in

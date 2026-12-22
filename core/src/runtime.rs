@@ -51,6 +51,7 @@ intrinsics! {
     InternalErrorPrototype,
     UriErrorPrototype,
     AggregateErrorPrototype,
+    SuppressedErrorPrototype,
     /// A preallocated `InternalError: out of memory`, thrown when the heap
     /// cannot allocate the error itself.
     OutOfMemoryError,
@@ -97,6 +98,8 @@ intrinsics! {
     WeakSetPrototype,
     WeakRefPrototype,
     FinalizationRegistryPrototype,
+    DisposableStackPrototype,
+    AsyncDisposableStackPrototype,
     ArrayBufferPrototype,
     SharedArrayBufferPrototype,
     DataViewPrototype,
@@ -174,6 +177,8 @@ names! {
     line_number: "lineNumber",
     column_number: "columnNumber",
     errors: "errors",
+    error: "error",
+    suppressed: "suppressed",
     value_of: "valueOf",
     to_string: "toString",
     to_json: "toJSON",
@@ -267,6 +272,8 @@ well_known! {
     to_primitive: "Symbol.toPrimitive",
     to_string_tag: "Symbol.toStringTag",
     unscopables: "Symbol.unscopables",
+    async_dispose: "Symbol.asyncDispose",
+    dispose: "Symbol.dispose",
 }
 
 impl WellKnown {

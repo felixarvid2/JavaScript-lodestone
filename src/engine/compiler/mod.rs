@@ -297,6 +297,9 @@ const WITH_OBJECT_LOCAL_NAME: &str = "<with>";
 // the same explicit metadata domain as `<ret>` rather than letting an unbound
 // ordinary local silently escape the scope-graph trust boundary.
 const FINALLY_EVAL_RET_LOCAL_NAME: &str = "<finally-ret>";
+// The synthetic locals of `using` declarations.
+const DISPOSE_RECORD_LOCAL_NAME: &str = "<using>";
+const DISPOSE_VALUE_LOCAL_NAME: &str = "<using-value>";
 
 #[cfg(test)]
 mod tests;

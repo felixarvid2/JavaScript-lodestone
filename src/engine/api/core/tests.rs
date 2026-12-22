@@ -20,8 +20,17 @@ impl super::Host for Capture {
 /// `source` through the API: `print` captured, the jobs drained, an
 /// uncaught exception reported as `uncaught: <ToString>`.
 fn run_api(source: &str) -> String {
+    run_api_with(source, false)
+}
+
+/// [`run_api`] collecting at every allocation when `stress` and the build
+/// can.
+fn run_api_with(source: &str, stress: bool) -> String {
     let output = Rc::default();
     let runtime = Runtime::with_host(Capture(Rc::clone(&output)), RuntimeOptions::default());
+    if stress && Runtime::GC_STRESS_AVAILABLE {
+        runtime.set_gc_stress(Some(1)).unwrap();
+    }
     let context = runtime.context();
     context.install_qjs_helpers(&QjsHelpers::default()).unwrap();
     let mut result = context.eval(source).map(drop);
@@ -44,7 +53,7 @@ fn run_api(source: &str) -> String {
 #[test]
 fn the_corpus_prints_through_the_api_what_the_driver_prints() {
     let programs = corpus();
-    assert_eq!(programs.len(), 52);
+    assert_eq!(programs.len(), 55);
     let mut failures = Vec::new();
     for (name, source) in programs {
         let expected = run_on_core(&source);
@@ -56,6 +65,20 @@ fn the_corpus_prints_through_the_api_what_the_driver_prints() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The natives that hold values across allocations and calls, collected at
+/// every allocation under `gc-stress`.
+#[test]
+fn the_library_programs_print_the_same_under_gc_stress() {
+    let programs = corpus();
+    for name in ["disposable", "from_async", "using"] {
+        let (_, source) = programs
+            .iter()
+            .find(|(program, _)| program == name)
+            .expect("a corpus program");
+        assert_eq!(run_api_with(source, true), run_api(source), "{name}");
+    }
 }
 
 #[test]

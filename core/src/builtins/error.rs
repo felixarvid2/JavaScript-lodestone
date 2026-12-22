@@ -1,4 +1,5 @@
-//! The error constructors (`Error`, the native errors, `AggregateError`)
+//! The error constructors (`Error`, the native errors, `AggregateError`,
+//! `SuppressedError`)
 //! with the `cause` option, `Error.prototype.toString` and `Error.isError`.
 
 use super::{Native, install_constructor, link_constructor, methods};
@@ -137,6 +138,14 @@ pub(super) fn aggregate_error(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, 
             Value::object(array),
         )
         .map_err(|error| vm_error::heap_error(cx, error))?;
+    add_stack(cx, object)
+}
+
+/// `SuppressedError(error, suppressed, message)`.
+pub(super) fn suppressed_error(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let (error, suppressed, message) = (site.arg(cx, 0), site.arg(cx, 1), site.arg(cx, 2));
+    let object = construct(cx, &site, ErrorKind::Suppressed, message, Value::UNDEFINED)?;
+    vm_error::add_suppressed(cx, object, error, suppressed)?;
     add_stack(cx, object)
 }
 

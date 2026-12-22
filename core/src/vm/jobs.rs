@@ -511,6 +511,28 @@ pub(crate) fn promise_resolve(
     Ok(promise)
 }
 
+/// `Await(value)` for a native continuation: `PromiseResolve`, then
+/// `on_fulfilled` or `on_rejected` in a later job. `value` is rooted here.
+pub(crate) fn await_then(
+    cx: &mut Cx<'_>,
+    value: Value,
+    on_fulfilled: Value,
+    on_rejected: Value,
+) -> Result<(), Throw> {
+    root(cx, value);
+    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
+    let promise = promise_resolve(cx, constructor, value)?;
+    root(cx, promise);
+    perform_then(
+        cx,
+        promise.as_object().expect("a promise"),
+        on_fulfilled,
+        on_rejected,
+        None,
+        Value::UNDEFINED,
+    )
+}
+
 /// `HostMakeJobCallback`: what the embedder notes for `callback`. The caller
 /// keeps its values alive.
 #[inline]

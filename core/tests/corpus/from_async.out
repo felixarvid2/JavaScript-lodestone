@@ -1,0 +1,12 @@
+gen closed
+async [1,2]
+sync [3,4]
+like ["a","b"]
+gen closed
+map [10,21]
+gen closed
+close threw boom
+reject threw no
+null threw TypeError
+mapper threw TypeError
+ctor {"0":5,"made":true,"length":1}

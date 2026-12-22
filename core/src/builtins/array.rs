@@ -30,7 +30,7 @@ use crate::vm::{Cx, Throw, error, iter, number, ops};
 const EAGER_ELEMENTS: u32 = 1 << 20;
 
 /// 2^53 − 1, the largest array-like length.
-const MAX_LENGTH: u64 = 9_007_199_254_740_991;
+pub(super) const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 
 pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     let prototype = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
@@ -40,7 +40,12 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     methods(
         cx,
         array,
-        &[Native::ArrayIsArray, Native::ArrayFrom, Native::ArrayOf],
+        &[
+            Native::ArrayIsArray,
+            Native::ArrayFrom,
+            Native::ArrayFromAsync,
+            Native::ArrayOf,
+        ],
     )?;
     let species = WellKnown::key(cx.realm.symbols.species);
     accessor(
@@ -224,7 +229,12 @@ fn store_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Resu
 }
 
 /// `CreateDataPropertyOrThrow(O, ToString(index), value)`.
-fn create_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result<(), Throw> {
+pub(super) fn create_at(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    index: u64,
+    value: Value,
+) -> Result<(), Throw> {
     error::tick(cx)?;
     let key = key_at(cx, index)?;
     internal::create_data_property_or_throw(cx, object, key, value)
@@ -248,7 +258,7 @@ fn delete_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<(), Throw>
 }
 
 /// `Set(O, "length", length, true)`.
-fn set_length(cx: &mut Cx<'_>, object: ObjectId, length: u64) -> Result<(), Throw> {
+pub(super) fn set_length(cx: &mut Cx<'_>, object: ObjectId, length: u64) -> Result<(), Throw> {
     if plain_writable(cx, object) && length <= u64::from(cx.heap.array_length(object)) {
         cx.heap.set_array_length(object, length as u32);
         return Ok(());
@@ -257,7 +267,7 @@ fn set_length(cx: &mut Cx<'_>, object: ObjectId, length: u64) -> Result<(), Thro
     internal::put(cx, object, key, number::number(length as f64), true)
 }
 
-fn length_of(cx: &mut Cx<'_>, object: ObjectId) -> Result<u64, Throw> {
+pub(super) fn length_of(cx: &mut Cx<'_>, object: ObjectId) -> Result<u64, Throw> {
     internal::length_of_array_like(cx, object)
 }
 
@@ -284,7 +294,7 @@ fn callback(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
     Ok(function)
 }
 
-fn index_value(index: u64) -> Value {
+pub(super) fn index_value(index: u64) -> Value {
     number::number(index as f64)
 }
 

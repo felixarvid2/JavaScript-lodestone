@@ -182,6 +182,7 @@ impl IrModule {
 
 impl<'source> Parser<'source> {
     pub(super) fn parse_module_body(&mut self) -> Result<(), Error> {
+        let body_scope = self.current_ir().context.current_scope;
         while !self.at_eof() {
             if matches!(self.current().kind, TokenKind::Keyword(Keyword::Export)) {
                 self.parse_module_export()?;
@@ -196,6 +197,7 @@ impl<'source> Parser<'source> {
                 )?;
             }
         }
+        self.close_using_scope(body_scope)?;
         self.emit_instruction(Instruction::Undefined)?;
         self.emit_instruction(Instruction::Return)?;
         Ok(())

@@ -1,0 +1,31 @@
+block: body -b -a
+value finally -a
+jumps: -i0 -inner -i1
+label: -b -a
+throw: Suppressed(dispose a, Suppressed(dispose b, body)); -b -a
+normal: dispose a; -a
+not an object: TypeError; -a
+no method: TypeError; -a
+dead zone: ReferenceError
+assign: TypeError; -a
+places: -catch1 -case -static
+for-of: body -1 body -2
+2 true
+for-of error: dispose v; -v return
+for: turn turn turn -second -head
+generator: suspended -gen
+1 object
+k k
+7
+await using: body -c +b -b +a -a
+null: job after
+fallback: sync
+rejected: Suppressed(dispose a, Suppressed(dispose b, body)); +b -b +a -a
+return value: +ret -ret
+loop: +loop0 -loop0 +loop1 -loop1
+for await using: body +1 -1 body +2 -2
+for-await using: body -s
+for-await await using: body +t -t
+for head: turn +h -h
+async generator: +agen -agen
+done

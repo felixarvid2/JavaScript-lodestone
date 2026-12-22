@@ -23,10 +23,11 @@ pub enum ErrorKind {
     Internal,
     Uri,
     Aggregate,
+    Suppressed,
 }
 
 impl ErrorKind {
-    pub const ALL: [ErrorKind; 9] = [
+    pub const ALL: [ErrorKind; 10] = [
         ErrorKind::Error,
         ErrorKind::Eval,
         ErrorKind::Range,
@@ -36,6 +37,7 @@ impl ErrorKind {
         ErrorKind::Internal,
         ErrorKind::Uri,
         ErrorKind::Aggregate,
+        ErrorKind::Suppressed,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -49,6 +51,7 @@ impl ErrorKind {
             ErrorKind::Internal => "InternalError",
             ErrorKind::Uri => "URIError",
             ErrorKind::Aggregate => "AggregateError",
+            ErrorKind::Suppressed => "SuppressedError",
         }
     }
 
@@ -63,6 +66,7 @@ impl ErrorKind {
             ErrorKind::Internal => Intrinsic::InternalErrorPrototype,
             ErrorKind::Uri => Intrinsic::UriErrorPrototype,
             ErrorKind::Aggregate => Intrinsic::AggregateErrorPrototype,
+            ErrorKind::Suppressed => Intrinsic::SuppressedErrorPrototype,
         }
     }
 }
@@ -127,6 +131,46 @@ pub(crate) fn new_bare_error(cx: &mut Cx<'_>, kind: ErrorKind) -> Result<Value, 
         .alloc_object(crate::ObjectKind::Ordinary, Some(prototype), 1)?;
     cx.heap
         .set_object_flag(object, crate::heap::object::flags::ERROR);
+    Ok(Value::object(object))
+}
+
+/// The `error` and `suppressed` properties of a `SuppressedError`; the
+/// caller roots all three.
+pub(crate) fn add_suppressed(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    error: Value,
+    suppressed: Value,
+) -> Result<(), Throw> {
+    let names = cx.realm.names;
+    let flags = PropertyFlags::data(true, false, true);
+    for (name, value) in [(names.error, error), (names.suppressed, suppressed)] {
+        cx.heap
+            .add_property(object, Names::key(name), flags, value)
+            .map_err(|failure| heap_error(cx, failure))?;
+    }
+    Ok(())
+}
+
+/// The `SuppressedError` that disposal makes when a second disposer throws;
+/// the caller roots both values.
+#[cold]
+#[inline(never)]
+pub(crate) fn new_suppressed(
+    cx: &mut Cx<'_>,
+    error: Value,
+    suppressed: Value,
+) -> Result<Value, Throw> {
+    let prototype = cx.realm.intrinsic(Intrinsic::SuppressedErrorPrototype);
+    let object = cx
+        .heap
+        .alloc_object(crate::ObjectKind::Ordinary, Some(prototype), 2)
+        .map_err(|failure| heap_error(cx, failure))?;
+    cx.heap
+        .set_object_flag(object, crate::heap::object::flags::ERROR);
+    cx.heap.roots().push(Value::object(object));
+    add_suppressed(cx, object, error, suppressed)?;
+    add_stack(cx, object, false).map_err(|failure| heap_error(cx, failure))?;
     Ok(Value::object(object))
 }
 
@@ -570,6 +614,12 @@ pub(crate) fn type_error(cx: &mut Cx<'_>, message: &str) -> Throw {
 #[inline(never)]
 pub(crate) fn range_error(cx: &mut Cx<'_>, message: &str) -> Throw {
     throw(cx, ErrorKind::Range, message)
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn reference_error(cx: &mut Cx<'_>, message: &str) -> Throw {
+    throw(cx, ErrorKind::Reference, message)
 }
 
 #[inline(never)]

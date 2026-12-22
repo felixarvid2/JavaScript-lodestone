@@ -14,6 +14,7 @@ pub(crate) mod async_generator;
 pub(crate) mod bigint;
 pub(crate) mod class;
 pub mod compile;
+pub(crate) mod dispose;
 pub mod embedder;
 mod environment;
 pub(crate) mod error;

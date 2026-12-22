@@ -406,6 +406,7 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
         Opcode::HasBinding | Opcode::DeleteBinding | Opcode::NewVarObject | Opcode::DefineVar => {
             return super::environment::environment_op(cx, frame, insn);
         }
+        Opcode::Dispose => return super::dispose::dispose_op(cx, frame, insn),
         Opcode::ThrowInternal => {
             let message = property::key_text(cx.heap, insn.key());
             return Err(error::throw(cx, ErrorKind::Internal, &message));
@@ -2940,7 +2941,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::DeleteBinding
                     | Opcode::NewVarObject
                     | Opcode::DefineVar
-                    | Opcode::ThrowRedeclaration => {
+                    | Opcode::ThrowRedeclaration
+                    | Opcode::Dispose => {
                         let frame = current_frame!();
                         rare_op(cx, &frame, unit, *insn)
                     }

@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 pub mod agent;
 mod array;
+mod array_from_async;
 mod atomics;
 mod base64;
 mod bigint;
@@ -22,6 +23,7 @@ mod buffer;
 mod case;
 mod collection;
 mod date;
+mod disposable;
 mod error;
 mod function;
 mod generator;
@@ -75,6 +77,11 @@ impl Native {
                 | Native::PromiseAllSettledRejectElement
                 | Native::PromiseAnyRejectElement
                 | Native::ProxyRevoke
+                | Native::ArrayFromAsyncFulfilled
+                | Native::ArrayFromAsyncRejected
+                | Native::AsyncDisposeFulfilled
+                | Native::AsyncDisposeRejected
+                | Native::AsyncIteratorDisposed
                 | Native::AsyncFromSyncUnwrap
                 | Native::AsyncFromSyncCloseRejected
                 | Native::ModuleAsyncRejected
@@ -220,6 +227,9 @@ natives! {
 
     ArrayConstructor => array::constructor, "Array", 1, constructor;
     ArrayFrom => array::from, "from", 1;
+    ArrayFromAsync => array_from_async::from_async, "fromAsync", 1;
+    ArrayFromAsyncFulfilled => array_from_async::on_fulfilled, "", 1;
+    ArrayFromAsyncRejected => array_from_async::on_rejected, "", 1;
     ArrayIsArray => array::is_array, "isArray", 1;
     ArrayOf => array::of, "of", 0;
     ArrayAt => array::at, "at", 1;
@@ -418,6 +428,7 @@ natives! {
     InternalErrorConstructor => error::internal_error, "InternalError", 1, constructor;
     UriErrorConstructor => error::uri_error, "URIError", 1, constructor;
     AggregateErrorConstructor => error::aggregate_error, "AggregateError", 2, constructor;
+    SuppressedErrorConstructor => error::suppressed_error, "SuppressedError", 3, constructor;
     ErrorToString => error::to_string, "toString", 0;
     ErrorIsError => error::is_error, "isError", 1;
 
@@ -461,6 +472,26 @@ natives! {
     AsyncGeneratorNext => crate::vm::async_generator::next, "next", 1;
     AsyncGeneratorReturn => crate::vm::async_generator::return_, "return", 1;
     AsyncGeneratorThrow => crate::vm::async_generator::throw, "throw", 1;
+
+    DisposableStackConstructor => disposable::constructor, "DisposableStack", 0, constructor;
+    DisposableStackAdopt => disposable::adopt, "adopt", 2;
+    DisposableStackDefer => disposable::defer, "defer", 1;
+    DisposableStackDispose => disposable::dispose, "dispose", 0;
+    DisposableStackDisposed => disposable::disposed, "disposed", 0;
+    DisposableStackMove => disposable::move_, "move", 0;
+    DisposableStackUse => disposable::use_, "use", 1;
+    AsyncDisposableStackConstructor => disposable::async_constructor, "AsyncDisposableStack", 0, constructor;
+    AsyncDisposableStackAdopt => disposable::async_adopt, "adopt", 2;
+    AsyncDisposableStackDefer => disposable::async_defer, "defer", 1;
+    AsyncDisposableStackDisposeAsync => disposable::dispose_async, "disposeAsync", 0;
+    AsyncDisposableStackDisposed => disposable::async_disposed, "disposed", 0;
+    AsyncDisposableStackMove => disposable::async_move, "move", 0;
+    AsyncDisposableStackUse => disposable::async_use, "use", 1;
+    AsyncDisposeFulfilled => disposable::on_fulfilled, "", 1;
+    AsyncDisposeRejected => disposable::on_rejected, "", 1;
+    IteratorDispose => disposable::iterator_dispose, "[Symbol.dispose]", 0;
+    AsyncIteratorDispose => disposable::async_iterator_dispose, "[Symbol.asyncDispose]", 0;
+    AsyncIteratorDisposed => disposable::async_iterator_disposed, "", 1;
 
     DateConstructor => date::constructor, "Date", 7, constructor;
     DateNow => date::now_, "now", 0;
@@ -759,6 +790,7 @@ impl Native {
             ErrorKind::Internal => Native::InternalErrorConstructor,
             ErrorKind::Uri => Native::UriErrorConstructor,
             ErrorKind::Aggregate => Native::AggregateErrorConstructor,
+            ErrorKind::Suppressed => Native::SuppressedErrorConstructor,
         }
     }
 }
@@ -1230,6 +1262,7 @@ fn install_rooted(cx: &mut Cx<'_>) -> Result<ObjectId, HeapError> {
     typed_array::install(cx)?;
     atomics::install(cx)?;
     error::install(cx)?;
+    disposable::install(cx)?;
     regexp::record_flag_cache(cx)?;
     to_string_tag(cx, global, "global")?;
     order_globals(cx, global)?;
@@ -1252,6 +1285,7 @@ const GLOBAL_ORDER: &[&str] = &[
     "URIError",
     "InternalError",
     "AggregateError",
+    "SuppressedError",
     "Array",
     "Object",
     "Function",
@@ -1305,6 +1339,8 @@ const GLOBAL_ORDER: &[&str] = &[
     "Promise",
     "WeakRef",
     "FinalizationRegistry",
+    "DisposableStack",
+    "AsyncDisposableStack",
 ];
 
 /// Puts the global object's properties in [`GLOBAL_ORDER`].

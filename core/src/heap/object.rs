@@ -333,6 +333,11 @@ pub enum InternalTag {
     Iterator,
     /// An embedder's host object: its datum is `InternalData::HostData`.
     HostData,
+    /// A `DisposableStack`: one slot, its disposal record (`vm::dispose`),
+    /// or `undefined` once disposed.
+    DisposableStack,
+    /// An `AsyncDisposableStack`, laid out as a `DisposableStack`.
+    AsyncDisposableStack,
 }
 
 /// Non-value state of an internal record.
