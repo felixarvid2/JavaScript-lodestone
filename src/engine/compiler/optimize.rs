@@ -64,21 +64,17 @@ pub(super) fn apply_quickjs_late_throw_sites(
             "lowered instructions and source markers have different lengths",
         ));
     }
-    // With neither labels nor late throws, this projection cannot modify any
-    // source marker or encounter a label-validation error. Keep all functions
-    // containing control targets on the full path even without a late throw:
-    // that path also authenticates malformed targets before stack verification.
-    if !code.iter().any(|instruction| {
-        matches!(
-            instruction,
-            Instruction::Goto(_)
-                | Instruction::IfFalse(_)
-                | Instruction::IfTrue(_)
-                | Instruction::Catch(_)
-                | Instruction::Gosub(_)
-                | Instruction::ThrowReadOnly(_)
-                | Instruction::ThrowRedeclaration(_)
-        )
+    // Without a late throw this projection cannot modify any source marker.
+    // The full path also finds malformed targets, which only a bug of the
+    // compiler makes, so a debug build takes it for every control target.
+    if !code.iter().any(|instruction| match instruction {
+        Instruction::ThrowReadOnly(_) | Instruction::ThrowRedeclaration(_) => true,
+        Instruction::Goto(_)
+        | Instruction::IfFalse(_)
+        | Instruction::IfTrue(_)
+        | Instruction::Catch(_)
+        | Instruction::Gosub(_) => cfg!(any(test, debug_assertions)),
+        _ => false,
     }) {
         return Ok(());
     }

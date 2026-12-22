@@ -294,7 +294,7 @@ pub(in crate::engine::compiler) struct Parser<'source> {
     pub(in crate::engine::compiler) lexer: Lexer<'source>,
     /// Sole name-interning authority. Every authored or synthetic compiler name
     /// is interned here once; resolution/lowering only read it back.
-    pub(in crate::engine::compiler) names: NameTable,
+    pub(in crate::engine::compiler) names: Box<NameTable>,
     pub(in crate::engine::compiler) token: Token<'source>,
     /// Context of the current token, which can differ from the context selected
     /// for future scans (notably an async arrow's already-read parameter).

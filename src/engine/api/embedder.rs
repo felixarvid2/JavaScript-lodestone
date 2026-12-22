@@ -25,6 +25,13 @@ pub fn enter(runtime: &mut Runtime) {
     runtime.set_native_stack_budget(super::core::runtime::native_stack_budget());
 }
 
+/// Keeps the scripts and modules that this thread compiles, for as long as
+/// the partition stays the same: the site in a tab. `None` keeps nothing, as
+/// it is at the start.
+pub fn partition_code_cache(partition: Option<&str>) {
+    crate::engine::compiler::cache::set_partition(partition);
+}
+
 /// The function of the script `source`, to be called with the global object
 /// as `this`. It is unrooted.
 pub fn compile_script(
@@ -70,16 +77,13 @@ pub fn json_module(units: Vec<u16>) -> ModuleSource {
 }
 
 /// A module's static imports and re-exports: each specifier with its
-/// attributes.
+/// attributes. The work done for it is kept for [`compile_module`].
 pub fn module_requests(
     source: &[u8],
 ) -> Result<Vec<oxide_core::vm::module::ModuleRequest>, CompileError> {
-    let name = crate::engine::value::JsString::from_static("<module>");
-    let module = crate::engine::compiler::compile_unlinked_module_bytes_with_name(
-        source,
-        name,
-        DebugInfoMode::StripDebug,
-    )
-    .map_err(|error| compile::front_compile_error(&error, source, "<module>"))?;
-    Ok(crate::engine::compiler::register::module_requests(&module))
+    let requests = crate::engine::compiler::ahead::module_requests(source)
+        .map_err(|error| compile::front_compile_error(&error, source, "<module>"))?;
+    Ok(crate::engine::compiler::register::module_requests(
+        &requests,
+    ))
 }

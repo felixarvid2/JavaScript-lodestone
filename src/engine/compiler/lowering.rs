@@ -268,6 +268,15 @@ pub(super) fn lower_unlinked_tree(
     tree: FunctionTree,
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedFunction, Error> {
+    lower_subtree(tree, debug_info, 0)
+}
+
+/// Lowers `top` and what is in it: the root, or its only child.
+pub(super) fn lower_subtree(
+    tree: FunctionTree,
+    debug_info: DebugInfoMode,
+    top: crate::engine::compiler::model::ir::FunctionId,
+) -> Result<UnlinkedFunction, Error> {
     let FunctionTree {
         functions: tree_functions,
         mut names,
@@ -302,7 +311,7 @@ pub(super) fn lower_unlinked_tree(
     let part = part.unwrap_or(0..source.raw_bytes().len());
     // Every function's definition and source sites, located together.
     let located = source_index.as_ref().map(|index| {
-        let sites = tree_functions.iter().flat_map(|function| {
+        let sites = tree_functions.iter().skip(top).flat_map(|function| {
             std::iter::once(function.source.definition).chain(
                 function
                     .ops
@@ -349,7 +358,7 @@ pub(super) fn lower_unlinked_tree(
     let mut functions = tree_functions.into_iter().map(Some).collect::<Vec<_>>();
     let mut lowered = (0..function_count).map(|_| None).collect::<Vec<_>>();
 
-    for function_id in (0..function_count).rev() {
+    for function_id in (top..function_count).rev() {
         let mut function = *functions[function_id]
             .take()
             .ok_or_else(|| Error::internal("function IR was lowered more than once"))?;
@@ -705,10 +714,12 @@ pub(super) fn lower_unlinked_tree(
             None => unlinked,
         });
     }
+    names.keep();
 
-    lowered[0]
-        .take()
-        .ok_or_else(|| Error::internal("root function was not lowered"))
+    lowered
+        .get_mut(top)
+        .and_then(Option::take)
+        .ok_or_else(|| Error::internal("the top function was not lowered"))
 }
 
 struct LoweredOps {

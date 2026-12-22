@@ -65,6 +65,11 @@ impl<'a> Source<'a> {
 /// The file name of code without a path.
 pub(crate) const UNNAMED: &str = "unknown at ";
 
+/// Keeps what this thread compiles while the partition stays the same: the
+/// site in the tab, so that a page can find out nothing about another site by
+/// the time its scripts take. Not Boa's: it has no code cache.
+pub use quickjs_oxide::engine::api::embedder::partition_code_cache;
+
 /// A parsed script.
 #[derive(Clone, Debug)]
 pub struct Script {

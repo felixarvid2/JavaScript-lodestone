@@ -150,19 +150,14 @@ pub(crate) fn lower_script_into(
     result
 }
 
-/// Lowers the only child of `root`, the function `stub` stands for, and
-/// instantiates it. `initialized` says which of its captures always are.
+/// Lowers `function`, which `stub` stands for, and instantiates it.
+/// `initialized` says which of its captures always are.
 pub(crate) fn lower_lazy_into(
     runtime: &mut Compiler<'_>,
-    root: &UnlinkedFunction,
+    function: &UnlinkedFunction,
     stub: &CodeUnit,
     initialized: &[bool],
 ) -> Result<ObjectId, LowerError> {
-    let function = root
-        .constants()
-        .iter()
-        .find_map(|constant| constant.as_child())
-        .ok_or_else(|| LowerError::Internal("a lazy function's tree is empty".into()))?;
     let mut tree = TreeCache {
         stub: Some(StubParts {
             captures: stub.captures.clone(),
@@ -200,13 +195,12 @@ struct StubParts {
     name_atom: Option<StringId>,
 }
 
-/// What `module` imports, in order.
+/// A module's `requests` as the core has them.
 pub(crate) fn module_requests(
-    module: &crate::engine::code::module::UnlinkedModule,
+    requests: &[crate::engine::code::module::ModuleRequest],
 ) -> Vec<oxide_core::vm::module::ModuleRequest> {
     let text = |string: &JsString| String::from_utf16_lossy(&string_units(string));
-    module
-        .requested_modules()
+    requests
         .iter()
         .map(|request| oxide_core::vm::module::ModuleRequest {
             specifier: text(&request.specifier),
@@ -253,7 +247,7 @@ pub(crate) fn lower_module_tree_into(
             },
         })
         .collect();
-    let requests = module_requests(module);
+    let requests = module_requests(module.requested_modules());
     let imports = module
         .imports()
         .iter()

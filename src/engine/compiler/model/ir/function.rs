@@ -826,7 +826,7 @@ pub(in crate::engine::compiler) struct FunctionTree<'source> {
     // Boxed elements keep wide IR records stationary while the arena grows.
     #[expect(clippy::vec_box)]
     pub(in crate::engine::compiler) functions: Vec<Box<FunctionIr>>,
-    pub(in crate::engine::compiler) names: NameTable,
+    pub(in crate::engine::compiler) names: Box<NameTable>,
     /// The caller's source, borrowed when it already owns a [`SourceText`].
     pub(in crate::engine::compiler) source: std::borrow::Cow<'source, SourceText>,
     pub(in crate::engine::compiler) filename: JsString,
@@ -841,4 +841,22 @@ pub(in crate::engine::compiler) struct FunctionTree<'source> {
     pub(in crate::engine::compiler) needs_whole: bool,
     /// The part of the source the tree is made from, if not all of it.
     pub(in crate::engine::compiler) part: Option<std::ops::Range<usize>>,
+}
+
+impl FunctionTree<'_> {
+    /// The tree with a source of its own.
+    pub(in crate::engine::compiler) fn into_owned(self) -> FunctionTree<'static> {
+        FunctionTree {
+            functions: self.functions,
+            names: self.names,
+            source: std::borrow::Cow::Owned(self.source.into_owned()),
+            filename: self.filename,
+            module: self.module,
+            pending_unsupported: self.pending_unsupported,
+            path_scratch: self.path_scratch,
+            lazy: self.lazy,
+            needs_whole: self.needs_whole,
+            part: self.part,
+        }
+    }
 }

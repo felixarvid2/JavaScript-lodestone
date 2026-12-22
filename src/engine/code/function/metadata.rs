@@ -104,6 +104,7 @@ pub struct FunctionMetadata {
     /// Dynamic eval-name opcodes may name only this authenticated slot.
     pub eval_variable_object_local: Option<u16>,
     pub closure_count: u16,
+    /// The operand stack the code needs; only computed with assertions on.
     pub max_stack: u16,
     pub strict: bool,
     /// QuickJS `strip_var_debug`: this function sampled StripDebug and has no
