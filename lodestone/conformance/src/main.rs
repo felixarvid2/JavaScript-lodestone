@@ -75,7 +75,9 @@ fn resolve(base: &str, specifier: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}/{}", segments.join("/")))
 }
 
-struct Fixtures(HashMap<String, String>);
+/// The files a case may import, by URL. A JSON, text or bytes module is
+/// named `url#type`: the same file may also be a JavaScript module.
+struct Fixtures(HashMap<String, Vec<u8>>);
 
 fn type_error(scope: &mut ModuleScope<'_>, message: &str) -> Value {
     scope
@@ -89,10 +91,15 @@ impl ModuleLoader for Fixtures {
         scope: &mut ModuleScope<'_>,
         referrer: &str,
         specifier: &str,
-        _attributes: &ModuleImportAttributes,
+        attributes: &ModuleImportAttributes,
     ) -> Result<String, Value> {
-        resolve(referrer, specifier)
-            .ok_or_else(|| type_error(scope, &format!("cannot resolve module '{specifier}'")))
+        let referrer = referrer.split('#').next().unwrap_or(referrer);
+        let name = resolve(referrer, specifier)
+            .ok_or_else(|| type_error(scope, &format!("cannot resolve module '{specifier}'")))?;
+        match import_type(attributes) {
+            None => Ok(name),
+            Some(kind) => Ok(format!("{name}#{kind}")),
+        }
     }
 
     fn load(
@@ -101,10 +108,47 @@ impl ModuleLoader for Fixtures {
         name: &str,
         _attributes: &ModuleImportAttributes,
     ) -> Result<ModuleSource, Value> {
-        match self.0.get(name) {
-            Some(source) => Ok(ModuleSource::source(source.as_str())),
-            None => Err(type_error(scope, &format!("no module fixture '{name}'"))),
+        let (file, kind) = match name.split_once('#') {
+            Some((file, kind)) => (file, Some(kind)),
+            None => (name, None),
+        };
+        let Some(bytes) = self.0.get(file) else {
+            return Err(type_error(scope, &format!("no module fixture '{file}'")));
+        };
+        match kind {
+            None => Ok(ModuleSource::source(bytes.clone())),
+            Some("json") => Ok(ModuleSource::Json(bytes.clone())),
+            Some("text") => {
+                let text = String::from_utf8_lossy(bytes);
+                let literal = serde_json::to_string(&text).unwrap_or_default();
+                Ok(ModuleSource::source(format!("export default {literal};")))
+            }
+            Some("bytes") => Ok(ModuleSource::source(format!(
+                "export default new Uint8Array({bytes:?});"
+            ))),
+            Some(kind) => Err(type_error(scope, &format!("unknown module type '{kind}'"))),
         }
+    }
+}
+
+/// The `type` import attribute.
+fn import_type(attributes: &ModuleImportAttributes) -> Option<String> {
+    let attribute = attributes
+        .effective()?
+        .iter()
+        .find(|attribute| attribute.key.to_utf8_lossy() == "type")?;
+    Some(attribute.value.to_utf8_lossy())
+}
+
+/// A fixture's bytes: a string's UTF-8, or a list of bytes.
+fn fixture_bytes(body: &Json) -> Option<Vec<u8>> {
+    match body {
+        Json::String(text) => Some(text.clone().into_bytes()),
+        Json::Array(bytes) => bytes
+            .iter()
+            .map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+            .collect(),
+        _ => None,
     }
 }
 
@@ -308,7 +352,7 @@ fn run(request: &Json) -> Result<(), String> {
     let mut files = HashMap::new();
     if let Some(fixtures) = request["files"].as_object() {
         for (name, body) in fixtures {
-            files.insert(name.clone(), body.as_str().ok_or("invalid fixture")?.into());
+            files.insert(name.clone(), fixture_bytes(body).ok_or("invalid fixture")?);
         }
     }
     case.runtime
@@ -416,11 +460,31 @@ mod tests {
     }
 
     #[test]
+    fn typed_imports_load_json_text_and_bytes() {
+        let files = json!({
+            "https://test262.invalid/test/a/j_FIXTURE.json": "{\"a\": 1}",
+            "https://test262.invalid/test/a/t_FIXTURE": "one\n\"two\"",
+            "https://test262.invalid/test/a/b_FIXTURE.bin": [137, 0, 255],
+        });
+        let source = "import j from './j_FIXTURE.json' with { type: 'json' };
+            import t from './t_FIXTURE' with { type: 'text' };
+            import b from './b_FIXTURE.bin' with { type: 'bytes' };
+            if (j.a !== 1 || t !== 'one\\n\"two\"' || b.join() !== '137,0,255')
+                throw new Error(String([j.a, t, b]))";
+        let request_value = json!({"module": true, "files": files, "source": source});
+        assert_eq!(request(request_value), Ok(()));
+    }
+
+    #[test]
     fn detach_array_buffer_empties_views() {
         let source = "const b = new ArrayBuffer(8), v = new DataView(b, 4), t = new Int8Array(b);
             $262.detachArrayBuffer(b);
-            if (b.byteLength !== 0 || v.byteLength !== 0 || v.byteOffset !== 0 || t.length !== 0)
-                throw new Error('still attached')";
+            if (b.byteLength !== 0 || t.length !== 0) throw new Error('still attached');
+            let thrown = 0;
+            for (const read of [() => v.byteLength, () => v.byteOffset]) {
+                try { read() } catch (e) { thrown += e instanceof TypeError }
+            }
+            if (thrown !== 2) throw new Error('a detached DataView has no bounds')";
         assert_eq!(request(json!({"source": source})), Ok(()));
     }
 
