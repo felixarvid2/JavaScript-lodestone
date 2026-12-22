@@ -55,7 +55,8 @@ Limits
 - The loop iteration limit counts back-edges and calls of all loops together,
   in steps of 1,000, and starts again with each entry from the host (an
   evaluation, a call, a job, a module evaluation). Boa counts each loop.
-- The recursion, native recursion and stack size limits are stored but not enforced. Recursion
+- The recursion, native recursion (not in Boa 0.22) and stack size limits are
+  stored but not enforced. Recursion
   that goes too deep throws a catchable `RangeError`, "Maximum call stack
   size exceeded", and so does `JSON.parse` of too deeply nested text. Source
   nested too deeply for the parser, as in `eval`, throws a `SyntaxError`.

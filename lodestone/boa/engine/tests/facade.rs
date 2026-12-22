@@ -445,6 +445,17 @@ fn source_nested_too_deeply_is_a_syntax_error() {
     assert_eq!(text(&mut context, caught), "SyntaxError");
 }
 
+/// The native recursion limit is only stored: the engine's own guard on the
+/// native stack bounds calls from native code into script.
+#[test]
+fn the_native_recursion_limit_is_stored_and_not_enforced() {
+    let mut context = Context::default();
+    context.runtime_limits_mut().set_native_recursion_limit(2);
+    assert_eq!(context.runtime_limits_mut().native_recursion_limit(), 2);
+    let nested = "function f(n) { return n ? [n - 1].map(f)[0] : 'done' } f(20)";
+    assert_eq!(text(&mut context, nested), "done");
+}
+
 #[test]
 fn the_loop_count_starts_again_with_each_job_and_module() {
     let mut context = Context::default();

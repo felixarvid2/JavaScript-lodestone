@@ -304,8 +304,9 @@ impl RuntimeLimits {
         self.recursion.get()
     }
 
-    /// Stored, like the recursion limit: the engine bounds calls from native
-    /// code into script itself.
+    /// Only stored, not enforced: Boa 0.22's `RuntimeLimits` has no such
+    /// limit, and the engine bounds calls from native code into script by the
+    /// native stack they use, throwing a catchable `RangeError`.
     pub fn set_native_recursion_limit(&self, limit: usize) {
         self.native_recursion.set(limit);
     }
