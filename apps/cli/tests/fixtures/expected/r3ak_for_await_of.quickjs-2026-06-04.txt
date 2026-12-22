@@ -81,5 +81,6 @@ pending-generator:return
 pending-generator:before-close-resolve
 pending-generator:result:8:true
 function-return:call-close
+function-return:tick
 function-return:result:9
 function-return:close-settled

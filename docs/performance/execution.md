@@ -116,6 +116,8 @@ An iterator record is three consecutive registers. `IterStart a, b` fills them f
 - **Pristine array**: an `Array` whose prototype is `%Array.prototype%`, with no own `@@iterator`, while `%Array.prototype%[@@iterator]` is the intrinsic `values` and `%ArrayIteratorPrototype%.next` the intrinsic `next` (`iter::is_pristine_array`: two own-slot lookups, no validity cell). The record is the array, the mark `Value::EMPTY` and the index. No iterator object and no `{value, done}` result is allocated; the length is read live and a hole is read through the property path, so the walk is unobservable.
 - **Protocol**: the iterator, its `next` method and a done flag.
 
+When the `next` of a protocol record is the running realm's intrinsic one (an array, `Map`, `Set` or string iterator, or a generator), it is stepped directly and no result object is made: its `value` and `done` would be own data properties, which nothing can observe.
+
 `IterNext a, b, c` writes the next value of record `b` to `a` and whether it is done to `c`; `IterClose` and `IterCloseThrow` do nothing for a pristine or finished record. `for-of` takes the pristine form; the front end's other iterator starts set `imm` and always run the protocol. The natives use the same mechanism through `iter::get_iterator`, `step` and `close` (an `Iter::Array` or `Iter::Protocol`): spread, `Array.from`, the typed-array constructors, `Promise` combinators, the collection constructors, `Object.fromEntries` and others. The `IterStart` counters of `ic-stats` report how many starts took each form.
 
 ## Suspension

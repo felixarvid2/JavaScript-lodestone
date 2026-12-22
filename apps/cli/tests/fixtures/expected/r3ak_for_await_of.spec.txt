@@ -42,8 +42,8 @@ break:next:1
 break:body:1
 break:get-return
 break:call-return:0
-break:after
 break:tick
+break:after
 break:settled
 throw:next:1
 throw:body:1
@@ -64,7 +64,7 @@ generator:return
 generator:tick
 generator:before-close-resolve
 generator:finally
-generator:result:7:true
+generator:close-result:TypeError
 pending-generator:next
 pending-generator:next-request
 pending-generator:return-request
@@ -74,5 +74,6 @@ pending-generator:return
 pending-generator:before-close-resolve
 pending-generator:result:8:true
 function-return:call-close
+function-return:tick
 function-return:result:9
 function-return:close-settled

@@ -143,6 +143,14 @@ check nothing.
 - A rope's halves live in `Heap.ropes`, keyed by the record, so a
   `StringRecord` stays within 40 bytes; a flattened or dead rope's entry is
   dropped at the next collection.
+- A substring of 1,024 units or more that is at least an eighth of its
+  string shares the units with it (`StringRecord::slice`), so it keeps at
+  most eight times its own size alive. The first such cut moves the
+  string's units behind an `Rc`; `Heap::bytes` counts them until the last
+  user goes. A two-byte string still never holds only one-byte units: the
+  part after its last wide unit is shared from a one-byte copy, and a part
+  before it without a wide unit is copied. `StringRepr::view` gives the
+  units, however they are held.
 - Ephemerons mark in one pass: after the first drain, each weak map's
   entry with an unmarked key waits in a map keyed by the key, and marking
   the key pushes its values.
