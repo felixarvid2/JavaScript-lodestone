@@ -81,14 +81,14 @@ pub enum KeyName {
 /// (inside a host function).
 pub struct NativeCx<'a> {
     pub(crate) heap: &'a mut Heap,
-    code: CodeView<'a>,
+    pub(crate) code: CodeView<'a>,
     pub(crate) realm: &'a Realm,
     pub(crate) host: &'a mut Services,
 }
 
 /// The code store a [`NativeCx`] holds: the runtime's own between entries,
 /// or the running loop's, shared, inside a host function.
-enum CodeView<'a> {
+pub(crate) enum CodeView<'a> {
     Owned(&'a mut CodeStore),
     Shared(&'a CodeStore),
 }

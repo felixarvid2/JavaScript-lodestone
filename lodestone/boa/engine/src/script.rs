@@ -77,9 +77,19 @@ impl Script {
         _: Option<Realm>,
         context: &mut Context<'_>,
     ) -> JsResult<Self> {
+        let bytes = source.bytes();
+        // An image that does not load (out of memory, another engine's) is
+        // passed over: the compiler reports what is wrong.
+        if let Some(image) = crate::images::find(&bytes, source.path)
+            && let Ok(function) = context.cx().load_image(image)
+        {
+            return Ok(Script {
+                function: context.lift_object(function),
+            });
+        }
         let compiled = quickjs_oxide::engine::api::embedder::compile_script(
             &mut context.cx(),
-            &source.bytes(),
+            &bytes,
             source.filename(),
         );
         match compiled {
