@@ -75,7 +75,7 @@ pub type CompiledRegExp = ValidatedProgram;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Program {
     flags: RegExpFlags,
-    capture_count: u8,
+    capture_count: u16,
     register_count: u8,
     instructions: Box<[Instruction]>,
     search: SearchPlan,
@@ -89,7 +89,7 @@ impl CompiledRegExp {
     #[cfg(test)]
     pub(super) fn from_parts(
         flags: RegExpFlags,
-        capture_count: u8,
+        capture_count: u16,
         register_count: u8,
         instructions: Vec<Instruction>,
     ) -> Self {
@@ -105,7 +105,7 @@ impl CompiledRegExp {
 
     fn from_compiled_parts(
         flags: RegExpFlags,
-        capture_count: u8,
+        capture_count: u16,
         register_count: u8,
         instructions: Vec<Instruction>,
         group_names: Option<Box<[Option<GroupName>]>>,
@@ -139,7 +139,7 @@ impl CompiledRegExp {
 
     /// Capture zero is the complete match, matching QuickJS's bytecode header.
     #[must_use]
-    pub const fn capture_count(&self) -> u8 {
+    pub const fn capture_count(&self) -> u16 {
         self.0.capture_count
     }
 
@@ -371,7 +371,7 @@ enum Atom {
     },
     Class(CharacterClass),
     BackReference {
-        captures: Box<[u8]>,
+        captures: Box<[u16]>,
     },
     LookAround {
         negative: bool,
@@ -380,7 +380,7 @@ enum Atom {
         expression: Expression,
     },
     Group {
-        capture: Option<u8>,
+        capture: Option<u16>,
         modifiers: Option<ModifierState>,
         expression: Expression,
     },
@@ -416,7 +416,7 @@ impl Atom {
         }
     }
 
-    fn capture_range(&self) -> Option<(u8, u8)> {
+    fn capture_range(&self) -> Option<(u16, u16)> {
         match self {
             Self::Group {
                 capture,
@@ -451,7 +451,7 @@ impl Expression {
         })
     }
 
-    fn capture_range(&self) -> Option<(u8, u8)> {
+    fn capture_range(&self) -> Option<(u16, u16)> {
         self.alternatives
             .iter()
             .flatten()
@@ -508,7 +508,7 @@ struct Parser<'a> {
     capture_names: Vec<Option<GroupName>>,
     /// Each named group so far: its name, its alternative path and its
     /// capture.
-    parsed_group_names: Vec<(GroupName, AlternativePath, u8)>,
+    parsed_group_names: Vec<(GroupName, AlternativePath, u16)>,
     alternative_path: AlternativePath,
     next_disjunction: u32,
     group_depth: usize,
@@ -532,7 +532,7 @@ fn might_both_participate(first: &[(u32, u32)], second: &[(u32, u32)]) -> bool {
 
 struct ParsedPattern {
     expression: Expression,
-    capture_count: u8,
+    capture_count: u16,
     group_names: Option<Box<[Option<GroupName>]>>,
 }
 
@@ -566,8 +566,7 @@ impl<'a> Parser<'a> {
                 "unexpected closing parenthesis",
             ));
         }
-        let capture_count = u8::try_from(self.next_capture)
-            .map_err(|_| CompileError::too_many_captures(self.position))?;
+        let capture_count = self.next_capture;
         debug_assert_eq!(
             self.capture_names.len(),
             usize::from(capture_count).saturating_sub(1)
@@ -780,12 +779,11 @@ impl<'a> Parser<'a> {
         &mut self,
         position: usize,
         name: Option<GroupName>,
-    ) -> Result<u8, CompileError> {
-        if self.next_capture >= u16::from(u8::MAX) {
+    ) -> Result<u16, CompileError> {
+        if self.next_capture == u16::MAX {
             return Err(CompileError::too_many_captures(position));
         }
-        let capture = u8::try_from(self.next_capture)
-            .map_err(|_| CompileError::too_many_captures(position))?;
+        let capture = self.next_capture;
         debug_assert_eq!(self.capture_names.len(), usize::from(capture) - 1);
         self.next_capture += 1;
         self.capture_names.push(name);
@@ -934,8 +932,8 @@ impl<'a> Parser<'a> {
             .is_some_and(|reference| *reference < self.total_capture_count)
         {
             self.position = digit_end;
-            let capture = u8::try_from(reference.expect("checked decimal reference range"))
-                .expect("capture prepass caps valid decimal references below u8::MAX");
+            let capture = u16::try_from(reference.expect("checked decimal reference range"))
+                .expect("capture prepass caps valid decimal references below u16::MAX");
             return Ok(Atom::BackReference {
                 captures: Box::new([capture]),
             });
@@ -2217,7 +2215,7 @@ impl CodeBuilder {
         &mut self,
         atom: &Atom,
         count: u32,
-        capture_range: Option<(u8, u8)>,
+        capture_range: Option<(u16, u16)>,
         position: usize,
         backward: bool,
     ) -> Result<(), CompileError> {
@@ -2249,7 +2247,7 @@ impl CodeBuilder {
         atom: &Atom,
         count: u32,
         greedy: bool,
-        capture_range: Option<(u8, u8)>,
+        capture_range: Option<(u16, u16)>,
         position: usize,
         backward: bool,
     ) -> Result<(), CompileError> {
@@ -2303,7 +2301,7 @@ impl CodeBuilder {
         &mut self,
         atom: &Atom,
         greedy: bool,
-        capture_range: Option<(u8, u8)>,
+        capture_range: Option<(u16, u16)>,
         position: usize,
         backward: bool,
     ) -> Result<(), CompileError> {
@@ -2335,7 +2333,7 @@ impl CodeBuilder {
     fn compile_iteration(
         &mut self,
         atom: &Atom,
-        capture_range: Option<(u8, u8)>,
+        capture_range: Option<(u16, u16)>,
         backward: bool,
     ) -> Result<(), CompileError> {
         self.emit_capture_reset(capture_range);
@@ -2348,7 +2346,7 @@ impl CodeBuilder {
         }
     }
 
-    fn emit_capture_reset(&mut self, capture_range: Option<(u8, u8)>) {
+    fn emit_capture_reset(&mut self, capture_range: Option<(u16, u16)>) {
         if let Some((from, to)) = capture_range {
             self.emit(Instruction::ResetCaptures { from, to });
         }
@@ -3844,7 +3842,7 @@ mod tests {
         }
 
         for (pattern, captures) in [
-            (r"(a)\1", &[1_u8][..]),
+            (r"(a)\1", &[1_u16][..]),
             (r"\1(a)", &[1]),
             (r"\2(a)(b)", &[2]),
         ] {
@@ -3892,7 +3890,11 @@ mod tests {
                 .any(|instruction| matches!(instruction, Instruction::CheckAdvance { .. }))
         );
 
-        let capture_limit = format!(r"\255{}", "(a)".repeat(255));
+        // More groups than QuickJS allows (254): pages have such patterns.
+        let many = format!("{}(b)\\300", "(a)|".repeat(299));
+        assert_eq!(compile_ascii(&many, "u").unwrap().capture_count(), 301);
+
+        let capture_limit = format!(r"\65535{}", "(a)".repeat(65_535));
         let error = compile_ascii(&capture_limit, "u").unwrap_err();
         assert_eq!(error.kind(), &CompileErrorKind::Syntax);
         assert_eq!(
@@ -3900,7 +3902,7 @@ mod tests {
             "back reference out of range in regular expression",
         );
 
-        let too_many_capture_priority = format!("{}((?=a))", "(a)".repeat(254));
+        let too_many_capture_priority = format!("{}((?=a))", "(a)".repeat(65_534));
         let error = compile_ascii(&too_many_capture_priority, "u").unwrap_err();
         assert_eq!(error.kind(), &CompileErrorKind::TooManyCaptures);
         assert_eq!(error.message(), "too many captures");

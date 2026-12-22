@@ -12,7 +12,7 @@ pub type GroupName = Box<[u16]>;
 
 const GROUP_NAME_BUFFER_SIZE: usize = 128;
 const UTF8_CHAR_LEN_MAX: usize = 6;
-const CAPTURE_COUNT_MAX: u32 = u8::MAX as u32;
+const CAPTURE_COUNT_MAX: u32 = u16::MAX as u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CaptureSummary {
@@ -135,7 +135,7 @@ pub(super) fn capture_summary(units: &[u16]) -> CaptureSummary {
 /// This intentionally mirrors the rough second scan in QuickJS, including
 /// its cursor movement after a successfully parsed name. It is used only when
 /// a named backreference has no already-parsed matching capture.
-pub(super) fn matching_capture_indices(units: &[u16], name: &[u16]) -> Vec<u8> {
+pub(super) fn matching_capture_indices(units: &[u16], name: &[u16]) -> Vec<u16> {
     let mut captures = Vec::new();
     let mut capture_index = 1_u32;
     let mut position = 0_usize;
@@ -151,8 +151,8 @@ pub(super) fn matching_capture_indices(units: &[u16], name: &[u16]) -> Vec<u8> {
                     if let Some((candidate, after_name)) = parse(units, position + 3) {
                         if *candidate == *name {
                             captures.push(
-                                u8::try_from(capture_index)
-                                    .expect("capture prepass exceeded QuickJS's u8 limit"),
+                                u16::try_from(capture_index)
+                                    .expect("capture prepass exceeded the u16 limit"),
                             );
                         }
                         capture_index += 1;

@@ -344,12 +344,12 @@ mod tests {
 
     #[test]
     fn program_bytes_includes_backreference_captures() {
-        assert_owned_payload_bytes("(.)\\1", 1);
+        assert_owned_payload_bytes("(.)\\1", size_of::<u16>());
     }
 
     #[test]
     fn program_bytes_includes_backward_backreference_captures() {
-        assert_owned_payload_bytes("(.)(?<=\\1)", 1);
+        assert_owned_payload_bytes("(.)(?<=\\1)", size_of::<u16>());
     }
 
     #[test]
