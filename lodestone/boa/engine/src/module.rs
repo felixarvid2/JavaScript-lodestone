@@ -19,6 +19,7 @@ use oxide_core::{ObjectId, Rooted, Value};
 use quickjs_oxide::engine::api::embedder;
 
 use crate::builtins_js::{JsFunction, JsPromise};
+use crate::job::PromiseJob;
 use crate::native_function::{NativeFunction, function_object};
 use crate::realm::Realm;
 use crate::script::Source;
@@ -420,24 +421,37 @@ impl Module {
         let (promise, functions) = JsPromise::new_pending(context);
         self.load_graph(
             Box::new(move |result, context| {
-                let evaluation = result.and_then(|module| {
-                    module.link(context)?;
-                    module.evaluate(context)
-                });
-                let settled = match evaluation {
-                    Ok(evaluation) => {
-                        functions
-                            .resolve
-                            .call(&JsValue::undefined(), &[evaluation.into()], context)
+                later(context, move |context| {
+                    let evaluation = result.and_then(|module| {
+                        module.link(context)?;
+                        module.evaluate(context)
+                    });
+                    match evaluation {
+                        Ok(evaluation) => functions.resolve.call(
+                            &JsValue::undefined(),
+                            &[evaluation.into()],
+                            context,
+                        ),
+                        // Not to be caught: the host has to hear of it.
+                        Err(error) if error.as_engine().is_some() => Err(error),
+                        Err(error) => reject(&functions.reject, error, context),
                     }
-                    Err(error) => reject(&functions.reject, error, context),
-                };
-                drop(settled);
+                });
             }),
             context,
         );
         promise
     }
+}
+
+/// Runs `job` as a promise job. A graph's evaluation is one: it waits for the
+/// loading, also when that took no time, and runs under what the host puts
+/// around each job, such as a deadline.
+fn later<F>(context: &mut Context<'_>, job: F)
+where
+    F: FnOnce(&mut Context<'_>) -> JsResult<JsValue> + 'static,
+{
+    context.enqueue_job(PromiseJob::new(job).into());
 }
 
 fn reject(
@@ -470,14 +484,19 @@ pub(crate) fn import(
             let promise = promise.clone();
             module.load_graph(
                 Box::new(move |result, context| {
-                    let started = result.and_then(|module| {
-                        module.link(context)?;
-                        let evaluation = module.evaluate(context)?;
-                        settle_after(&evaluation, module, promise.clone(), context)
+                    later(context, move |context| {
+                        let started = result.and_then(|module| {
+                            module.link(context)?;
+                            let evaluation = module.evaluate(context)?;
+                            settle_after(&evaluation, module, promise.clone(), context)
+                        });
+                        match started {
+                            Ok(()) => {}
+                            Err(error) if error.as_engine().is_some() => return Err(error),
+                            Err(error) => fail(&promise, error, context),
+                        }
+                        Ok(JsValue::undefined())
                     });
-                    if let Err(error) = started {
-                        fail(&promise, error, context);
-                    }
                 }),
                 context,
             );

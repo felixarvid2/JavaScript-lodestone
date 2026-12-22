@@ -369,6 +369,23 @@ fn a_stack_overflow_is_a_range_error() {
 }
 
 #[test]
+fn modules_run_in_jobs_where_a_deadline_stops_them() {
+    let mut context = ContextBuilder::new()
+        .module_loader(Rc::new(Loader::default()))
+        .build()
+        .unwrap();
+    let source = Source::from_bytes("globalThis.ran = true; for (;;) {}");
+    let module = Module::parse(source, None, &mut context).unwrap();
+    let promise = module.load_link_evaluate(&mut context);
+    assert_eq!(text(&mut context, "typeof ran"), "undefined");
+    context.set_deadline(Some(Instant::now() + Duration::from_millis(20)));
+    assert!(!context.run_jobs().unwrap_err().is_catchable());
+    context.set_deadline(None);
+    assert_eq!(text(&mut context, "typeof ran"), "boolean");
+    assert_eq!(promise.state(&mut context), PromiseState::Pending);
+}
+
+#[test]
 fn a_deadline_stops_a_script_and_no_catch_sees_it() {
     let mut context = Context::default();
     context.set_deadline(Some(Instant::now() + Duration::from_millis(20)));
