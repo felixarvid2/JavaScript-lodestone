@@ -1751,7 +1751,15 @@ impl Heap {
 
     pub fn alloc_bigint(&mut self, negative: bool, limbs: &[u64]) -> Result<BigIntId, HeapError> {
         let used = limbs.len() - limbs.iter().rev().take_while(|&&limb| limb == 0).count();
-        let limbs: Box<[u64]> = limbs[..used].into();
+        self.alloc_bigint_boxed(negative, limbs[..used].into())
+    }
+
+    /// [`Heap::alloc_bigint`] of limbs without trailing zeros, which it keeps.
+    pub(crate) fn alloc_bigint_boxed(
+        &mut self,
+        negative: bool,
+        limbs: Box<[u64]>,
+    ) -> Result<BigIntId, HeapError> {
         let need = Need {
             bigints: 1,
             extra: limbs.len() * 8,
