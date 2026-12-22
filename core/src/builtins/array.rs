@@ -2,8 +2,8 @@
 //! `Array.prototype` method, in the specification's step order over generic
 //! array-likes, with direct element access for a plain array (an `Array` whose
 //! elements are dense and whose prototypes have no index properties).
-//! `Symbol.species` is dropped: the methods that would create a species
-//! instance create a plain array. `sort` is QuickJS's `rqsort` with its
+//! The methods that create an array go through `ArraySpeciesCreate`
+//! ([`species`]). `sort` is QuickJS's `rqsort` with its
 //! comparison and write-back shortcuts.
 
 use alloc::format;
@@ -12,8 +12,8 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use super::{
-    Native, accessor, install_constructor, link_constructor, methods, plain_object, string_units,
-    this_object,
+    Native, accessor, install_constructor, link_constructor, methods, plain_object, species,
+    string_units, this_object,
 };
 use crate::heap::HeapError;
 use crate::heap::atom::PropertyKey;
@@ -279,7 +279,15 @@ fn index_value(index: u64) -> Value {
     number::number(index as f64)
 }
 
-/// `ArrayCreate(length)` (the species constructor is dropped).
+/// `ArraySpeciesCreate(originalArray, length)`, rooted.
+fn species_create(cx: &mut Cx<'_>, original: ObjectId, length: u64) -> Result<ObjectId, Throw> {
+    match species::array_create(cx, original, length)? {
+        Some(object) => Ok(object),
+        None => array_create(cx, length),
+    }
+}
+
+/// `ArrayCreate(length)`, rooted.
 fn array_create(cx: &mut Cx<'_>, length: u64) -> Result<ObjectId, Throw> {
     let array = internal::array_create(cx, length)?;
     root(cx, Value::object(array));
@@ -630,7 +638,7 @@ pub(super) fn splice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if length + insert - delete > MAX_LENGTH {
         return Err(error::type_error(cx, "Array loo long"));
     }
-    let removed = array_create(cx, delete)?;
+    let removed = species_create(cx, object, delete)?;
     for offset in 0..delete {
         let from = start + offset;
         if has_at(cx, object, from)? {
@@ -840,7 +848,9 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let start = relative_index(cx, start, length, 0)?;
     let end = relative_index(cx, end, length, length)?;
     let count = end.saturating_sub(start);
-    if plain(cx, object) && end <= u64::from(cx.heap.array_length(object)) {
+    // The lookups may have changed the source, so it is examined after them.
+    let species = species::array_create(cx, object, count)?;
+    if species.is_none() && plain(cx, object) && end <= u64::from(cx.heap.array_length(object)) {
         // Only the source's stored elements are copied: everything past its
         // element range is a hole, and stays one in the result. The result
         // gets storage for exactly those, so each write below is in range
@@ -861,7 +871,10 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         }
         return Ok(Value::object(result));
     }
-    let result = array_create(cx, count)?;
+    let result = match species {
+        Some(result) => result,
+        None => array_create(cx, count)?,
+    };
     for offset in 0..count {
         let from = start + offset;
         if has_at(cx, object, from)? {
@@ -888,7 +901,7 @@ fn is_concat_spreadable(cx: &mut Cx<'_>, value: Value) -> Result<bool, Throw> {
 
 pub(super) fn concat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = this_object(cx, &site)?;
-    let result = array_create(cx, 0)?;
+    let result = species_create(cx, this, 0)?;
     let mut next = 0u64;
     for index in 0..=site.argc {
         let item = if index == 0 {
@@ -1007,8 +1020,8 @@ fn each(cx: &mut Cx<'_>, site: CallSite, kind: Walk) -> Result<Value, Throw> {
     let function = callback(cx, &site)?;
     let this_arg = site.arg(cx, 1);
     let result = match kind {
-        Walk::Map => Some(array_create(cx, length)?),
-        Walk::Filter => Some(array_create(cx, 0)?),
+        Walk::Map => Some(species_create(cx, object, length)?),
+        Walk::Filter => Some(species_create(cx, object, 0)?),
         _ => None,
     };
     let mut kept = 0u64;
@@ -1239,7 +1252,7 @@ pub(super) fn flat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     } else {
         internal::to_integer_or_infinity(cx, depth)?.max(0.0)
     };
-    let target = array_create(cx, 0)?;
+    let target = species_create(cx, object, 0)?;
     flatten(cx, target, object, length, 0, depth, None)?;
     Ok(Value::object(target))
 }
@@ -1249,7 +1262,7 @@ pub(super) fn flat_map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let length = length_of(cx, object)?;
     let function = callback(cx, &site)?;
     let this_arg = site.arg(cx, 1);
-    let target = array_create(cx, 0)?;
+    let target = species_create(cx, object, 0)?;
     flatten(
         cx,
         target,
