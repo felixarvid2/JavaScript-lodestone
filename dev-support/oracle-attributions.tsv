@@ -282,3 +282,8 @@ regexp/replace / replacement conversion can materialize exec before the same rep
 regexp/replace / standard-regexp fast path activates only after exec AutoInit materialization	QUICKJS-SPEC-043
 regexp/replace / unchecked flag getters and unrelated own properties stay off the direct path surface	QUICKJS-SPEC-043
 typed_array/iteration / live RAB growth shrink detach and terminal state	QUICKJS-SPEC-044
+control_flow/for_lexicals / unconditional continue copies the head cell per iteration	QUICKJS-SPEC-045
+control_flow/for_lexicals / one continue keeps every head cell distinct	QUICKJS-SPEC-045
+control_flow/for_lexicals / continue closes the head cell when update is absent	QUICKJS-SPEC-045
+control_flow/for_lexicals / labeled continue closes switch cells and the head cell	QUICKJS-SPEC-045
+control_flow/for_lexicals / labeled continue exits an inner lexical for with a fresh outer cell	QUICKJS-SPEC-045
