@@ -245,24 +245,23 @@ impl<'source> Parser<'source> {
         self.parse_statement_or_decl(completion, StatementPosition::Single)?;
         self.leave_recursion(weight);
         self.require_stack_depth(entry_depth, "for body")?;
-        // Normal fallthrough closes the current head-binding cell before the
-        // update creates the next iteration's cell. A `continue` targets the
-        // update/test below and intentionally skips this close, preserving the
-        // pinned release's observable `XXX: check continue` behavior.
+        // Both normal fallthrough and `continue` close the current head-binding
+        // cell before the update creates the next iteration's cell
+        // (CreatePerIterationEnvironment, 14.7.4.3). QuickJS skips the close on
+        // `continue` (QUICKJS-SPEC-047).
+        let continue_target = self.current_ir().ops.len();
         self.emit_scope_closures(scope, outer_scope)?;
-        let continue_target = if let Some((old_start, old_end, mut fragment)) = moved_update {
+        if let Some((old_start, old_end, mut fragment)) = moved_update {
             let target = self.current_ir().ops.len();
             relocate_ir_fragment(&mut fragment, old_start..old_end, target)?;
             self.current_ir_mut().ops.extend(fragment);
-            target
         } else {
             let target = unmoved_continue_target.unwrap_or(body_target);
             self.emit_instruction(Instruction::Goto(
                 u32::try_from(target)
                     .map_err(|_| Error::new(ErrorKind::JsInternal, "out of memory"))?,
             ))?;
-            target
-        };
+        }
 
         let break_target = self.current_ir().ops.len();
         let control = self.pop_break_control()?;

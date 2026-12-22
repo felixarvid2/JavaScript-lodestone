@@ -227,3 +227,9 @@ regexp/replace / unchecked flag getters and unrelated own properties stay off th
 typed_array/iteration / live RAB growth shrink detach and terminal state	QUICKJS-SPEC-044
 binary_data/array_buffer / slice species ordering and post-constructor revalidation	QUICKJS-SPEC-045
 typed_array/of / static from shares only the direct constructor diagnostic seam	QUICKJS-SPEC-012
+control_flow/for_lexicals / unconditional continue copies the head cell per iteration	QUICKJS-SPEC-047
+control_flow/for_lexicals / one continue keeps every head cell distinct	QUICKJS-SPEC-047
+control_flow/for_lexicals / continue closes the head cell when update is absent	QUICKJS-SPEC-047
+control_flow/for_lexicals / labeled continue closes switch cells and the head cell	QUICKJS-SPEC-047
+control_flow/for_lexicals / labeled continue exits an inner lexical for with a fresh outer cell	QUICKJS-SPEC-047
+parameters/identifier_defaults / a slash after a template literal divides in an arrow parameter default	QUICKJS-SPEC-048
