@@ -197,19 +197,9 @@ fn class_op_rooted(
             if value.as_object().is_some() {
                 return Ok(());
             }
-            if !value.is_undefined() {
-                return Err(error::type_error(
-                    cx,
-                    "derived class constructor must return an object or undefined",
-                ));
-            }
             let this = reg(cx, frame, insn.b);
-            if this.is_empty() {
-                return Err(error::throw(
-                    cx,
-                    ErrorKind::Reference,
-                    "this is not initialized",
-                ));
+            if !value.is_undefined() || this.is_empty() {
+                return Err(derived_return_error(cx, value.is_undefined()));
             }
             set_reg(cx, frame, insn.a, this);
         }
@@ -644,4 +634,25 @@ fn check_brand(cx: &mut Cx<'_>, target: Value, method: Value) -> Result<(), Thro
         return Err(error::type_error(cx, "invalid brand on object"));
     }
     Ok(())
+}
+
+/// The errors of `[[Construct]]`'s steps after the constructor's context is
+/// gone, so they belong to the caller's realm.
+#[cold]
+#[inline(never)]
+fn derived_return_error(cx: &mut Cx<'_>, unbound_this: bool) -> Throw {
+    let realm = match cx.heap.foreign_construct {
+        Some((depth, caller)) if depth + 1 == cx.heap.vm.frames.len() => caller,
+        _ => cx.heap.realm,
+    };
+    cx.in_realm(realm, |cx| {
+        if unbound_this {
+            error::throw(cx, ErrorKind::Reference, "this is not initialized")
+        } else {
+            error::type_error(
+                cx,
+                "derived class constructor must return an object or undefined",
+            )
+        }
+    })
 }

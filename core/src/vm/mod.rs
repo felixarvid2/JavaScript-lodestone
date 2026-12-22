@@ -314,8 +314,8 @@ pub struct Services {
     pub(crate) compile: Option<compile::CompileFn>,
     /// The embedder's module loader.
     pub(crate) module_host: Option<module::ModuleHost>,
-    /// The module records by normalized name.
-    pub(crate) modules: crate::heap::hash::FxHashMap<String, ObjectId>,
+    /// The module records by realm and normalized name.
+    pub(crate) modules: crate::heap::hash::FxHashMap<(u32, String), ObjectId>,
     /// Async evaluation order shared by every module graph in this runtime.
     pub(crate) module_async_order: u64,
     /// One bounded workspace shared by this runtime's RegExp programs.
@@ -423,6 +423,35 @@ impl Cx<'_> {
         crate::bytecode::Units {
             code: self.static_code,
             dynamic: &self.heap.code,
+        }
+    }
+
+    /// Makes `to` the running realm; returns the one that was.
+    pub(crate) fn switch_realm(&mut self, to: u32) -> u32 {
+        let from = self.heap.realm;
+        if from != to {
+            self.heap.realms[from as usize] = self.realm.save();
+            self.realm.load(&self.heap.realms[to as usize]);
+            self.heap.realm = to;
+            self.heap.jobs.realm = to;
+        }
+        from
+    }
+
+    /// Runs `body` with `realm` as the running realm.
+    pub(crate) fn in_realm<T>(&mut self, realm: u32, body: impl FnOnce(&mut Self) -> T) -> T {
+        let from = self.switch_realm(realm);
+        let result = body(self);
+        self.switch_realm(from);
+        result
+    }
+
+    /// Realm `realm`'s intrinsic.
+    pub(crate) fn intrinsic_of(&self, realm: u32, intrinsic: crate::Intrinsic) -> ObjectId {
+        if realm == self.heap.realm {
+            self.realm.intrinsic(intrinsic)
+        } else {
+            self.heap.realms[realm as usize].intrinsics[intrinsic as usize]
         }
     }
 

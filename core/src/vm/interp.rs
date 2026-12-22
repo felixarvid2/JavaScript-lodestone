@@ -41,6 +41,9 @@ mod call_plan;
 enum Callee {
     Bytecode(ObjectId, BytecodeId),
     Native(Native),
+    /// A function of another realm: its call leaves the loop for one that
+    /// switches realms.
+    Foreign(u32),
     NotCallable,
 }
 
@@ -53,7 +56,9 @@ fn callee(heap: &Heap, value: Value) -> Callee {
         return Callee::NotCallable;
     }
     let record = heap.function_record(object);
-    if record.bytecode != NONE {
+    if record.realm != heap.realm {
+        Callee::Foreign(record.realm)
+    } else if record.bytecode != NONE {
         Callee::Bytecode(object, BytecodeId(record.bytecode))
     } else {
         match Native::from_index(record.native) {
@@ -801,6 +806,7 @@ fn call_other(
             result
         }
         Callee::Native(_) => Err(error::not_a_constructor(cx, function)),
+        Callee::Foreign(_) => call_foreign(cx, function, at, this, argc, construct, new_target, pc),
         _ => {
             let callable = function.as_object().is_some_and(|object| {
                 let flag = if construct {
@@ -828,6 +834,38 @@ fn call_other(
             result
         }
     }
+}
+
+/// A call or construction from the loop of a function of another realm: it
+/// runs through the re-entrant entry points, which switch realms. The caller
+/// is placed in the backtrace as for any other such entry.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn call_foreign(
+    cx: &mut Cx<'_>,
+    function: Value,
+    at: usize,
+    this: Value,
+    argc: usize,
+    construct: bool,
+    new_target: Value,
+    pc: usize,
+) -> Result<Value, Throw> {
+    // The TypeError for a non-constructor is the caller's realm's.
+    if construct && !super::object::is_constructor(cx, function) {
+        return Err(construct_failure(cx, function, pc));
+    }
+    let via = super::via::list(cx, pc);
+    cx.heap.vm.natives.push(super::NativeSite {
+        depth: cx.heap.vm.frames.len() as u32,
+        pc: pc as u32,
+        callee: Value::UNDEFINED,
+    });
+    let result = call_exotic(cx, function, at, this, argc, construct, new_target);
+    cx.heap.vm.natives.pop();
+    super::via::unlist(cx, via);
+    result
 }
 
 /// `new function(…)` from the loop at `pc` on a value that is not a
@@ -961,11 +999,38 @@ pub(super) fn call_from_rust(
                 new_target: Value::UNDEFINED,
             },
         ),
+        Callee::Foreign(realm) => foreign_from_rust(cx, realm, function, base, argc, None),
         Callee::NotCallable => {
             cx.heap.vm.frameless_native = false;
             call_exotic_from_rust(cx, function, base, argc)
         }
     }
+}
+
+/// [`call_from_rust`], or with a `new_target` [`construct_from_rust`], for a
+/// function of another realm: enters `realm` and runs the call again there.
+#[cold]
+#[inline(never)]
+fn foreign_from_rust(
+    cx: &mut Cx<'_>,
+    realm: u32,
+    function: Value,
+    base: usize,
+    argc: usize,
+    new_target: Option<Value>,
+) -> Result<Value, Throw> {
+    let this = cx.heap.vm.registers[base];
+    let args = cx.heap.vm.registers[base + 1..base + 1 + argc].to_vec();
+    let Some(new_target) = new_target else {
+        return cx.in_realm(realm, |cx| super::call(cx, function, this, &args));
+    };
+    let outer = cx.heap.foreign_construct;
+    cx.heap.foreign_construct = Some((cx.heap.vm.frames.len(), cx.heap.realm));
+    let result = cx.in_realm(realm, |cx| {
+        super::construct(cx, function, &args, new_target)
+    });
+    cx.heap.foreign_construct = outer;
+    result
 }
 
 /// A native called from Rust: running, it is listed in a backtrace (QuickJS
@@ -1088,6 +1153,9 @@ pub(super) fn construct_from_rust(
             },
         ),
         Callee::Native(_) => Err(error::not_a_constructor(cx, function)),
+        Callee::Foreign(realm) => {
+            foreign_from_rust(cx, realm, function, base, argc, Some(new_target))
+        }
         Callee::NotCallable => construct_exotic(cx, function, base, argc, new_target),
     }
 }
@@ -1326,7 +1394,10 @@ pub(crate) fn materialize_closure(
     if let Some(prototype) = prototype {
         cx.heap.roots().push(prototype);
     }
-    let result = closure_properties(cx, function, &unit, prototype);
+    let realm = cx.heap.function_record(function).realm;
+    let result = cx.in_realm(realm, |cx| {
+        closure_properties(cx, function, &unit, prototype)
+    });
     cx.heap.roots().truncate(mark);
     result
 }
@@ -3048,7 +3119,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                 && cx.heap.object_kind(object) == ObjectKind::Function
                             {
                                 let record = cx.heap.function_record(object);
-                                if record.bytecode != NONE {
+                                if record.realm != cx.heap.realm {
+                                    Callee::Foreign(record.realm)
+                                } else if record.bytecode != NONE {
                                     let bytecode = BytecodeId(record.bytecode);
                                     let id = cx.heap.bytecode_unit(bytecode);
                                     if !id.is_dynamic() {

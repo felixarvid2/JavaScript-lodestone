@@ -41,7 +41,7 @@ Everything an embedder uses lives in one module:
 
 ## 2. Evaluate a script
 
-A `Runtime` owns one heap, one realm and one job queue. `new_context` returns the handle of its realm, and `eval` compiles and runs a script and returns its completion value.
+A `Runtime` owns one heap, one job queue and its realms. `new_context` returns the handle of the first realm, and `eval` compiles and runs a script and returns its completion value.
 
 <!-- include: examples/embed.rs#first-eval -->
 

@@ -53,7 +53,9 @@ pub(crate) enum Job {
 /// names it to an embedder that schedules them itself.
 #[derive(Debug, Default)]
 pub(crate) struct JobQueue {
-    queue: VecDeque<Job>,
+    queue: VecDeque<(u32, Job)>,
+    /// The running realm, which a job pushed now runs in.
+    pub(crate) realm: u32,
     /// How many jobs have left the queue: the first one's number.
     first: u64,
     /// The number of the first job the embedder has not heard of.
@@ -62,15 +64,16 @@ pub(crate) struct JobQueue {
 
 impl JobQueue {
     pub(crate) fn push_back(&mut self, job: Job) {
-        self.queue.push_back(job);
+        self.queue.push_back((self.realm, job));
     }
 
-    pub(crate) fn pop_front(&mut self) -> Option<Job> {
+    /// The oldest job and its realm.
+    pub(crate) fn pop_front(&mut self) -> Option<(u32, Job)> {
         loop {
-            let job = self.queue.pop_front()?;
+            let (realm, job) = self.queue.pop_front()?;
             self.first += 1;
             if !matches!(job, Job::Taken) {
-                return Some(job);
+                return Some((realm, job));
             }
         }
     }
@@ -80,18 +83,19 @@ impl JobQueue {
         self.first + self.queue.len() as u64
     }
 
-    fn take(&mut self, number: u64) -> Option<Job> {
+    fn take(&mut self, number: u64) -> Option<(u32, Job)> {
         let index = usize::try_from(number.checked_sub(self.first)?).ok()?;
-        let job = core::mem::replace(self.queue.get_mut(index)?, Job::Taken);
-        while matches!(self.queue.front(), Some(Job::Taken)) {
+        let entry = self.queue.get_mut(index)?;
+        let (realm, job) = (entry.0, core::mem::replace(&mut entry.1, Job::Taken));
+        while matches!(self.queue.front(), Some((_, Job::Taken))) {
             self.queue.pop_front();
             self.first += 1;
         }
-        (!matches!(job, Job::Taken)).then_some(job)
+        (!matches!(job, Job::Taken)).then_some((realm, job))
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Job> {
-        self.queue.iter()
+        self.queue.iter().map(|(_, job)| job)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -105,7 +109,8 @@ impl JobQueue {
 
 impl Extend<Job> for JobQueue {
     fn extend<T: IntoIterator<Item = Job>>(&mut self, jobs: T) {
-        self.queue.extend(jobs);
+        let realm = self.realm;
+        self.queue.extend(jobs.into_iter().map(|job| (realm, job)));
     }
 }
 
@@ -562,10 +567,10 @@ fn call_registered(
 
 /// Runs job `number` (nothing, if it has run), then `ClearKeptObjects`.
 pub(crate) fn run_numbered(cx: &mut Cx<'_>, number: u64) -> Result<(), Throw> {
-    let Some(job) = cx.heap.jobs.take(number) else {
+    let Some((realm, job)) = cx.heap.jobs.take(number) else {
         return Ok(());
     };
-    let result = run_job(cx, job);
+    let result = cx.in_realm(realm, |cx| run_job(cx, job));
     cx.heap.kept.clear();
     result
 }
@@ -665,10 +670,10 @@ fn reaction_job(
 /// Runs the oldest pending job, then `ClearKeptObjects`; `false` when the
 /// queue was empty.
 pub(crate) fn run_one_job(cx: &mut Cx<'_>) -> Result<bool, Throw> {
-    let Some(job) = cx.heap.jobs.pop_front() else {
+    let Some((realm, job)) = cx.heap.jobs.pop_front() else {
         return Ok(false);
     };
-    let result = run_job(cx, job);
+    let result = cx.in_realm(realm, |cx| run_job(cx, job));
     cx.heap.kept.clear();
     result.map(|()| true)
 }
@@ -678,8 +683,8 @@ pub(crate) fn run_one_job(cx: &mut Cx<'_>) -> Result<bool, Throw> {
 pub(crate) fn run_jobs(cx: &mut Cx<'_>) -> Result<(), Throw> {
     // `ClearKeptObjects` after the script and after each job.
     cx.heap.kept.clear();
-    while let Some(job) = cx.heap.jobs.pop_front() {
-        let result = run_job(cx, job);
+    while let Some((realm, job)) = cx.heap.jobs.pop_front() {
+        let result = cx.in_realm(realm, |cx| run_job(cx, job));
         cx.heap.kept.clear();
         result?;
     }

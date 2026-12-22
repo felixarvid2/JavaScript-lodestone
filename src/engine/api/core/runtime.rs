@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxide_core::HandleTable;
 use oxide_core::vm::module::ModuleTables;
-use oxide_core::{MemoryReport, Rooted, RuntimeConfig, RuntimeOptions};
+use oxide_core::{MemoryReport, RealmId, Rooted, RuntimeConfig, RuntimeOptions};
 
 use super::RuntimeError;
 use super::context::Context;
@@ -50,7 +50,8 @@ impl InterruptHandle {
     }
 }
 
-/// A runtime: one heap, one realm, one job queue. Cloning shares it.
+/// A runtime: one heap, one job queue and one or more realms. Cloning shares
+/// it.
 #[derive(Clone)]
 pub struct Runtime {
     pub(crate) shared: Rc<Shared>,
@@ -116,6 +117,8 @@ pub(crate) fn current_debug_info() -> Option<DebugInfoMode> {
 pub(crate) struct Entry<'a> {
     pub(crate) inner: RefMut<'a, Inner>,
     pub(crate) shared: &'a Rc<Shared>,
+    /// The realm running before the entry, which it restores.
+    previous: RealmId,
 }
 
 impl Drop for Entry<'_> {
@@ -126,6 +129,8 @@ impl Drop for Entry<'_> {
         {
             modules.retain(|name, _| !self.inner.core.has_module(name));
         }
+        let previous = self.previous;
+        self.inner.core.switch_realm(previous);
         CURRENT.with(|current| current.borrow_mut().pop());
     }
 }
@@ -300,21 +305,44 @@ impl Runtime {
             inner.core.set_native_stack_budget(native_stack_budget());
         }
         CURRENT.with(|current| current.borrow_mut().push(Rc::clone(&self.shared)));
+        let previous = inner.core.current_realm();
         Ok(Entry {
             inner,
             shared: &self.shared,
+            previous,
         })
     }
 
-    /// The runtime's one realm.
+    /// Starts one engine entry with `realm` as the running realm.
+    pub(crate) fn enter_realm(&self, realm: RealmId) -> Result<Entry<'_>, RuntimeError> {
+        let mut entry = self.enter()?;
+        entry.inner.core.switch_realm(realm);
+        Ok(entry)
+    }
+
+    /// The handle of the runtime's first realm.
     pub fn context(&self) -> Context {
         Context {
             runtime: self.clone(),
+            realm: RealmId::MAIN,
         }
     }
 
-    /// The runtime's one realm (the current API's name: a second call
-    /// returns the same realm, never a new one).
+    /// A new realm of this runtime, with its own global object and
+    /// intrinsics: what a same-origin `iframe` is. Values and jobs pass
+    /// freely between a runtime's realms, and a function runs in the realm
+    /// it was made in whoever calls it. A realm lives as long as the
+    /// runtime.
+    pub fn new_realm(&self) -> Result<Context, RuntimeError> {
+        let realm = self.enter()?.core.create_realm()?;
+        Ok(Context {
+            runtime: self.clone(),
+            realm,
+        })
+    }
+
+    /// The runtime's first realm (the current API's name: a second call
+    /// returns the same realm, never a new one; see [`Runtime::new_realm`]).
     pub fn new_context(&self) -> Result<Context, RuntimeError> {
         Ok(self.context())
     }

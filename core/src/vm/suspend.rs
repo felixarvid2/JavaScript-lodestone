@@ -131,6 +131,18 @@ pub(crate) fn resume(
     record: ObjectId,
     resumption: Resumption,
 ) -> Result<Value, Throw> {
+    // The activation runs in its function's realm.
+    let saved = cx.heap.internal(record);
+    let realm = match saved.slots.first().and_then(|slot| slot.as_object()) {
+        Some(function) if matches!(saved.data, InternalData::Frame(_)) => {
+            cx.heap.function_record(function).realm
+        }
+        _ => cx.heap.realm,
+    };
+    cx.in_realm(realm, |cx| resume_frame(cx, record, resumption))
+}
+
+fn resume_frame(cx: &mut Cx<'_>, record: ObjectId, resumption: Resumption) -> Result<Value, Throw> {
     let InternalData::Frame(saved) = cx.heap.internal(record).data else {
         return Err(error::type_error(cx, "not a suspended activation"));
     };

@@ -63,8 +63,6 @@ the runner requires it to still differ.
 The [deviation ledger](deviations.md) lists every approved difference from
 QuickJS 2026-06-04, each with its exact scope and Test262 variants:
 
-- A runtime has one realm; `$262.createRealm` throws `TypeError: realms are
-  not supported` (`TARGET-REALMS-001`).
 - WeakRef targets and call arguments follow ECMAScript lifetimes
   (`ECMASCRIPT-WEAKREF-LIFETIME-001`).
 - An arrow function in a classic `for` head is parsed as ECMAScript requires

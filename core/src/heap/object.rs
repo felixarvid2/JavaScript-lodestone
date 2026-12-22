@@ -238,6 +238,9 @@ pub struct FunctionRecord {
     /// A class constructor's instance-field initializer function, or
     /// [`NONE`].
     pub fields: u32,
+    /// The realm the function was made in (`GetFunctionRealm`); the heap
+    /// knows which one is running.
+    pub realm: u32,
 }
 
 impl Record for FunctionRecord {
@@ -248,6 +251,7 @@ impl Record for FunctionRecord {
             native: NONE,
             home_object: NONE,
             fields: NONE,
+            realm: 0,
         }
     }
 }

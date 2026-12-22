@@ -273,7 +273,7 @@ fn canonical(key: Value) -> Value {
 fn is_native(cx: &Cx<'_>, value: Value, native: Native) -> bool {
     value.as_object().is_some_and(|object| {
         cx.heap.object_kind(object) == ObjectKind::Function
-            && cx.heap.function_record(object).native == native.index()
+            && cx.heap.is_current_native(object, native.index())
     })
 }
 

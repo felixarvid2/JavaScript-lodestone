@@ -283,9 +283,13 @@ impl WellKnown {
     }
 }
 
-/// The single realm of a runtime. Its objects are fixed roots of the heap.
+/// The running realm. A runtime has the first and one per
+/// [`Runtime::create_realm`]; this holds the one code is running in, and a
+/// switch exchanges its state with the heap's table. The atoms, well-known
+/// symbols and the brand are shared by every realm. A realm's objects are
+/// fixed roots of the heap, so a realm lives as long as the runtime.
 pub struct Realm {
-    global: ObjectId,
+    global: core::cell::Cell<ObjectId>,
     /// Whether the installer may defer builtin method functions.
     pub(crate) lazy_builtins: bool,
     pub(crate) lazy_image_caches: bool,
@@ -307,7 +311,7 @@ pub struct Realm {
 impl Realm {
     #[inline]
     pub fn global(&self) -> ObjectId {
-        self.global
+        self.global.get()
     }
 
     #[inline]
@@ -319,6 +323,144 @@ impl Realm {
     pub(crate) fn record_intrinsic(&self, intrinsic: Intrinsic, object: ObjectId) {
         self.intrinsics[intrinsic as usize].set(object);
     }
+
+    pub(crate) fn save(&self) -> RealmState {
+        RealmState {
+            global: self.global(),
+            intrinsics: Box::new(core::array::from_fn(|index| self.intrinsics[index].get())),
+            regexp_flags: self.regexp_flags.get(),
+            regexp_instance_shape: self.regexp_instance_shape.get(),
+        }
+    }
+
+    pub(crate) fn load(&self, state: &RealmState) {
+        self.global.set(state.global);
+        for (cell, &object) in self.intrinsics.iter().zip(state.intrinsics.iter()) {
+            cell.set(object);
+        }
+        self.regexp_flags.set(state.regexp_flags);
+        self.regexp_instance_shape.set(state.regexp_instance_shape);
+    }
+}
+
+/// What differs between realms, for one that is not running.
+pub(crate) struct RealmState {
+    pub(crate) global: ObjectId,
+    pub(crate) intrinsics: Box<[ObjectId; Intrinsic::COUNT]>,
+    regexp_flags: Option<crate::builtins::RegExpFlagCache>,
+    regexp_instance_shape: Option<(crate::value::ShapeId, u32)>,
+}
+
+/// One of a runtime's realms: its own global object and intrinsics over the
+/// shared heap, atoms, well-known symbols, `Symbol.for` registry and job
+/// queue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RealmId(pub(crate) u32);
+
+impl RealmId {
+    /// The realm a runtime starts with.
+    pub const MAIN: RealmId = RealmId(0);
+}
+
+impl Cx<'_> {
+    /// Creates a realm and installs its builtins; the running realm stays.
+    /// A realm lives as long as the runtime, also one whose installation
+    /// failed for memory.
+    pub(crate) fn create_realm(&mut self) -> Result<u32, HeapError> {
+        if self.heap.realms.is_empty() {
+            let running = self.realm.save();
+            self.heap.realms.push(running);
+        }
+        let mode = self.heap.set_atom_mode(crate::heap::AtomMode::Pin);
+        let result = realm_base(self.heap).and_then(|base| {
+            let number =
+                u32::try_from(self.heap.realms.len()).map_err(|_| HeapError::OutOfMemory)?;
+            self.heap.realms.push(base);
+            self.in_realm(number, |cx| {
+                let out_of_memory = crate::builtins::install(cx)?;
+                cx.set_intrinsic(Intrinsic::OutOfMemoryError, out_of_memory);
+                Ok(number)
+            })
+        });
+        self.heap.set_atom_mode(mode);
+        result
+    }
+}
+
+/// The objects a realm has before its builtins are installed: its global
+/// objects and the prototypes the installation assumes. Each is a fixed root.
+pub(crate) fn realm_base(heap: &mut Heap) -> Result<RealmState, HeapError> {
+    let root = |heap: &mut Heap, object: ObjectId| {
+        heap.add_fixed_root(Value::object(object));
+        object
+    };
+    let object_prototype = heap.alloc_object(ObjectKind::Ordinary, None, 4)?;
+    let object_prototype = root(heap, object_prototype);
+    // `%Function.prototype%` is itself a function that returns
+    // `undefined`.
+    let function_prototype = heap.alloc_native_function(
+        Some(object_prototype),
+        crate::builtins::Native::FunctionPrototype.index(),
+    )?;
+    let function_prototype = root(heap, function_prototype);
+    // `%Array.prototype%` is itself an array (of length 0).
+    let array_prototype = heap.alloc_array(Some(object_prototype), 0)?;
+    let array_prototype = root(heap, array_prototype);
+    let string_prototype = heap.alloc_object(ObjectKind::Ordinary, Some(object_prototype), 4)?;
+    let string_prototype = root(heap, string_prototype);
+    let regexp_prototype = heap.alloc_object(ObjectKind::Ordinary, Some(object_prototype), 4)?;
+    let regexp_prototype = root(heap, regexp_prototype);
+    // `%Number.prototype%` and `%Boolean.prototype%` are wrappers of 0
+    // and `false`; `%String.prototype%` stays ordinary (its exotic
+    // indices would be empty), so the string-receiver cache keeps it.
+    let number_prototype = heap.alloc_internal(
+        ObjectKind::NumberWrapper,
+        crate::heap::object::InternalTag::None,
+        Some(object_prototype),
+        4,
+        &[Value::int32(0)],
+        Default::default(),
+        0,
+    )?;
+    let number_prototype = root(heap, number_prototype);
+    let boolean_prototype = heap.alloc_internal(
+        ObjectKind::BooleanWrapper,
+        crate::heap::object::InternalTag::None,
+        Some(object_prototype),
+        4,
+        &[Value::FALSE],
+        Default::default(),
+        0,
+    )?;
+    let boolean_prototype = root(heap, boolean_prototype);
+    let global = heap.alloc_object(ObjectKind::GlobalObject, Some(object_prototype), 16)?;
+    let global = root(heap, global);
+    // The global lexical environment: a dictionary like the global object,
+    // sharing its generation.
+    let lexical = heap.alloc_object(ObjectKind::GlobalObject, None, 16)?;
+    let lexical = root(heap, lexical);
+    let mut intrinsics = [object_prototype; Intrinsic::COUNT];
+    intrinsics[Intrinsic::FunctionPrototype as usize] = function_prototype;
+    intrinsics[Intrinsic::ArrayPrototype as usize] = array_prototype;
+    intrinsics[Intrinsic::StringPrototype as usize] = string_prototype;
+    intrinsics[Intrinsic::RegExpPrototype as usize] = regexp_prototype;
+    intrinsics[Intrinsic::NumberPrototype as usize] = number_prototype;
+    intrinsics[Intrinsic::BooleanPrototype as usize] = boolean_prototype;
+    intrinsics[Intrinsic::GlobalLexical as usize] = lexical;
+    let error_prototype = heap.alloc_object(ObjectKind::Ordinary, Some(object_prototype), 4)?;
+    intrinsics[Intrinsic::ErrorPrototype as usize] = root(heap, error_prototype);
+    for kind in ErrorKind::ALL {
+        if kind != ErrorKind::Error {
+            let prototype = heap.alloc_object(ObjectKind::Ordinary, Some(error_prototype), 4)?;
+            intrinsics[kind.prototype() as usize] = root(heap, prototype);
+        }
+    }
+    Ok(RealmState {
+        global,
+        intrinsics: Box::new(intrinsics),
+        regexp_flags: None,
+        regexp_instance_shape: None,
+    })
 }
 
 pub struct Runtime {
@@ -493,83 +635,16 @@ impl Runtime {
         heap.vm.limit = options.stack_limit;
         heap.vm.native_budget = options.native_stack_budget;
         heap.vm.native_depth = options.native_depth_limit;
-        let root = |heap: &mut Heap, object: ObjectId| {
-            heap.add_fixed_root(Value::object(object));
-            object
-        };
-        let object_prototype = heap.alloc_object(ObjectKind::Ordinary, None, 4)?;
-        let object_prototype = root(&mut heap, object_prototype);
-        // `%Function.prototype%` is itself a function that returns
-        // `undefined`.
-        let function_prototype = heap.alloc_native_function(
-            Some(object_prototype),
-            crate::builtins::Native::FunctionPrototype.index(),
-        )?;
-        let function_prototype = root(&mut heap, function_prototype);
-        // `%Array.prototype%` is itself an array (of length 0).
-        let array_prototype = heap.alloc_array(Some(object_prototype), 0)?;
-        let array_prototype = root(&mut heap, array_prototype);
-        let string_prototype =
-            heap.alloc_object(ObjectKind::Ordinary, Some(object_prototype), 4)?;
-        let string_prototype = root(&mut heap, string_prototype);
-        let regexp_prototype =
-            heap.alloc_object(ObjectKind::Ordinary, Some(object_prototype), 4)?;
-        let regexp_prototype = root(&mut heap, regexp_prototype);
-        // `%Number.prototype%` and `%Boolean.prototype%` are wrappers of 0
-        // and `false`; `%String.prototype%` stays ordinary (its exotic
-        // indices would be empty), so the string-receiver cache keeps it.
-        let number_prototype = heap.alloc_internal(
-            ObjectKind::NumberWrapper,
-            crate::heap::object::InternalTag::None,
-            Some(object_prototype),
-            4,
-            &[Value::int32(0)],
-            Default::default(),
-            0,
-        )?;
-        let number_prototype = root(&mut heap, number_prototype);
-        let boolean_prototype = heap.alloc_internal(
-            ObjectKind::BooleanWrapper,
-            crate::heap::object::InternalTag::None,
-            Some(object_prototype),
-            4,
-            &[Value::FALSE],
-            Default::default(),
-            0,
-        )?;
-        let boolean_prototype = root(&mut heap, boolean_prototype);
-        let global = heap.alloc_object(ObjectKind::GlobalObject, Some(object_prototype), 16)?;
-        let global = root(&mut heap, global);
-        // The global lexical environment: a dictionary like the global object,
-        // sharing its generation.
-        let lexical = heap.alloc_object(ObjectKind::GlobalObject, None, 16)?;
-        let lexical = root(&mut heap, lexical);
+        let base = realm_base(&mut heap)?;
         let names = Names::new(&mut heap)?;
         let symbols = WellKnown::new(&mut heap)?;
         let brand = heap.alloc_symbol(None, true)?;
         heap.add_fixed_root(Value::symbol(brand));
-        let mut intrinsics = [object_prototype; Intrinsic::COUNT];
-        intrinsics[Intrinsic::FunctionPrototype as usize] = function_prototype;
-        intrinsics[Intrinsic::ArrayPrototype as usize] = array_prototype;
-        intrinsics[Intrinsic::StringPrototype as usize] = string_prototype;
-        intrinsics[Intrinsic::RegExpPrototype as usize] = regexp_prototype;
-        intrinsics[Intrinsic::NumberPrototype as usize] = number_prototype;
-        intrinsics[Intrinsic::BooleanPrototype as usize] = boolean_prototype;
-        intrinsics[Intrinsic::GlobalLexical as usize] = lexical;
-        let error_prototype = heap.alloc_object(ObjectKind::Ordinary, Some(object_prototype), 4)?;
-        intrinsics[Intrinsic::ErrorPrototype as usize] = root(&mut heap, error_prototype);
-        for kind in ErrorKind::ALL {
-            if kind != ErrorKind::Error {
-                let prototype =
-                    heap.alloc_object(ObjectKind::Ordinary, Some(error_prototype), 4)?;
-                intrinsics[kind.prototype() as usize] = root(&mut heap, prototype);
-            }
-        }
         let realm = Realm {
-            global,
+            global: core::cell::Cell::new(base.global),
             lazy_builtins: config.lazy_builtins,
             lazy_image_caches: config.lazy_image_caches,
-            intrinsics: intrinsics.map(core::cell::Cell::new),
+            intrinsics: core::array::from_fn(|index| core::cell::Cell::new(base.intrinsics[index])),
             names,
             symbols,
             brand,
@@ -692,9 +767,28 @@ impl Runtime {
         }
     }
 
+    /// Creates a realm, a global environment of its own over this runtime's
+    /// heap. Code runs in it once [`Runtime::switch_realm`] makes it the
+    /// running one (compiling, `global_object`, the `install_` methods) or
+    /// by calling one of its functions, which switches and back.
+    pub fn create_realm(&mut self) -> Result<RealmId, HeapError> {
+        self.cx().create_realm().map(RealmId)
+    }
+
+    /// The running realm.
+    pub fn current_realm(&self) -> RealmId {
+        RealmId(self.heap.realm)
+    }
+
+    /// Makes `realm`, one of this runtime's, the running realm; returns the
+    /// one that was. Only between entries: a call restores what it found.
+    pub fn switch_realm(&mut self, realm: RealmId) -> RealmId {
+        RealmId(self.cx().switch_realm(realm.0))
+    }
+
     /// Defines the Test262 host object `$262` on the global object.
     pub fn install_test262_host(&mut self) -> Result<(), HeapError> {
-        self.installing(crate::builtins::test262::install)
+        self.installing(|cx| crate::builtins::test262::install(cx).map(drop))
     }
 
     /// Defines qjs's `print` and `console.log` on the global object.
@@ -946,7 +1040,7 @@ impl Runtime {
     }
 
     pub fn global_object(&self) -> ObjectId {
-        self.realm.global
+        self.realm.global()
     }
 
     pub fn intrinsic(&self, intrinsic: Intrinsic) -> ObjectId {

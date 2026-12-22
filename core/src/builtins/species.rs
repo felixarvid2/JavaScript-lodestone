@@ -99,8 +99,7 @@ pub(super) fn constructor(
 /// `ArraySpeciesCreate(originalArray, length)` up to the point where it
 /// would be `ArrayCreate(length)`: `None` then, and the caller creates the
 /// array itself (with its own storage shortcuts); else the object the
-/// species constructor made, rooted. There is one realm, so step 4's
-/// cross-realm check has nothing to do.
+/// species constructor made, rooted.
 pub(super) fn array_create(
     cx: &mut Cx<'_>,
     original: ObjectId,
@@ -117,6 +116,15 @@ pub(super) fn array_create(
     }
     let key = Names::key(cx.realm.names.constructor);
     let mut constructor = internal::get_property(cx, original, key)?;
+    // Step 4: another realm's `%Array%` counts as none.
+    if let Some(object) = constructor.as_object()
+        && internal::is_constructor(cx, constructor)
+    {
+        let realm = internal::function_realm(cx, object)?;
+        if realm != cx.heap.realm && object == cx.intrinsic_of(realm, array) {
+            constructor = Value::UNDEFINED;
+        }
+    }
     if let Some(object) = constructor.as_object() {
         cx.heap.roots().push(constructor);
         let key = WellKnown::key(cx.realm.symbols.species);

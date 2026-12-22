@@ -851,7 +851,9 @@ pub(super) fn to_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
         // The intrinsic join on the receiver itself needs no call.
         let intrinsic = join.as_object().is_some_and(|function| {
             cx.heap.object_kind(function) == ObjectKind::Function
-                && cx.heap.function_record(function).native == Native::ArrayJoin.index()
+                && cx
+                    .heap
+                    .is_current_native(function, Native::ArrayJoin.index())
         });
         if intrinsic {
             let length = length_of(cx, object)?;

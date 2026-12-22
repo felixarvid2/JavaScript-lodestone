@@ -2,7 +2,7 @@
 
 This page records how JavaScript calls Rust in this engine: host functions and host objects, the operations a host function shares with the top-level `Context`, exceptions that carry their value, interrupts, promises settled from Rust, native modules, byte access to buffers and the conversion layer, with what each costs and the known issues. The API itself, as an embedder uses it, is in [`src/engine/api/README.md`](../src/engine/api/README.md); `examples/host.rs` runs every part of it. The native ABI, the rooting rule and the host boundary are in [`core/README.md`](../core/README.md), the loop in [Execution](performance/execution.md).
 
-Every crate keeps `unsafe_code = "forbid"`, and a runtime has one realm.
+Every crate keeps `unsafe_code = "forbid"`, and a runtime has one or more realms (`Runtime::new_realm`).
 
 ## Where it lives
 

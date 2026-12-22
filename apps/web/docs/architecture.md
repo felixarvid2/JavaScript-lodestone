@@ -86,7 +86,7 @@ Module loading crosses the same boundary. The application supplies a `ModuleLoad
 
 ## One realm per runtime
 
-A runtime has one realm: one global object and one set of intrinsics. Code that needs isolation runs in separate runtimes. Strings keep UTF-16 code units, and source text keeps its exact bytes and positions through compilation, so error positions follow QuickJS's line and column rules.
+A runtime starts with one realm, one global object and one set of intrinsics, and can make more that share its heap. Code that needs isolation runs in separate runtimes. Strings keep UTF-16 code units, and source text keeps its exact bytes and positions through compilation, so error positions follow QuickJS's line and column rules.
 
 ## Where to go next
 

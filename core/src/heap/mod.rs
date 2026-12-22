@@ -130,6 +130,16 @@ pub struct Heap {
     /// Arrays that have had a hole: QuickJS prints them by their index
     /// properties even after the hole is gone. Weak.
     pub(crate) holey: FxHashMap<u32, ()>,
+    /// The running realm's number: what a new function object records.
+    pub(crate) realm: u32,
+    /// The state of every realm, by number; empty while there is only one.
+    /// The running realm's entry is stale: its state is in the
+    /// [`Realm`](crate::Realm).
+    pub(crate) realms: Vec<crate::runtime::RealmState>,
+    /// The frame depth and the caller's realm of the innermost construction
+    /// that crossed realms: a derived constructor's return is checked in the
+    /// caller's realm.
+    pub(crate) foreign_construct: Option<(usize, u32)>,
     /// Every module record: modules live as long as the runtime.
     pub(crate) modules: Vec<Value>,
     /// The host objects whose data the collector follows ([`host`]). Weak.
@@ -244,6 +254,9 @@ impl Heap {
             kept: Vec::new(),
             rejections: Vec::new(),
             holey: Default::default(),
+            realm: 0,
+            realms: Vec::new(),
+            foreign_construct: None,
             modules: Vec::new(),
             traced_hosts: Vec::new(),
             rope_bytes: core::cell::Cell::new(0),
@@ -1029,6 +1042,7 @@ impl Heap {
             native: NONE,
             home_object: NONE,
             fields: NONE,
+            realm: self.realm,
         };
         let payload = self.payloads.functions.alloc(record, &mut self.gc.room);
         self.objects.get_mut(object.0).payload = payload;
@@ -1216,6 +1230,14 @@ impl Heap {
         let header = self.objects.get(function.0);
         debug_assert_eq!(header.kind, ObjectKind::Function);
         *self.payloads.functions.get(header.payload)
+    }
+
+    /// Whether `function` is a function of the running realm with native
+    /// index `native`: what a builtin's inline shortcut for another requires.
+    #[inline]
+    pub(crate) fn is_current_native(&self, function: ObjectId, native: u32) -> bool {
+        let record = self.function_record(function);
+        record.native == native && record.realm == self.realm
     }
 
     pub fn function_bytecode(&self, function: ObjectId) -> Option<BytecodeId> {
