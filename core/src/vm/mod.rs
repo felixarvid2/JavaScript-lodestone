@@ -105,11 +105,32 @@ pub const NATIVE_STACK_BUDGET: usize = 1 << 20;
 /// stack overflow`: 8 MiB of values.
 pub const DEFAULT_STACK_LIMIT: u32 = 1 << 20;
 
-/// The `pc` of a [`NativeSite`] made by a call from Rust: the caller's
-/// instruction is not known there.
+/// The `pc` of a [`NativeSite`] made by a call from Rust where the caller's
+/// instruction is not known.
 pub(crate) const NO_PC: u32 = u32::MAX;
 
-/// A native call made by the loop, or from Rust (`pc` [`NO_PC`]).
+/// The [`NativeSite::pc`] of a frame whose caller recorded `recorded`
+/// ([`Cx::site_pc`]): the instruction before it, or the cache site as is.
+pub(crate) fn site_of(recorded: u32) -> u32 {
+    match recorded {
+        0 => NO_PC,
+        site if site & interp::SITE != 0 => site,
+        pc => pc - 1,
+    }
+}
+
+impl NativeSite {
+    /// The instruction of `unit`, the calling frame's, that the call is at.
+    pub(crate) fn instruction(&self, unit: &crate::bytecode::CodeUnit) -> Option<u32> {
+        match self.pc {
+            NO_PC => None,
+            site if site & interp::SITE != 0 => interp::resume_pc(unit, site).map(|pc| pc - 1),
+            pc => Some(pc),
+        }
+    }
+}
+
+/// A native call made by the loop, or from Rust (`pc` from [`site_of`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NativeSite {
     /// The frame count when it was made: the caller is `frames[depth - 1]`.
@@ -143,8 +164,6 @@ pub struct VmStack {
     /// Nested re-entries allowed at most: the budget for a host whose stack
     /// the byte measure cannot see (a WebAssembly engine's machine stack).
     pub(crate) native_depth: u32,
-    /// The frame count and instruction index of the call running the
-    /// current native, for the backtrace of an error it creates.
     /// The native calls in progress, innermost last: the frame count and
     /// instruction index of each call and the native it runs, for the
     /// backtrace's `at name (native)` lines and the positions of the frames
@@ -395,6 +414,11 @@ pub(crate) struct Cx<'a> {
     pub static_code: &'a CodeStore,
     pub realm: &'a Realm,
     pub host: &'a mut Services,
+    /// Where the running frame is while a slow path of it runs code, so that
+    /// a frame entered from Rust records its caller's place: the next
+    /// instruction, or a property access's cache site ([`interp::resume_pc`]);
+    /// zero when not known. Whoever sets it restores it.
+    pub site_pc: u32,
 }
 
 impl<'a> Cx<'a> {

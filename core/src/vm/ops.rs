@@ -999,7 +999,7 @@ pub(crate) fn instance_of(cx: &mut Cx<'_>, x: Value, f: Value) -> Result<bool, T
     };
     cx.heap.vm.natives.push(super::NativeSite {
         depth: cx.heap.vm.frames.len() as u32,
-        pc: super::NO_PC,
+        pc: super::site_of(cx.site_pc),
         callee: handler,
     });
     let result = if is_callable(cx.heap, f) {

@@ -527,8 +527,14 @@ impl Printer<'_, '_> {
                 }
             }
         }
+        // An error's `stack` shows as its lines; one assigned to it is
+        // enumerable and would show twice.
+        let stack = heap
+            .header(object)
+            .has(crate::heap::object::flags::ERROR)
+            .then(|| Names::key(self.cx.realm.names.stack));
         for (key, flags, slot) in heap.shape_entries(heap.shape_of(object)) {
-            if !flags.has(PropertyFlags::ENUMERABLE) {
+            if !flags.has(PropertyFlags::ENUMERABLE) || Some(key) == stack {
                 continue;
             }
             if let KeyKind::Symbol(id) = key.kind()
@@ -788,6 +794,23 @@ impl Printer<'_, '_> {
         wtf8(units[..end].iter().copied(), &mut self.out.0);
     }
 
+    /// An error's `stack` line source: an own `stack`, else a data property
+    /// of the prototype, else the backtrace the error was made with.
+    fn error_stack(&self, object: ObjectId, name: StringId) -> Option<Vec<u16>> {
+        let heap = &self.cx.heap;
+        let key = Names::key(name);
+        let prototype_data = || {
+            let prototype = heap.prototype_of(object)?;
+            let (_, flags) = heap.lookup_own(prototype, key)?;
+            (!flags.has(PropertyFlags::ACCESSOR)).then_some(())
+        };
+        if heap.lookup_own(object, key).is_some() || prototype_data().is_some() {
+            return self.raw_string(object, name);
+        }
+        let id = crate::vm::error::captured_stack(heap, self.cx.realm, object)?;
+        Some(heap.string(id).repr().units().collect())
+    }
+
     fn error(&mut self, object: ObjectId) {
         let names = &self.cx.realm.names;
         let (name, message, stack) = (names.name, names.message, names.stack);
@@ -802,7 +825,7 @@ impl Printer<'_, '_> {
             self.out.push_str(": ");
             self.c_string(&message);
         }
-        if let Some(mut units) = self.raw_string(object, stack) {
+        if let Some(mut units) = self.error_stack(object, stack) {
             if let Some(nul) = units.iter().position(|&unit| unit == 0) {
                 units.truncate(nul);
             }

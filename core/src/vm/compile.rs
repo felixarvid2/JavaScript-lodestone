@@ -138,9 +138,22 @@ impl<'a> Compiler<'a> {
     /// A new error object of `kind` with `message` and an empty `stack`: an
     /// error a host callback raises, with no JavaScript frame, as QuickJS's.
     pub fn new_error(&mut self, kind: ErrorKind, message: &str) -> Result<Value, HeapError> {
+        let empty = Value::string(self.realm.names.empty);
+        self.new_error_with_stack(kind, message, empty)
+    }
+
+    /// An error object of `kind` with `message`, whose backtrace is `stack`,
+    /// which needs no rooting.
+    fn new_error_with_stack(
+        &mut self,
+        kind: ErrorKind,
+        message: &str,
+        stack: Value,
+    ) -> Result<Value, HeapError> {
         let prototype = self.realm.intrinsic(kind.prototype());
-        let message = self.heap.alloc_string(message)?;
         let mark = self.heap.roots().mark();
+        self.heap.roots().push(stack);
+        let message = self.heap.alloc_string(message)?;
         self.heap.roots().push(Value::string(message));
         let result = (|| {
             let object = self
@@ -155,13 +168,12 @@ impl<'a> Compiler<'a> {
                 crate::PropertyFlags::data(true, false, true),
                 Value::string(message),
             )?;
-            let empty = self.heap.intern("")?;
-            let stack = crate::runtime::Names::key(self.realm.names.stack);
+            let key = crate::heap::atom::PropertyKey::symbol(self.realm.error_stack);
             self.heap.add_property(
                 object,
-                stack,
+                key,
                 crate::PropertyFlags::data(true, false, true),
-                Value::string(empty),
+                stack,
             )?;
             Ok(Value::object(object))
         })();
@@ -180,18 +192,16 @@ impl<'a> Compiler<'a> {
         line: u32,
         column: u32,
     ) -> Result<Value, HeapError> {
-        let error = self.new_error(kind, message)?;
+        let stack = self
+            .heap
+            .alloc_string(&format!("    at {file}:{line}:{column}\n"))?;
+        let error = self.new_error_with_stack(kind, message, Value::string(stack))?;
         let object = error.as_object().expect("an error object");
         let names = self.realm.names;
         let mark = self.heap.roots().mark();
         self.heap.roots().push(error);
         let result = (|| {
             let flags = crate::PropertyFlags::data(true, false, true);
-            let stack_key = crate::runtime::Names::key(names.stack);
-            // `fileName`, `lineNumber` and `columnNumber` precede `stack`,
-            // as QuickJS's `build_backtrace` defines them: the stack is
-            // re-added after them.
-            self.heap.delete_property(object, stack_key)?;
             let file_text = self.heap.alloc_string(file)?;
             self.heap.add_property(
                 object,
@@ -211,11 +221,6 @@ impl<'a> Compiler<'a> {
                 flags,
                 Value::int32(column as i32),
             )?;
-            let stack = self
-                .heap
-                .alloc_string(&format!("    at {file}:{line}:{column}\n"))?;
-            self.heap
-                .add_property(object, stack_key, flags, Value::string(stack))?;
             Ok(error)
         })();
         self.heap.roots().truncate(mark);

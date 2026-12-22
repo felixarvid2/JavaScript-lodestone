@@ -156,7 +156,7 @@ pub(crate) fn resume(
         function,
         bytecode: BytecodeId(saved.bytecode),
         base: base as u32,
-        return_pc: 0,
+        return_pc: cx.site_pc,
         return_dst: 0,
         argc: saved.argc,
         flags: frame_flags::ENTRY,
@@ -189,10 +189,12 @@ pub(crate) fn resume(
         cx.heap.vm.frames.pop();
         Err(error::stack_overflow(cx))
     } else {
+        let caller = core::mem::take(&mut cx.site_pc);
         let result = match thrown {
             None => interp::run_at(cx, pc),
             Some(value) => interp::run_throwing(cx, pc, value),
         };
+        cx.site_pc = caller;
         cx.heap.vm.leave_native();
         result
     };

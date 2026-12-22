@@ -1,0 +1,29 @@
+get stack set stack false true
+message string true string
+undefined undefined undefined true
+TypeError
+TypeError
+TypeError
+mine stack true
+getter true
+computed true
+setter true
+hasInstance true
+iterate true
+destructure true
+plus true
+template true
+superProperty true
+spread true
+inner outer <eval> true false true
+caller <eval> ""
+make <eval> true
+TypeError
+TypeError
+number 64
+64
+3 deep deep deep
+""
+true
+64
+64

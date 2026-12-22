@@ -203,6 +203,7 @@ impl<'a> NativeCx<'a> {
             CodeView::Shared(code) => code,
         };
         Cx {
+            site_pc: 0,
             heap: self.heap,
             static_code,
             realm: self.realm,

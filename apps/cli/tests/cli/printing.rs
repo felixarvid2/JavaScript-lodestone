@@ -78,7 +78,7 @@ print(new Map([[1, "x"]]), new Set([2, 3]), /a+/gi, new Date(0));
 function named() {}
 print(named);
 var error = new TypeError("boom");
-delete error.stack;
+Object.defineProperty(error, "stack", { value: undefined });
 print(error);
 var root = { name: "root" };
 root.self = root;
