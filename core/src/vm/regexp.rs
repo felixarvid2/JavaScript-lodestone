@@ -6,7 +6,7 @@
 //! a `RegExp` object's payload names its program, a collection marks the
 //! programs of the live objects (and their two atoms), and sweeps the rest.
 
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use oxide_regexp::{CompiledRegExp, ProgramCache};
@@ -31,7 +31,7 @@ pub struct RegExpRecord {
     pub flags: StringId,
 }
 
-type Program = Option<(RegExpRecord, Rc<CompiledRegExp>)>;
+type Program = Option<(RegExpRecord, Arc<CompiledRegExp>)>;
 
 /// A program's own allocation: the program and its two counts.
 const SHARED_PROGRAM: usize = size_of::<CompiledRegExp>() + 2 * size_of::<usize>();
@@ -57,7 +57,7 @@ pub struct RegExpStore {
 
 impl Heap {
     /// Saves compiling `(pattern, flags)` again when it first runs.
-    pub fn keep_regexp(&mut self, pattern: &[u16], flags: &[u16], program: Rc<CompiledRegExp>) {
+    pub fn keep_regexp(&mut self, pattern: &[u16], flags: &[u16], program: Arc<CompiledRegExp>) {
         self.regexps.recent.insert(pattern, flags, program);
     }
 
@@ -66,7 +66,7 @@ impl Heap {
     fn insert_program(
         &mut self,
         record: RegExpRecord,
-        program: Rc<CompiledRegExp>,
+        program: Arc<CompiledRegExp>,
         keep: &[Value],
     ) -> Result<u32, HeapError> {
         let owned = program.owned_bytes();
@@ -103,7 +103,7 @@ impl Heap {
 
 impl RegExpStore {
     #[track_caller]
-    fn entry(&self, index: u32) -> &(RegExpRecord, Rc<CompiledRegExp>) {
+    fn entry(&self, index: u32) -> &(RegExpRecord, Arc<CompiledRegExp>) {
         self.programs
             .get(index)
             .as_ref()

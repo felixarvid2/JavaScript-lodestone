@@ -8,7 +8,7 @@ use crate::engine::value::{JsString, PrimitiveValue};
 use oxide_regexp::CompiledRegExp;
 
 use metadata::*;
-use std::{error::Error, fmt, rc::Rc};
+use std::{error::Error, fmt, sync::Arc};
 
 /// Why a value cannot enter a runtime-independent constant pool draft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +45,7 @@ enum UnlinkedConstantKind {
     /// atom identity, so the draft can be lowered into any runtime.
     RegExp {
         pattern: JsString,
-        program: Rc<CompiledRegExp>,
+        program: Arc<CompiledRegExp>,
     },
     /// Runtime-independent template-site data. The register lowering replaces
     /// this pair with the runtime's template object: a frozen cooked Array whose
@@ -60,7 +60,7 @@ enum UnlinkedConstantKind {
 /// One constant in a compiler draft, before the register lowering.
 ///
 /// Primitive constants may contain undefined, null, booleans, numbers,
-/// BigInts, and strings. RegExp constants own only pure-Rust String/Rc leaves.
+/// BigInts, and strings. RegExp constants own only pure-Rust String/Arc leaves.
 /// Symbols are ECMAScript primitives but runtime-owned atom identities, so a
 /// draft has no symbol constant.
 #[derive(Debug)]
@@ -93,7 +93,7 @@ impl UnlinkedConstant {
 
     /// Store one compile-once RegExp literal payload.
     #[must_use]
-    pub fn regexp(pattern: JsString, program: Rc<CompiledRegExp>) -> Self {
+    pub fn regexp(pattern: JsString, program: Arc<CompiledRegExp>) -> Self {
         Self(UnlinkedConstantKind::RegExp { pattern, program })
     }
 
@@ -134,7 +134,7 @@ impl UnlinkedConstant {
     /// Borrow a RegExp literal payload, or return `None` for other constants.
     #[must_use]
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn as_regexp(&self) -> Option<(&JsString, &Rc<CompiledRegExp>)> {
+    pub fn as_regexp(&self) -> Option<(&JsString, &Arc<CompiledRegExp>)> {
         match &self.0 {
             UnlinkedConstantKind::RegExp { pattern, program } => Some((pattern, program)),
             UnlinkedConstantKind::Primitive(_)
@@ -196,7 +196,7 @@ pub struct UnlinkedFunction {
     eval_environments: Vec<EvalEnvironment<JsString>>,
     debug: Option<UnlinkedFunctionDebug>,
     /// The function this is the stub of.
-    lazy: Option<Rc<LazyFunction>>,
+    lazy: Option<Arc<LazyFunction>>,
 }
 
 /// Runtime-independent form of QuickJS's `JSVarDef`/argument metadata.
@@ -322,13 +322,13 @@ impl UnlinkedFunction {
 
     /// Makes this the stub of `lazy`.
     #[must_use]
-    pub(crate) fn with_lazy(mut self, lazy: Option<Rc<LazyFunction>>) -> Self {
+    pub(crate) fn with_lazy(mut self, lazy: Option<Arc<LazyFunction>>) -> Self {
         self.lazy = lazy;
         self
     }
 
     /// The function this is the stub of.
-    pub(crate) fn lazy(&self) -> Option<&Rc<LazyFunction>> {
+    pub(crate) fn lazy(&self) -> Option<&Arc<LazyFunction>> {
         self.lazy.as_ref()
     }
 

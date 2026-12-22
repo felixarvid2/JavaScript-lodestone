@@ -1,16 +1,24 @@
-//! Modules parsed ahead of their compilation.
+//! Scripts and modules parsed ahead of their compilation.
 //!
 //! A host reads a module's requests to load what it imports, and compiles
 //! the module when all of its graph is there. The tree the requests were read
 //! from is kept until then, so that a module is parsed once.
+//!
+//! The front end needs no runtime, so a host can also run it on the thread
+//! that fetched the text ([`Prepared`]), while the page's thread does
+//! something else.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::sync::Arc;
 
+use super::cache::Compiled;
+use super::lazy::LazySource;
 use super::model::ir::function::FunctionTree;
 use super::parser::context::RootCompileContext;
-use super::{cache, resolved_tree, validate_source_length};
+use super::{
+    cache, finish_unlinked_module_tree, lower_unlinked_tree, resolved_tree, validate_source_length,
+};
 use crate::engine::api::error::Error;
 use crate::engine::code::debug::DebugInfoMode;
 use crate::engine::code::module::ModuleRequest;
@@ -23,32 +31,120 @@ const KEPT_BYTES: usize = 8 << 20;
 
 thread_local! {
     static PARSED: RefCell<Parsed> = const {
-        RefCell::new(Parsed { trees: VecDeque::new(), bytes: 0 })
+        RefCell::new(Parsed { entries: VecDeque::new(), bytes: 0, counts: (0, 0) })
     };
 }
 
 struct Parsed {
-    trees: VecDeque<FunctionTree<'static>>,
+    /// With the partition of the [`cache`] they were kept in.
+    entries: VecDeque<(Option<Arc<str>>, Entry)>,
     bytes: usize,
+    /// The prepared ones kept and taken so far.
+    counts: (u64, u64),
+}
+
+enum Entry {
+    Tree(Box<FunctionTree<'static>>),
+    Prepared(Prepared),
+}
+
+impl Entry {
+    fn source(&self) -> &[u8] {
+        match self {
+            Entry::Tree(tree) => tree.source.raw_bytes(),
+            Entry::Prepared(prepared) => prepared.source.raw_bytes(),
+        }
+    }
+}
+
+/// What the front end makes of a script or a module. Any thread can make it,
+/// and the thread that is to run it keeps it until then.
+pub(crate) struct Prepared {
+    pub(super) source: SourceText,
+    name: Box<str>,
+    pub(super) compiled: Compiled,
+    pub(super) lazy: Option<Arc<LazySource>>,
+}
+
+const _: () = {
+    const fn sent<T: Send>() {}
+    sent::<Prepared>();
+};
+
+impl Prepared {
+    pub(crate) fn new(source: &[u8], name: &str, module: bool) -> Result<Self, Error> {
+        validate_source_length(source.len())?;
+        let source = SourceText::try_from_raw_bytes(source)?;
+        let filename = JsString::try_from_utf8(name)?;
+        let debug_info = DebugInfoMode::Full;
+        let context = if module {
+            RootCompileContext::Module
+        } else {
+            RootCompileContext::Script
+        };
+        let tree = resolved_tree(&source, filename, debug_info, context, true)?;
+        let lazy = tree.lazy.clone();
+        let compiled = if module {
+            Compiled::Module(Arc::new(finish_unlinked_module_tree(tree, debug_info)?))
+        } else {
+            Compiled::Script(Arc::new(lower_unlinked_tree(tree, debug_info)?))
+        };
+        Ok(Self {
+            source,
+            name: name.into(),
+            compiled,
+            lazy,
+        })
+    }
+
+    /// Keeps it for this thread's next compilation of the text by this name.
+    pub(crate) fn keep(self) {
+        PARSED.with_borrow_mut(|parsed| {
+            parsed.counts.0 += 1;
+            parsed.keep(Entry::Prepared(self));
+        });
+    }
+}
+
+/// How many prepared scripts and modules this thread was given, and how many
+/// of them it has compiled.
+pub(crate) fn counts() -> (u64, u64) {
+    PARSED.with_borrow(|parsed| parsed.counts)
 }
 
 impl Parsed {
-    fn keep(&mut self, tree: FunctionTree<'static>) {
-        self.bytes += tree.source.raw_bytes().len();
-        self.trees.push_back(tree);
+    fn keep(&mut self, entry: Entry) {
+        self.bytes += entry.source().len();
+        self.entries.push_back((cache::partition(), entry));
         while self.bytes > KEPT_BYTES
-            && let Some(oldest) = self.trees.pop_front()
+            && let Some((_, oldest)) = self.entries.pop_front()
         {
-            self.bytes -= oldest.source.raw_bytes().len();
+            self.bytes -= oldest.source().len();
         }
     }
 
-    fn take(&mut self, source: &[u8]) -> Option<FunctionTree<'static>> {
-        let same = |tree: &FunctionTree| tree.source.raw_bytes() == source;
-        let index = self.trees.iter().position(same)?;
-        let tree = self.trees.remove(index)?;
+    fn take(&mut self, source: &[u8], wanted: impl Fn(&Entry) -> bool) -> Option<Entry> {
+        let partition = cache::partition();
+        let index = self.entries.iter().position(|(of, entry)| {
+            wanted(entry) && *of == partition && entry.source() == source
+        })?;
+        let (_, entry) = self.entries.remove(index)?;
         self.bytes -= source.len();
-        Some(tree)
+        Some(entry)
+    }
+
+    /// What the module `source` imports, if it was prepared.
+    fn requests(&self, source: &[u8]) -> Option<Vec<ModuleRequest>> {
+        let partition = cache::partition();
+        let ours = self.entries.iter().filter(|(of, _)| *of == partition);
+        ours.map(|(_, entry)| entry).find_map(|entry| match entry {
+            Entry::Prepared(Prepared {
+                source: text,
+                compiled: Compiled::Module(module),
+                ..
+            }) if text.raw_bytes() == source => Some(module.requested_modules().to_vec()),
+            _ => None,
+        })
     }
 }
 
@@ -56,6 +152,9 @@ impl Parsed {
 pub(crate) fn module_requests(source: &[u8]) -> Result<Vec<ModuleRequest>, Error> {
     if let Some(module) = cache::module(source, None) {
         return Ok(module.requested_modules().to_vec());
+    }
+    if let Some(requests) = PARSED.with_borrow(|parsed| parsed.requests(source)) {
+        return Ok(requests);
     }
     validate_source_length(source.len())?;
     let text = SourceText::try_from_raw_bytes(source)?;
@@ -67,19 +166,39 @@ pub(crate) fn module_requests(source: &[u8]) -> Result<Vec<ModuleRequest>, Error
         .ok_or_else(|| Error::internal("module compiler produced no module record"))?
         .requested_modules()
         .to_vec();
-    PARSED.with_borrow_mut(|parsed| parsed.keep(tree));
+    PARSED.with_borrow_mut(|parsed| parsed.keep(Entry::Tree(Box::new(tree))));
     Ok(requests)
 }
 
 /// The tree of the module `source`, to be compiled as `name`, if it was
 /// parsed ahead.
 pub(super) fn take(source: &[u8], name: &JsString) -> Option<FunctionTree<'static>> {
-    let mut tree = PARSED.with_borrow_mut(|parsed| parsed.take(source))?;
+    let tree = |entry: &Entry| matches!(entry, Entry::Tree(_));
+    let entry = PARSED.with_borrow_mut(|parsed| parsed.take(source, tree))?;
+    let Entry::Tree(mut tree) = entry else {
+        return None;
+    };
     if let Some(shared) = &mut tree.lazy {
-        Rc::get_mut(shared)?.rename(name.clone());
+        Arc::get_mut(shared)?.rename(name.clone());
     }
     tree.filename = name.clone();
-    Some(tree)
+    Some(*tree)
+}
+
+/// The script or module `source` by the name `name`, if it was prepared.
+pub(super) fn take_prepared(source: &[u8], name: &str, module: bool) -> Option<Prepared> {
+    let wanted = |entry: &Entry| {
+        matches!(entry, Entry::Prepared(prepared)
+            if *prepared.name == *name
+                && matches!(prepared.compiled, Compiled::Module(_)) == module)
+    };
+    PARSED.with_borrow_mut(|parsed| match parsed.take(source, wanted)? {
+        Entry::Prepared(prepared) => {
+            parsed.counts.1 += 1;
+            Some(prepared)
+        }
+        Entry::Tree(_) => None,
+    })
 }
 
 #[cfg(test)]
@@ -103,27 +222,68 @@ mod tests {
             }
             let source = SOURCE.as_bytes();
             let module = super::super::cached_module(source, name, DebugInfoMode::Full, true);
-            assert!(PARSED.with_borrow(|parsed| parsed.trees.is_empty() && parsed.bytes == 0));
+            assert!(PARSED.with_borrow(|parsed| parsed.entries.is_empty() && parsed.bytes == 0));
             format!("{:?}", module.unwrap())
         };
         assert_eq!(compiled(true), compiled(false));
     }
 
     #[test]
+    fn what_another_thread_prepared_compiles_as_what_was_not() {
+        let name = "https://example.org/main.js";
+        let script = "var a = [1n << 70n, /x+/g]; function late(x) { return () => a + x; }";
+        for (source, module) in [(script, false), (SOURCE, true)] {
+            let source = source.as_bytes();
+            let mode = DebugInfoMode::Full;
+            let compiled = || match module {
+                true => format!(
+                    "{:?}",
+                    super::super::cached_module(source, name, mode, true)
+                ),
+                false => format!(
+                    "{:?}",
+                    super::super::cached_script(source, name, mode, true)
+                ),
+            };
+            let expected = compiled();
+            let prepared = std::thread::scope(|scope| {
+                let thread = scope.spawn(|| Prepared::new(source, name, module).unwrap());
+                thread.join().unwrap()
+            });
+            prepared.keep();
+            if module {
+                assert_eq!(module_requests(source).unwrap().len(), 2);
+            }
+            assert!(take_prepared(source, "other.js", module).is_none());
+            assert!(take_prepared(source, name, !module).is_none());
+            assert_eq!(PARSED.with_borrow(|parsed| parsed.entries.len()), 1);
+            assert_eq!(compiled(), expected);
+            assert!(!cache::Kept::here().has(source, name, module));
+            assert!(PARSED.with_borrow(|parsed| parsed.entries.is_empty() && parsed.bytes == 0));
+        }
+        assert!(Prepared::new(b"var var", name, false).is_err());
+        // More than the stack of a thread takes is an error there, too.
+        let deep = "(".repeat(200_000);
+        let failed = std::thread::spawn(move || Prepared::new(deep.as_bytes(), "", false).is_err());
+        assert!(failed.join().unwrap());
+    }
+
+    #[test]
     fn what_is_kept_is_bounded() {
         let mut parsed = Parsed {
-            trees: VecDeque::new(),
+            entries: VecDeque::new(),
             bytes: 0,
+            counts: (0, 0),
         };
         for index in 0..20 {
             let text = format!("export let a{index};{}", " ".repeat(1 << 20));
             let text = SourceText::try_from_raw_bytes(text.as_bytes()).unwrap();
             let (name, context) = (JsString::from_static("m"), RootCompileContext::Module);
             let tree = resolved_tree(&text, name, DebugInfoMode::Full, context, true).unwrap();
-            parsed.keep(tree.into_owned());
+            parsed.keep(Entry::Tree(Box::new(tree.into_owned())));
             assert!(parsed.bytes <= KEPT_BYTES);
         }
-        assert_eq!(parsed.trees.len(), 7);
-        assert!(parsed.take(b"export let b;").is_none());
+        assert_eq!(parsed.entries.len(), 7);
+        assert!(parsed.take(b"export let b;", |_| true).is_none());
     }
 }

@@ -839,7 +839,7 @@ pub(in crate::engine::compiler) struct FunctionTree<'source> {
     /// A buffer identifier resolution reuses for ancestor paths.
     pub(in crate::engine::compiler) path_scratch: Vec<FunctionId>,
     /// What the tree's lazy functions share, when it may have some.
-    pub(in crate::engine::compiler) lazy: Option<std::rc::Rc<lazy::LazySource>>,
+    pub(in crate::engine::compiler) lazy: Option<std::sync::Arc<lazy::LazySource>>,
     /// Whether a stub reads a name it cannot capture: the source is to be
     /// compiled again without stubs.
     pub(in crate::engine::compiler) needs_whole: bool,

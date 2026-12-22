@@ -221,14 +221,14 @@ pub struct EvalEnvironment {
 /// their range of the script's one text.
 #[derive(Clone)]
 pub struct SourceSlice {
-    text: alloc::rc::Rc<[u8]>,
+    text: alloc::sync::Arc<[u8]>,
     start: usize,
     end: usize,
 }
 
 impl SourceSlice {
     /// Bytes `start..end` of `text`, if it has them.
-    pub fn new(text: alloc::rc::Rc<[u8]>, start: usize, end: usize) -> Option<Self> {
+    pub fn new(text: alloc::sync::Arc<[u8]>, start: usize, end: usize) -> Option<Self> {
         text.get(start..end)?;
         Some(SourceSlice { text, start, end })
     }
@@ -301,11 +301,11 @@ pub struct UnitMetadata {
 /// The embedder's description of a function it has not compiled yet; equal
 /// to itself alone.
 #[derive(Clone, Debug)]
-pub struct LazyCode(pub alloc::rc::Rc<dyn core::any::Any>);
+pub struct LazyCode(pub alloc::sync::Arc<dyn core::any::Any + Send + Sync>);
 
 impl PartialEq for LazyCode {
     fn eq(&self, other: &Self) -> bool {
-        alloc::rc::Rc::ptr_eq(&self.0, &other.0)
+        alloc::sync::Arc::ptr_eq(&self.0, &other.0)
     }
 }
 

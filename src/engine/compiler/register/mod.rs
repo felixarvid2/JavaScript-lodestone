@@ -425,7 +425,7 @@ fn lower_stub(
     runtime: &mut Compiler<'_>,
     tree: &mut TreeCache,
     function: &UnlinkedFunction,
-    lazy: &std::rc::Rc<LazyFunction>,
+    lazy: &std::sync::Arc<LazyFunction>,
     parent: Layout,
     inferred: Option<&JsString>,
 ) -> Result<CodeUnitId, LowerError> {
@@ -467,7 +467,7 @@ fn lower_stub(
         })
         .into_iter()
         .collect();
-    metadata.lazy = Some(LazyCode(std::rc::Rc::clone(lazy) as _));
+    metadata.lazy = Some(LazyCode(std::sync::Arc::clone(lazy) as _));
     Ok(runtime.publish(unit)?)
 }
 

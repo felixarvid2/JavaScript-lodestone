@@ -4,7 +4,7 @@
 //! parsed and where it runs; the same patterns come back with every copy of a
 //! library, and with every function that builds its pattern on each call.
 
-use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 
 use crate::{CompileError, CompiledRegExp, compile};
 
@@ -17,7 +17,7 @@ const PROGRAM_BYTES: usize = 8 * 1024;
 #[derive(Debug, Default)]
 pub struct ProgramCache {
     /// By the flags' length, the flags and the pattern, in UTF-16 units.
-    programs: BTreeMap<Vec<u16>, Rc<CompiledRegExp>>,
+    programs: BTreeMap<Vec<u16>, Arc<CompiledRegExp>>,
 }
 
 fn key(pattern: &[u16], flags: &[u16]) -> Vec<u16> {
@@ -40,27 +40,27 @@ impl ProgramCache {
         &mut self,
         pattern: &[u16],
         flags: &[u16],
-    ) -> Result<Rc<CompiledRegExp>, CompileError> {
+    ) -> Result<Arc<CompiledRegExp>, CompileError> {
         if pattern.len() > PATTERN_UNITS || flags.len() > PATTERN_UNITS {
-            return compile(pattern, flags).map(Rc::new);
+            return compile(pattern, flags).map(Arc::new);
         }
         let key = key(pattern, flags);
         if let Some(program) = self.programs.get(&key) {
             return Ok(program.clone());
         }
-        let program = Rc::new(compile(pattern, flags)?);
+        let program = Arc::new(compile(pattern, flags)?);
         self.keep(key, program.clone());
         Ok(program)
     }
 
     /// Keeps `program`, which [`compile`] gave for `pattern` and `flags`.
-    pub fn insert(&mut self, pattern: &[u16], flags: &[u16], program: Rc<CompiledRegExp>) {
+    pub fn insert(&mut self, pattern: &[u16], flags: &[u16], program: Arc<CompiledRegExp>) {
         if pattern.len() <= PATTERN_UNITS && flags.len() <= PATTERN_UNITS {
             self.keep(key(pattern, flags), program);
         }
     }
 
-    fn keep(&mut self, key: Vec<u16>, program: Rc<CompiledRegExp>) {
+    fn keep(&mut self, key: Vec<u16>, program: Arc<CompiledRegExp>) {
         if program.owned_bytes() > PROGRAM_BYTES {
             return;
         }
@@ -84,8 +84,8 @@ mod tests {
         let mut cache = ProgramCache::new();
         let plain = cache.compile(&units("ga"), &units("")).unwrap();
         let global = cache.compile(&units("a"), &units("g")).unwrap();
-        assert!(!Rc::ptr_eq(&plain, &global));
-        assert!(Rc::ptr_eq(
+        assert!(!Arc::ptr_eq(&plain, &global));
+        assert!(Arc::ptr_eq(
             &plain,
             &cache.compile(&units("ga"), &units("")).unwrap()
         ));
@@ -96,7 +96,7 @@ mod tests {
             cache.compile(&pattern, &[]).unwrap();
         }
         assert!(cache.programs.len() <= PROGRAMS);
-        assert!(!Rc::ptr_eq(
+        assert!(!Arc::ptr_eq(
             &plain,
             &cache.compile(&units("ga"), &units("")).unwrap()
         ));

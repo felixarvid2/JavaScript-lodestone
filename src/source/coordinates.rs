@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// A byte offset into the original UTF-8 source buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -133,7 +133,7 @@ impl<'source> QuickJsSourceLocator<'source> {
     /// The index of a source indexed before.
     pub(crate) fn with_checkpoints(
         self,
-        checkpoints: Rc<[LineColumn]>,
+        checkpoints: Arc<[LineColumn]>,
     ) -> QuickJsSourceIndex<'source> {
         QuickJsSourceIndex {
             locator: self,
@@ -151,11 +151,11 @@ const SOURCE_CHECKPOINT_BYTES: usize = 256;
 #[derive(Debug)]
 pub struct QuickJsSourceIndex<'source> {
     locator: QuickJsSourceLocator<'source>,
-    checkpoints: Rc<[LineColumn]>,
+    checkpoints: Arc<[LineColumn]>,
 }
 
 impl<'source> QuickJsSourceIndex<'source> {
-    pub(crate) fn checkpoints(&self) -> &Rc<[LineColumn]> {
+    pub(crate) fn checkpoints(&self) -> &Arc<[LineColumn]> {
         &self.checkpoints
     }
 

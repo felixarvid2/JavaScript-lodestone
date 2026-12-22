@@ -324,7 +324,7 @@ pub(in crate::engine::compiler) struct Parser<'source> {
         crate::engine::compiler::stack_guard::ParserStackGuard,
     /// What this source's lazy functions share, when functions may be lazy.
     pub(in crate::engine::compiler) lazy:
-        Option<std::rc::Rc<crate::engine::compiler::lazy::LazySource>>,
+        Option<std::sync::Arc<crate::engine::compiler::lazy::LazySource>>,
     /// Whether the root's own functions are compiled at once: the one of a
     /// `Function` constructor, and one that was a stub.
     pub(in crate::engine::compiler) whole_first: bool,

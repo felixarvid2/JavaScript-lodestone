@@ -70,6 +70,9 @@ pub(crate) const UNNAMED: &str = "unknown at ";
 /// the time its scripts take. Not Boa's: it has no code cache.
 pub use quickjs_oxide::engine::api::embedder::partition_code_cache;
 
+/// A script or module that a thread without a context parsed. Not Boa's.
+pub use quickjs_oxide::engine::api::embedder::{CodeCache, Prepared};
+
 /// A parsed script.
 #[derive(Clone, Debug)]
 pub struct Script {
