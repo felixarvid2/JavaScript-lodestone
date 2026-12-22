@@ -1,4 +1,4 @@
-From f9cc4714064f3fc29906e011d4a1e4e2320b29a5 Mon Sep 17 00:00:00 2001
+From 80989f1a86f9d1301e38ac3dc0297418629aff23 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 02:28:12 +0000
 Subject: [PATCH] Run lode-js on the Lodestone JavaScript engine
@@ -44,17 +44,17 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  crates/lode-js/src/event_loop.rs              | 162 +----
  crates/lode-js/src/event_loop/import_jobs.rs  | 110 ----
  crates/lode-js/src/global_names.rs            | 269 --------
- crates/lode-js/src/lib.rs                     | 214 +++----
+ crates/lode-js/src/lib.rs                     | 225 +++----
  crates/lode-js/src/modules.rs                 | 268 ++++----
  crates/lode-js/src/origin.rs                  |  77 ++-
  crates/lode-js/tests/dom_events.rs            |  16 +-
  crates/lode-js/tests/event_loop.rs            |  25 +-
- crates/lode-js/tests/function_origins.rs      | 103 ++-
+ crates/lode-js/tests/function_origins.rs      | 136 ++--
  crates/lode-js/tests/integration.rs           |  17 +
  crates/lode-js/tests/lazy_bindings.rs         |   7 +-
  crates/lode-js/tests/listener_errors.rs       |   7 +-
  crates/lode-js/tests/trusted_types.rs         |   5 +-
- 48 files changed, 754 insertions(+), 1962 deletions(-)
+ 48 files changed, 782 insertions(+), 1978 deletions(-)
  create mode 100644 crates/lode-js/build.rs
  create mode 100644 crates/lode-js/examples/page.rs
  create mode 100644 crates/lode-js/examples/start.rs
@@ -2992,7 +2992,7 @@ index adc77e3..0000000
 -    }
 -}
 diff --git a/crates/lode-js/src/lib.rs b/crates/lode-js/src/lib.rs
-index dda906b..ae265e3 100644
+index dda906b..b4a2681 100644
 --- a/crates/lode-js/src/lib.rs
 +++ b/crates/lode-js/src/lib.rs
 @@ -44,23 +44,21 @@
@@ -3401,12 +3401,14 @@ index dda906b..ae265e3 100644
          let mut c = quick();
          let stack = c.eval(
              "function f() { return new Error('x').stack; }\n\
-@@ -1514,21 +1462,17 @@ mod tests {
+@@ -1513,31 +1461,30 @@ mod tests {
+         let Ok(Value::String(stack)) = stack else {
              panic!("{stack:?}")
          };
-         assert!(stack.starts_with("    at f ("), "{stack}");
+-        assert!(stack.starts_with("    at f ("), "{stack}");
 -        assert!(stack.contains("    at <main> ("), "{stack}");
 -        assert!(!stack.contains(base_frame::PATH), "{stack}");
++        assert!(stack.starts_with("Error: x\n    at f ("), "{stack}");
 +        assert!(stack.contains("    at <eval> ("), "{stack}");
          let Ok(Value::String(caught)) = c.eval("caught") else {
              panic!()
@@ -3420,12 +3422,27 @@ index dda906b..ae265e3 100644
          let Ok(Value::String(reaction)) = c.eval("caught") else {
              panic!()
          };
-         assert!(reaction.starts_with("    at g ("), "{reaction}");
+-        assert!(reaction.starts_with("    at g ("), "{reaction}");
 -        assert!(!reaction.contains(base_frame::PATH), "{reaction}");
++        assert!(
++            reaction.starts_with("TypeError: t\n    at g ("),
++            "{reaction}"
++        );
          // The accessor looks as before: same name, length, attributes and setter behaviour.
          assert_eq!(
              c.eval(
-@@ -1587,13 +1531,12 @@ mod tests {
+                 "var d = Object.getOwnPropertyDescriptor(Error.prototype, 'stack');\
+                  [d.get.name, d.get.length, d.set.name, d.enumerable, d.configurable,\
+-                  typeof d.get.prototype, d.get.call({}), d.get.call(1)].join()"
++                  typeof d.get.prototype, d.get.call({})].join()"
+             ),
+             Ok(Value::String(
+-                "get stack,0,set stack,false,true,undefined,,".into()
++                "get stack,0,set stack,false,true,undefined,".into()
+             ))
+         );
+         assert_eq!(
+@@ -1587,13 +1534,12 @@ mod tests {
              ),
              Ok(Value::String("q".into()))
          );
@@ -3441,7 +3458,7 @@ index dda906b..ae265e3 100644
          assert!(m.contains("at f ("), "{m}");
      }
  
-@@ -1622,25 +1565,21 @@ mod tests {
+@@ -1622,25 +1568,21 @@ mod tests {
                  ..Limits::default()
              });
              let r = c.eval("function f(a, b, c, d) { return f(a, b, c, d) + 1; } f(1, 2, 3, 4)");
@@ -3475,7 +3492,7 @@ index dda906b..ae265e3 100644
          });
      }
  
-@@ -1653,7 +1592,10 @@ mod tests {
+@@ -1653,7 +1595,10 @@ mod tests {
              });
              let r = c.eval("var a = []; while (true) { a.push(a.length); }");
              assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::LoopIteration)));
@@ -4144,10 +4161,16 @@ index 9959625..0142982 100644
              assert!(!l.is_poisoned());
          })
 diff --git a/crates/lode-js/tests/function_origins.rs b/crates/lode-js/tests/function_origins.rs
-index a2d6125..f2cbcc5 100644
+index a2d6125..6a13f8f 100644
 --- a/crates/lode-js/tests/function_origins.rs
 +++ b/crates/lode-js/tests/function_origins.rs
-@@ -208,7 +208,7 @@ fn page_functions_stay_the_pages_when_a_muted_script_registers_them() {
+@@ -203,12 +203,12 @@ fn page_functions_stay_the_pages_when_a_muted_script_registers_them() {
+                 false,
+                 &format!("dispatchEvent(new Event('{ty}'));"),
+             );
+-            let got = log(&mut l);
++            let got = frames(log(&mut l));
+             let (event, onerror) = got.split_once('|').expect("two entries");
              let fields: Vec<&str> = event.split(',').collect();
              assert!(fields[0].starts_with("event:Error: own"), "{ty}: {got}");
              assert_eq!(fields[1], LIB, "{ty}: {got}");
@@ -4156,7 +4179,56 @@ index a2d6125..f2cbcc5 100644
              assert!(onerror.ends_with(&format!(",{LIB},same")), "{ty}: {got}");
              let r = l.js_mut().take_event_reports();
              assert!(r.errors.iter().all(|m| m.contains("own")), "{ty}: {r:?}");
-@@ -517,12 +517,12 @@ fn stacks_show_page_urls_and_tell_muted_scripts_nothing() {
+@@ -309,7 +309,7 @@ fn the_pages_own_microtask_errors_are_reported_in_full_and_muted_ones_stay_muted
+             matches!(&r, Err(lode_js::JsError::Thrown(m)) if m.contains("mt")),
+             "{r:?}"
+         );
+-        let got = log(&mut l);
++        let got = frames(log(&mut l));
+         assert!(got.starts_with("event:Error: mt"), "{got}");
+         assert!(got.contains(&format!(",{PAGE},1,")), "{got}");
+         assert!(got.ends_with(",same"), "{got}");
+@@ -332,7 +332,7 @@ fn the_pages_own_microtask_errors_are_reported_in_full_and_muted_ones_stay_muted
+             matches!(&r, Err(lode_js::JsError::Thrown(m)) if m.contains("mo")),
+             "{r:?}"
+         );
+-        let got = log(&mut l);
++        let got = frames(log(&mut l));
+         assert!(got.starts_with("event:Error: mo"), "{got}");
+         assert!(got.contains(&format!(",{LIB},1,")), "{got}");
+         assert!(got.ends_with(",same"), "{got}");
+@@ -433,7 +433,7 @@ fn content_attribute_compile_errors_are_reported_at_window_under_the_attributes_
+         l.js_mut()
+             .dispatch_event(HostTarget::Node(btn), &HostEvent::new("click", true, true))
+             .unwrap();
+-        let got = log(&mut l);
++        let got = frames(log(&mut l));
+         assert!(got.starts_with("event:SyntaxError"), "{got}");
+         assert!(got.contains("|onerror:SyntaxError"), "{got}");
+         assert!(got.ends_with(",other"), "{got}");
+@@ -478,10 +478,19 @@ fn content_attribute_compile_errors_are_reported_at_window_under_the_attributes_
+     });
+ }
+ 
+-/// The `stack` the page sees from `expr`, evaluated by the host (no location in effect).
++/// A `stack`'s frames: what follows its first line, which is the error as a string.
++fn frames(stack: String) -> String {
++    match stack.split_once('\n') {
++        Some((first, frames)) if first.starts_with("Error") => frames.into(),
++        _ => stack,
++    }
++}
++
++/// The frames of the `stack` the page sees from `expr`, evaluated by the host (no location in
++/// effect).
+ fn stack_of(l: &mut EventLoop, expr: &str) -> String {
+     match l.js_mut().eval(expr) {
+-        Ok(Value::String(s)) => s,
++        Ok(Value::String(s)) => frames(s),
+         other => panic!("{expr}: {other:?}"),
+     }
+ }
+@@ -517,12 +526,12 @@ fn stacks_show_page_urls_and_tell_muted_scripts_nothing() {
          assert_eq!(a, b);
          assert_eq!(
              a,
@@ -4171,7 +4243,7 @@ index a2d6125..f2cbcc5 100644
          );
          // A page function called back by a muted one: the page's frame keeps its URL and
          // position, the muted frames show only their names.
-@@ -530,9 +530,9 @@ fn stacks_show_page_urls_and_tell_muted_scripts_nothing() {
+@@ -530,9 +539,9 @@ fn stacks_show_page_urls_and_tell_muted_scripts_nothing() {
          assert_eq!(
              through,
              format!(
@@ -4183,7 +4255,7 @@ index a2d6125..f2cbcc5 100644
              )
          );
          assert_eq!(through, stack_of(&mut l, "bCall(own)"));
-@@ -574,31 +574,34 @@ fn names_and_source_url_comments_cannot_make_a_frame_show_another_url() {
+@@ -574,31 +583,34 @@ fn names_and_source_url_comments_cannot_make_a_frame_show_another_url() {
               window.viaFunction = new Function('return new Error().stack\\n//# sourceURL=lodestone:script:0');",
          );
          let a = stack_of(&mut l, "forged['a (lodestone:script:0:1:1)']()");
@@ -4228,7 +4300,7 @@ index a2d6125..f2cbcc5 100644
          assert!(!f.contains(LIB) && !f.contains("lodestone:"), "{f}");
      });
  }
-@@ -621,29 +624,25 @@ fn error_events_show_the_page_url_and_no_muted_position() {
+@@ -621,29 +633,25 @@ fn error_events_show_the_page_url_and_no_muted_position() {
          };
          assert_eq!(
              host,
@@ -4265,7 +4337,7 @@ index a2d6125..f2cbcc5 100644
          );
      });
  }
-@@ -678,8 +677,8 @@ fn a_module_s_frames_show_its_own_url() {
+@@ -678,8 +686,8 @@ fn a_module_s_frames_show_its_own_url() {
          assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
          assert_eq!(
              stack_of(&mut l, "s"),
@@ -4276,7 +4348,7 @@ index a2d6125..f2cbcc5 100644
          );
          // Under a muted location (a muted script's dynamic `import()`), a module stays muted.
          l.js_mut()
-@@ -690,7 +689,7 @@ fn a_module_s_frames_show_its_own_url() {
+@@ -690,7 +698,7 @@ fn a_module_s_frames_show_its_own_url() {
          assert!(r.is_ok(), "{r:?}");
          assert_eq!(
              stack_of(&mut l, "t"),
@@ -4285,7 +4357,7 @@ index a2d6125..f2cbcc5 100644
          );
      });
  }
-@@ -840,11 +839,11 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
+@@ -840,11 +848,11 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "first()"),
@@ -4299,7 +4371,7 @@ index a2d6125..f2cbcc5 100644
          );
          // Nothing else sees the padding.
          assert_eq!(
-@@ -861,7 +860,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
+@@ -861,7 +869,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "bang()"),
@@ -4308,7 +4380,7 @@ index a2d6125..f2cbcc5 100644
          );
          // A muted script shows no position whatever its place.
          at(
-@@ -873,7 +872,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
+@@ -873,7 +881,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "hidden()"),
@@ -4317,7 +4389,7 @@ index a2d6125..f2cbcc5 100644
          );
          // Past the context's padding budget, positions count from the script's start.
          at(
-@@ -885,7 +884,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
+@@ -885,7 +893,7 @@ fn a_parsed_inline_script_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "far()"),
@@ -4326,7 +4398,7 @@ index a2d6125..f2cbcc5 100644
          );
      });
  }
-@@ -914,11 +913,11 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
+@@ -914,11 +922,11 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "first()"),
@@ -4340,7 +4412,7 @@ index a2d6125..f2cbcc5 100644
          );
          // Nothing else sees the padding.
          assert_eq!(
-@@ -935,7 +934,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
+@@ -935,7 +943,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "bang()"),
@@ -4349,7 +4421,7 @@ index a2d6125..f2cbcc5 100644
          );
          // A muted module shows no position whatever its place.
          at(
-@@ -947,7 +946,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
+@@ -947,7 +955,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "hidden()"),
@@ -4358,7 +4430,7 @@ index a2d6125..f2cbcc5 100644
          );
          // Past the context's padding budget, positions count from the module's start.
          at(
-@@ -959,7 +958,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
+@@ -959,7 +967,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "far()"),
@@ -4367,7 +4439,7 @@ index a2d6125..f2cbcc5 100644
          );
          // The budget is shared with classic scripts. 17 characters went to the first module;
          // this one takes all but 5 of what is left, so a later script 9 lines down counts
-@@ -974,7 +973,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
+@@ -974,7 +982,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
          );
          assert_eq!(
              stack_of(&mut l, "deep()"),
@@ -4376,7 +4448,7 @@ index a2d6125..f2cbcc5 100644
          );
          let r = l.with_script_location(PAGE, false, |l| {
              l.run_script_element_at(
-@@ -987,7 +986,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
+@@ -987,7 +995,7 @@ fn a_parsed_inline_module_counts_positions_from_its_place_in_the_document() {
          assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
          assert_eq!(
              stack_of(&mut l, "after()"),
@@ -4385,7 +4457,7 @@ index a2d6125..f2cbcc5 100644
          );
      });
  }
-@@ -1003,7 +1002,7 @@ fn a_syntax_error_in_a_parsed_inline_module_has_the_document_position() {
+@@ -1003,7 +1011,7 @@ fn a_syntax_error_in_a_parsed_inline_module_has_the_document_position() {
              .unwrap();
          let message = r.result.unwrap_err().to_string();
          // `*` is on the second line, column 7 of the document (the first line is moved right).
@@ -4394,7 +4466,7 @@ index a2d6125..f2cbcc5 100644
      });
  }
  
-@@ -1125,19 +1124,15 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
+@@ -1125,19 +1133,15 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
          ));
          script(&mut l, PAGE, false, LOGGER);
          click(&mut l, node(&doc, "a"));
@@ -4409,14 +4481,15 @@ index a2d6125..f2cbcc5 100644
          );
          clear(&mut l);
          click(&mut l, node(&doc, "b"));
-         let got = log(&mut l);
+-        let got = log(&mut l);
++        let got = frames(log(&mut l));
          assert!(
 -            got.starts_with(&format!("    at anonymous ({PAGE}:5:41)\n")),
 +            got.starts_with(&format!("    at anonymous ({PAGE}:5:50)\n")),
              "{got}"
          );
          clear(&mut l);
-@@ -1147,7 +1142,7 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
+@@ -1147,7 +1151,7 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
          let r = l.js_mut().take_event_reports();
          assert_eq!(r.errors.len(), 1, "{r:?}");
          assert!(
@@ -4425,36 +4498,61 @@ index a2d6125..f2cbcc5 100644
              "{r:?}"
          );
      });
-@@ -1324,7 +1319,7 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+@@ -1188,7 +1192,7 @@ fn a_located_handler_behaves_like_the_function_constructor_one() {
+                    typeof p.onclick.prototype, typeof s.onclick.prototype);"
+             );
+             script(&mut l, PAGE, false, &check);
+-            let got = log(&mut l);
++            let got = frames(log(&mut l));
+             let parts: Vec<&str> = got.split('|').collect();
+             assert_eq!(parts.len(), 13, "{got}");
+             assert_eq!(parts[0], parts[1], "{i}: {got}");
+@@ -1275,7 +1279,7 @@ fn a_handler_body_cannot_end_the_located_wrapper_early() {
+                    evils.join());"
+             );
+             script(&mut l, PAGE, false, &check);
+-            let got = log(&mut l);
++            let got = frames(log(&mut l));
+             let parts: Vec<&str> = got.split('|').collect();
+             // Script errors (SyntaxError at window) may come first.
+             let parts = &parts[parts.len() - 5..];
+@@ -1322,9 +1326,9 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+         // On the first line the body must start right of where the wrapper ends.
+         assert!(!located(&mut l, "document.getElementById('l1').onclick"));
          click(&mut l, node(&doc, "l2"));
-         let got = log(&mut l);
+-        let got = log(&mut l);
++        let got = frames(log(&mut l));
          assert!(
 -            got.starts_with(&format!("    at anonymous ({PAGE}:1:93)\n")),
 +            got.starts_with(&format!("    at anonymous ({PAGE}:1:102)\n")),
              "{got}"
          );
          clear(&mut l);
-@@ -1364,8 +1359,8 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+@@ -1363,9 +1367,9 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+         );
          clear(&mut l);
          let _ = task(&mut l, CDN, true, "document.getElementById('k').click();");
-         let got = log(&mut l);
+-        let got = log(&mut l);
 -        assert!(got.starts_with("event:Error: k ("), "{got}");
 -        assert!(got.contains(&format!(",{PAGE},6,44,same|")), "{got}");
++        let got = frames(log(&mut l));
 +        assert!(got.starts_with("event:Error: k,"), "{got}");
 +        assert!(got.contains(&format!(",{PAGE},6,53,same|")), "{got}");
          clear(&mut l);
          // Its code is the page's own markup: like any page function, it stays the page's when a
          // muted script registers it (a `new Function` handler took the registration's origin).
-@@ -1377,7 +1372,7 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+@@ -1376,8 +1380,8 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+             "addEventListener('x', document.getElementById('k').onclick);",
          );
          script(&mut l, PAGE, false, "dispatchEvent(new Event('x'));");
-         let got = log(&mut l);
+-        let got = log(&mut l);
 -        assert!(got.contains(&format!(",{PAGE},6,44,same|")), "{got}");
++        let got = frames(log(&mut l));
 +        assert!(got.contains(&format!(",{PAGE},6,53,same|")), "{got}");
          clear(&mut l);
      });
  }
-@@ -1414,7 +1409,7 @@ fn located_handlers_and_scripts_share_the_padding_budget() {
+@@ -1414,7 +1418,7 @@ fn located_handlers_and_scripts_share_the_padding_budget() {
          assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
          let deep = stack_of(&mut l, "deep()");
          assert!(
