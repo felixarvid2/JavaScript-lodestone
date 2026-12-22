@@ -35,6 +35,9 @@ const CASES: &[Case] = &[
     ("cycle-isPrototypeOf", "let t = [1]; let p = new Proxy(t, {}); Object.setPrototypeOf(t, p)", "Object.prototype.isPrototypeOf.call({}, p)"),
     ("cycle-lookupGetter", "let t = [1]; let p = new Proxy(t, {}); Object.setPrototypeOf(t, p)", "Object.prototype.__lookupGetter__.call(p, 'zz')"),
     ("cycle-for-in", "let t = [1]; let p = new Proxy(t, {}); Object.setPrototypeOf(t, p)", "for (let k in p);"),
+    // Natives that call natives recurse on the native stack.
+    ("helper-chain", "let it = [1][Symbol.iterator](); for (let i = 0; i < 1e5; i++) it = it.map(x => x)", "it.next()"),
+    ("from-chain", "let it = [1][Symbol.iterator](); for (let i = 0; i < 1e5; i++) it = Iterator.from({ next: it.next.bind(it) })", "it.next()"),
     // Arrays and array-likes.
     ("fill", "", "new Array(2**32-1).fill(0)"),
     ("fill-arraylike", "", "Array.prototype.fill.call({length: 2**53-1}, 0)"),

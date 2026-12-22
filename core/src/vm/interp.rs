@@ -1057,8 +1057,16 @@ fn foreign_from_rust(
 /// gives every C function call a stack frame).
 #[inline(never)]
 fn native_from_rust(cx: &mut Cx<'_>, native: Native, site: CallSite) -> Result<Value, Throw> {
-    if core::mem::take(&mut cx.heap.vm.frameless_native) || native.frameless() {
-        return native::call(cx, native, site);
+    let frameless = core::mem::take(&mut cx.heap.vm.frameless_native) || native.frameless();
+    // Natives can call natives without bound (a long chain of iterator
+    // helpers), so each call counts against the native stack.
+    if !cx.heap.vm.enter_native() {
+        return Err(error::stack_overflow(cx));
+    }
+    if frameless {
+        let result = native::call(cx, native, site);
+        cx.heap.vm.leave_native();
+        return result;
     }
     cx.heap.vm.natives.push(super::NativeSite {
         depth: cx.heap.vm.frames.len() as u32,
@@ -1067,6 +1075,7 @@ fn native_from_rust(cx: &mut Cx<'_>, native: Native, site: CallSite) -> Result<V
     });
     let result = native::call(cx, native, site);
     cx.heap.vm.natives.pop();
+    cx.heap.vm.leave_native();
     result
 }
 
