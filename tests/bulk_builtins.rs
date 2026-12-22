@@ -152,3 +152,31 @@ fn array_bulk_paths() {
         "TypeError;f;,,3;1,2",
     );
 }
+
+#[test]
+fn map_and_set_after_deleting_from_the_front() {
+    // The first live entry is remembered; cursors, compaction, re-adding and
+    // clearing keep it right.
+    check(
+        "var s = new Set(); for (var i = 0; i < 40; i++) s.add(i);
+         var early = s.values(), out = [early.next().value];
+         for (var i = 0; i < 30; i++) s.delete(s.values().next().value);
+         out.push(early.next().value, [...s].join(' '));
+         s.add(0); out.push([...s].slice(-2).join(' '));
+         s.clear(); s.add('z'); out.push([...s].join());
+         var m = new Map([[1, 2], [3, 4]]); m.delete(1); m.set(1, 5);
+         out.push([...m].join(' '));
+         out.join(';')",
+        "0;30;30 31 32 33 34 35 36 37 38 39;39 0;z;3,4 1,5",
+    );
+    // `union` copies the receiver whole, or entry by entry past deletions,
+    // and the copy is independent.
+    check(
+        "var a = new Set([1, 2, 3]), u = a.union(new Set([4]));
+         u.delete(1); a.add(9);
+         var b = new Set([1, 2, 3]); b.delete(2);
+         var w = b.union(new Set([2]));
+         [[...a], [...u], [...w], u.has(2), w.size].join(';')",
+        "1,2,3,9;2,3,4;1,3,2;true;3",
+    );
+}
