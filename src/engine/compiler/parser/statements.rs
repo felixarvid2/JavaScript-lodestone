@@ -647,16 +647,31 @@ impl<'source> Parser<'source> {
             let catch_target = self.current_ir().ops.len() - 1;
             self.patch_jump(catch_jump, catch_target)?;
 
+            // Set once the handler's protection is in place, which a pattern
+            // parameter needs before it runs: what it throws reaches
+            // `finally` too.
+            let mut catch2_jump = None;
             if self.is_punctuator(Punctuator::LeftBrace) {
                 // Optional catch binding: discard the exception before the
                 // catch body installs its own protection marker.
                 self.emit_instruction(Instruction::Drop)?;
             } else {
                 self.expect_punctuator(Punctuator::LeftParen)?;
-                if self.is_punctuator(Punctuator::LeftBrace) {
-                    self.parse_catch_object_binding_pattern()?;
-                } else if self.is_punctuator(Punctuator::LeftBracket) {
-                    self.parse_catch_array_binding_pattern()?;
+                if self.is_punctuator(Punctuator::LeftBrace)
+                    || self.is_punctuator(Punctuator::LeftBracket)
+                {
+                    // The marker goes below the value, which waits in a
+                    // local meanwhile.
+                    let value = self.functions[self.current_function]
+                        .add_synthetic_local(SyntheticLocalKind::CatchValue, &mut self.names)?;
+                    self.emit_instruction(Instruction::PutLocal(value))?;
+                    catch2_jump = Some(self.emit_instruction(Instruction::Catch(u32::MAX))?);
+                    self.emit_instruction(Instruction::GetLocal(value))?;
+                    if self.is_punctuator(Punctuator::LeftBrace) {
+                        self.parse_catch_object_binding_pattern()?;
+                    } else {
+                        self.parse_catch_array_binding_pattern()?;
+                    }
                 } else {
                     let token = *self.current();
                     let TokenKind::Identifier(identifier) = token.kind else {
@@ -702,7 +717,10 @@ impl<'source> Parser<'source> {
             if matches!(completion, StatementCompletion::Eval) {
                 self.set_eval_ret_undefined()?;
             }
-            let catch2_jump = self.emit_instruction(Instruction::Catch(u32::MAX))?;
+            let catch2_jump = match catch2_jump {
+                Some(jump) => jump,
+                None => self.emit_instruction(Instruction::Catch(u32::MAX))?,
+            };
             self.expect_punctuator(Punctuator::LeftBrace)?;
             let catch_body_scope = if self.is_punctuator(Punctuator::RightBrace) {
                 None

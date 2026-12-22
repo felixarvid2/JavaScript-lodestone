@@ -7,8 +7,8 @@ use crate::engine::compiler::lexer::Span;
 use crate::engine::compiler::module;
 use crate::engine::compiler::names::NameId;
 use crate::engine::compiler::{
-    DISPOSE_RECORD_LOCAL_NAME, DISPOSE_VALUE_LOCAL_NAME, EVAL_RET_LOCAL_NAME,
-    FINALLY_EVAL_RET_LOCAL_NAME,
+    CATCH_VALUE_LOCAL_NAME, DISPOSE_RECORD_LOCAL_NAME, DISPOSE_VALUE_LOCAL_NAME,
+    EVAL_RET_LOCAL_NAME, FINALLY_EVAL_RET_LOCAL_NAME,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +22,8 @@ pub(in crate::engine::compiler) enum SyntheticLocalKind {
     DisposeRecord,
     /// The value an `await using` disposal is about to await.
     DisposeValue,
+    /// The thrown value while a `catch` parameter pattern takes it apart.
+    CatchValue,
 }
 
 impl SyntheticLocalKind {
@@ -31,6 +33,7 @@ impl SyntheticLocalKind {
             Self::FinallySavedEvalCompletion => FINALLY_EVAL_RET_LOCAL_NAME,
             Self::DisposeRecord => DISPOSE_RECORD_LOCAL_NAME,
             Self::DisposeValue => DISPOSE_VALUE_LOCAL_NAME,
+            Self::CatchValue => CATCH_VALUE_LOCAL_NAME,
         }
     }
 }
