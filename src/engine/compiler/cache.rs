@@ -5,11 +5,16 @@
 //! the first one parsed. The functions compiled at their first call are kept
 //! with the script they are in.
 //!
+//! What is kept takes some ten times the memory of its source, and most pages
+//! are visited once. So the first time a script is compiled it is only noted,
+//! and kept from the second time on.
+//!
 //! How long a script takes to compile tells whether it was here, so what one
 //! partition compiled is there for that partition alone. The cache is off
 //! until the embedder names one.
 
 use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::engine::code::function::UnlinkedFunction;
@@ -22,6 +27,8 @@ use super::lazy::LazySource;
 const KEPT_BYTES: usize = 16 << 20;
 /// The shortest source that is kept: a script made up for one use is short.
 const SHORTEST: usize = 512;
+/// How many scripts compiled once are remembered.
+const NOTED: usize = 4096;
 
 #[derive(Clone)]
 pub(super) enum Compiled {
@@ -42,6 +49,19 @@ struct Cache {
     /// The one used last is at the back.
     entries: VecDeque<Entry>,
     bytes: usize,
+    /// The scripts that were compiled once, by [`Entry::mark`]. The last one is at the back.
+    noted: VecDeque<u64>,
+}
+
+impl Entry {
+    /// Tells it from other scripts, but not for sure: at worst, one is kept a visit early.
+    fn mark(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let module = matches!(self.compiled, Compiled::Module(_));
+        let size = self.source.raw_bytes().len();
+        (&self.partition, &self.name, module, size).hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 thread_local! {
@@ -121,6 +141,20 @@ impl Cache {
         self.entries.back()
     }
 
+    /// Whether `entry` was compiled before.
+    fn returns(&mut self, entry: &Entry) -> bool {
+        let mark = entry.mark();
+        if let Some(index) = self.noted.iter().position(|noted| *noted == mark) {
+            self.noted.remove(index);
+            return true;
+        }
+        if self.noted.len() == NOTED {
+            self.noted.pop_front();
+        }
+        self.noted.push_back(mark);
+        false
+    }
+
     fn keep(&mut self, entry: Entry) {
         self.bytes += entry.source.raw_bytes().len();
         self.entries.push_back(entry);
@@ -160,8 +194,9 @@ pub(super) fn module(source: &[u8], name: Option<&str>) -> Option<Arc<UnlinkedMo
     })
 }
 
-/// Keeps `compiled`, which was made from `source`. `lazy` is what its
-/// functions share, if some wait for their first call.
+/// Keeps `compiled`, which was made from `source`, unless this is the first
+/// time. `lazy` is what its functions share, if some wait for their first
+/// call.
 pub(super) fn keep(
     source: &SourceText,
     name: &str,
@@ -176,15 +211,18 @@ pub(super) fn keep(
         let Some(partition) = cache.partition.clone() else {
             return;
         };
-        if let Some(lazy) = lazy {
-            lazy.keep_functions();
-        }
-        cache.keep(Entry {
+        let entry = Entry {
             partition,
             source: source.clone(),
             name: name.into(),
             compiled,
-        });
+        };
+        if cache.returns(&entry) {
+            if let Some(lazy) = lazy {
+                lazy.keep_functions();
+            }
+            cache.keep(entry);
+        }
     });
 }
 
@@ -204,6 +242,14 @@ mod tests {
         cached_script(source, name, DebugInfoMode::Full, true).unwrap()
     }
 
+    /// The one that is kept: the second.
+    fn compile_twice(source: &[u8], name: &str) -> Arc<UnlinkedFunction> {
+        let first = compile(source, name);
+        let second = compile(source, name);
+        assert!(!Arc::ptr_eq(&first, &second));
+        second
+    }
+
     #[test]
     fn a_partition_shares_with_itself_alone() {
         let source = text(600);
@@ -213,21 +259,24 @@ mod tests {
             "off until a partition is set"
         );
         set_partition(Some("https://a.example"));
-        let first = compile(&source, "a.js");
+        let first = compile_twice(&source, "a.js");
         assert!(Arc::ptr_eq(&first, &compile(&source, "a.js")));
         let here = Kept::here();
         let has = |name| std::thread::scope(|s| s.spawn(|| here.has(&source, name, false)).join());
         assert!(has("a.js").unwrap() && !has("b.js").unwrap());
         assert!(!here.has(&source, "a.js", true));
-        assert!(!Arc::ptr_eq(&first, &compile(&source, "b.js")));
-        assert!(!Arc::ptr_eq(&first, &compile(&text(601), "a.js")));
+        assert!(!Arc::ptr_eq(&first, &compile_twice(&source, "b.js")));
+        assert!(!Arc::ptr_eq(&first, &compile_twice(&text(601), "a.js")));
         set_partition(Some("https://a.example"));
         assert!(Arc::ptr_eq(&first, &compile(&source, "a.js")));
         let module = |name| cached_module(&source, name, DebugInfoMode::Full, true).unwrap();
-        assert!(Arc::ptr_eq(&module("a.js"), &module("a.js")));
+        for name in ["a.js", "b.js"] {
+            assert!(!Arc::ptr_eq(&module(name), &module(name)));
+            assert!(Arc::ptr_eq(&module(name), &module(name)));
+        }
         assert!(!Arc::ptr_eq(&module("a.js"), &module("b.js")));
         set_partition(Some("https://b.example"));
-        let other = compile(&source, "a.js");
+        let other = compile_twice(&source, "a.js");
         assert!(!Arc::ptr_eq(&first, &other));
         assert!(Kept::here().has(&source, "a.js", false));
         set_partition(Some("https://a.example"));
@@ -243,9 +292,9 @@ mod tests {
     #[test]
     fn what_is_kept_is_bounded_and_the_last_used_stays() {
         set_partition(Some("https://a.example"));
-        let often = compile(&text(700), "often.js");
+        let often = compile_twice(&text(700), "often.js");
         for index in 0..20 {
-            compile(&text((1 << 20) + index), "large.js");
+            compile_twice(&text((1 << 20) + index), "large.js");
             assert!(Arc::ptr_eq(&often, &compile(&text(700), "often.js")));
         }
         with_cache(|cache| {
@@ -253,7 +302,12 @@ mod tests {
             let sizes = cache.entries.iter().map(|e| e.source.raw_bytes().len());
             assert_eq!(cache.bytes, sizes.sum::<usize>());
         });
-        compile(&text(100), "short.js");
+        with_cache(|cache| assert!(cache.noted.is_empty()));
+        for index in 0..NOTED + 10 {
+            compile(&text(600), &index.to_string());
+        }
+        with_cache(|cache| assert_eq!(cache.noted.len(), NOTED));
+        compile_twice(&text(100), "short.js");
         assert!(script(&text(100), "short.js").is_none());
         set_partition(None);
     }
