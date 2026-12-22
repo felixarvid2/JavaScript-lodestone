@@ -708,14 +708,11 @@ fn this_view(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
     }
 }
 
-/// The view's byte length, or a `TypeError` when it is out of bounds.
-fn view_length(cx: &mut Cx<'_>, object: ObjectId) -> Result<usize, Throw> {
-    let (view, store) = typed::view(cx.heap, object);
-    let buffer = typed::buffer(cx.heap, store);
-    match view.current_length(buffer.len(), buffer.detached, 1) {
-        Some(length) => Ok(length),
-        None => Err(error::type_error(cx, "ArrayBuffer is detached or resized")),
-    }
+/// The view's byte length; `None` when it is out of bounds.
+fn view_length(heap: &crate::heap::Heap, object: ObjectId) -> Option<usize> {
+    let (view, store) = typed::view(heap, object);
+    let buffer = typed::buffer(heap, store);
+    view.current_length(buffer.len(), buffer.detached, 1)
 }
 
 /// The `get`/`set` methods' `this` (QuickJS's `JS_GetOpaque2`).
@@ -732,16 +729,22 @@ pub(super) fn data_view_buffer(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
     Ok(cx.heap.internal_slot(object, 0))
 }
 
+/// `get DataView.prototype.byteLength`: +0 when the view is out of bounds
+/// (its buffer detached or shrunk), as for a typed array.
 pub(super) fn data_view_byte_length(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_view(cx, &site)?;
-    view_length(cx, object).map(|length| Value::number(length as f64))
+    let length = view_length(cx.heap, object).unwrap_or(0);
+    Ok(Value::number(length as f64))
 }
 
+/// `get DataView.prototype.byteOffset`, likewise.
 pub(super) fn data_view_byte_offset(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_view(cx, &site)?;
-    view_length(cx, object)?;
-    let (view, _) = typed::view(cx.heap, object);
-    Ok(Value::number(view.byte_offset as f64))
+    let offset = match view_length(cx.heap, object) {
+        Some(_) => typed::view(cx.heap, object).0.byte_offset,
+        None => 0,
+    };
+    Ok(Value::number(offset as f64))
 }
 
 /// `GetViewValue(view, requestIndex, isLittleEndian, type)`.
@@ -753,7 +756,9 @@ fn get_value(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
     let little = ops::to_boolean(cx.heap, little);
     let size = kind.size();
     // IsViewOutOfBounds, then the index against the view's length.
-    let length = view_length(cx, object)?;
+    let Some(length) = view_length(cx.heap, object) else {
+        return Err(error::type_error(cx, "ArrayBuffer is detached or resized"));
+    };
     if index + size as u64 > length as u64 {
         return Err(error::range_error(cx, "out of bound"));
     }
@@ -777,7 +782,9 @@ fn set_value(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
     let little = ops::to_boolean(cx.heap, little);
     let size = kind.size();
     // IsViewOutOfBounds, then the index against the view's length.
-    let length = view_length(cx, object)?;
+    let Some(length) = view_length(cx.heap, object) else {
+        return Err(error::type_error(cx, "ArrayBuffer is detached or resized"));
+    };
     if index + size as u64 > length as u64 {
         return Err(error::range_error(cx, "out of bound"));
     }

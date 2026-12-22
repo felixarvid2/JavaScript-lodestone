@@ -20,8 +20,8 @@ use quickjs_oxide::engine::api::core::{
 };
 use serde_json::{Value as Json, json};
 
+// `$262` is the engine's own (`Context::install_test262_host`).
 const PRELUDE: &str = r#"
-var $262 = {global:globalThis, evalScript: (0,eval)};
 let __lode262done = 0;
 function print(s) {
   if(s === 'Test262:AsyncTestComplete') __lode262done = __lode262done === 0 ? 1 : -1;
@@ -139,7 +139,10 @@ impl Case {
         // `Atomics.wait` throws here, as on Lodestone's main thread (and Boa's
         // default, which the reference host uses).
         let _ = runtime.set_can_block(false);
-        let context = runtime.context();
+        let mut context = runtime.context();
+        context
+            .install_test262_host()
+            .expect("the heap accommodates `$262`");
         Case {
             runtime,
             context,
@@ -409,6 +412,15 @@ mod tests {
         let missing = json!({"module": true, "source": "import './nope.js'",
             "phase": "resolution", "type": "TypeError"});
         assert_eq!(request(missing), Ok(()));
+    }
+
+    #[test]
+    fn detach_array_buffer_empties_views() {
+        let source = "const b = new ArrayBuffer(8), v = new DataView(b, 4), t = new Int8Array(b);
+            $262.detachArrayBuffer(b);
+            if (b.byteLength !== 0 || v.byteLength !== 0 || v.byteOffset !== 0 || t.length !== 0)
+                throw new Error('still attached')";
+        assert_eq!(request(json!({"source": source})), Ok(()));
     }
 
     #[test]
