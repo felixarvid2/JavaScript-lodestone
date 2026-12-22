@@ -85,6 +85,9 @@ pub struct SourceTextUtf16Units<'a> {
 /// The most units read without the String length check.
 const PLAIN_UNITS: usize = 1 << 28;
 
+/// The units [`plain_text`] takes at once.
+const ASCII_RUN: usize = 32;
+
 /// `units` as text, if they are well formed and there is room for it.
 fn plain_text(units: &[u16]) -> Option<String> {
     let ascii = units.iter().fold(0, |seen, &unit| seen | unit) < 0x80;
@@ -95,10 +98,21 @@ fn plain_text(units: &[u16]) -> Option<String> {
         return String::from_utf8(bytes).ok();
     }
     let mut text = String::from_utf8(bytes).ok()?;
-    for char in char::decode_utf16(units.iter().copied()) {
-        let char = char.ok()?;
+    let mut rest = units;
+    while !rest.is_empty() {
+        // Most of a text with some wide characters is ASCII all the same.
+        if let Some((run, after)) = rest.split_first_chunk::<ASCII_RUN>()
+            && run.iter().fold(0, |seen, &unit| seen | unit) < 0x80
+        {
+            text.try_reserve(ASCII_RUN).ok()?;
+            text.push_str(str::from_utf8(&run.map(|unit| unit as u8)).ok()?);
+            rest = after;
+            continue;
+        }
+        let char = char::decode_utf16(rest.iter().copied()).next()?.ok()?;
         text.try_reserve(char.len_utf8()).ok()?;
         text.push(char);
+        rest = &rest[char.len_utf16()..];
     }
     Some(text)
 }

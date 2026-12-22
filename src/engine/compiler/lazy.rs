@@ -411,8 +411,8 @@ pub(super) fn lazy_function(
     }))
 }
 
-/// Compiles a stub's function: a root whose only child it is.
-pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<UnlinkedFunction, Error> {
+/// Parses `lazy`'s function, the second function of its parser.
+fn parse_lazy(lazy: &LazyFunction, thorough: bool) -> Result<Parser<'_>, Error> {
     let shared = &lazy.shared;
     // A global keeps its place among the captures under a name no source
     // has.
@@ -438,6 +438,7 @@ pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<UnlinkedFunct
         Some(stub.parameters),
     )?;
     parser.lazy = Some(Rc::clone(shared));
+    parser.lookahead.get_mut().thorough = thorough;
     parser.whole_first = true;
     parser.functions[0].strict = stub.context.strict;
     match stub.kind {
@@ -478,6 +479,14 @@ pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<UnlinkedFunct
     for instruction in [Instruction::Undefined, Instruction::Return] {
         parser.emit_instruction(instruction)?;
     }
+    Ok(parser)
+}
+
+/// Compiles a stub's function: a root whose only child it is.
+pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<UnlinkedFunction, Error> {
+    let shared = &lazy.shared;
+    // The first parse can take a pattern for a literal.
+    let parser = parse_lazy(lazy, false).or_else(|_| parse_lazy(lazy, true))?;
     let mut tree = parser.into_tree(Some(&shared.source), shared.filename.clone())?;
     let function = &mut tree.functions[1];
     for (index, capture) in lazy.captures.iter().enumerate() {

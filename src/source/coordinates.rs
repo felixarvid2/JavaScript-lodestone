@@ -315,6 +315,21 @@ impl QuickJsLocatedOffsets<'_, '_> {
     }
 }
 
+/// How many of `bytes` are `counted`: in byte-wide sums, which the compiler
+/// turns into vectors sixteen wide instead of two.
+#[inline(always)]
+fn count_bytes(bytes: &[u8], counted: impl Fn(u8) -> bool) -> usize {
+    bytes
+        .chunks(255)
+        .map(|chunk| {
+            let sum = chunk
+                .iter()
+                .fold(0_u8, |sum, &byte| sum.wrapping_add(u8::from(counted(byte))));
+            usize::from(sum)
+        })
+        .sum()
+}
+
 /// Shared byte-level rule, including malformed UTF-8 and CR-only source.
 fn advance_position(
     mut position: LineColumn,
@@ -323,16 +338,15 @@ fn advance_position(
     let overflow = DebugMetadataError::LineOrColumnOverflow;
     let count = |counted: usize| u32::try_from(counted).map_err(|_| overflow);
     let mut last_line = bytes;
-    if let Some(newline) = bytes.iter().rposition(|&byte| byte == b'\n') {
-        let lines = bytes.iter().filter(|&&byte| byte == b'\n').count();
+    let lines = count_bytes(bytes, |byte| byte == b'\n');
+    if lines != 0
+        && let Some(newline) = bytes.iter().rposition(|&byte| byte == b'\n')
+    {
         position.line = position.line.checked_add(count(lines)?).ok_or(overflow)?;
         position.column = 0;
         last_line = &bytes[newline + 1..];
     }
-    let columns = last_line
-        .iter()
-        .filter(|&&byte| byte & 0xc0 != 0x80)
-        .count();
+    let columns = count_bytes(last_line, |byte| byte & 0xc0 != 0x80);
     position.column = position
         .column
         .checked_add(count(columns)?)

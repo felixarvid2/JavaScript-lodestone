@@ -353,11 +353,11 @@ impl<'s> Preparser<'s, '_> {
     }
 
     fn is(&self, punctuator: Punctuator) -> bool {
-        self.token.kind == TokenKind::Punctuator(punctuator)
+        matches!(self.token.kind, TokenKind::Punctuator(found) if found == punctuator)
     }
 
     fn is_keyword(&self, keyword: Keyword) -> bool {
-        self.token.kind == TokenKind::Keyword(keyword)
+        matches!(self.token.kind, TokenKind::Keyword(found) if found == keyword)
     }
 
     /// Whether the token is the plain identifier `text`.

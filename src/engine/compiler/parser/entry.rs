@@ -79,14 +79,27 @@ impl<'source> Parser<'source> {
         context: RootCompileContext,
         lazy: Option<Rc<LazySource>>,
     ) -> Result<FunctionTree<'source>, Error> {
-        let mut parser = Self::root(source, source_text, context, None)?;
-        parser.lazy = lazy;
-        if parser.module.is_some() {
-            parser.parse_module_body()?;
-        } else {
-            parser.parse_script_body()?;
+        let mut parser = Self::root(source, source_text, context.clone(), None)?;
+        parser.lazy = lazy.clone();
+        if let Err(error) = parser.parse_body() {
+            if !parser.lookahead.get_mut().guessed.get() {
+                return Err(error);
+            }
+            // Perhaps a pattern was taken for a literal.
+            parser = Self::root(source, source_text, context, None)?;
+            parser.lazy = lazy;
+            parser.lookahead.get_mut().thorough = true;
+            parser.parse_body()?;
         }
         parser.into_tree(source_text, filename)
+    }
+
+    fn parse_body(&mut self) -> Result<(), Error> {
+        if self.module.is_some() {
+            self.parse_module_body()
+        } else {
+            self.parse_script_body()
+        }
     }
 
     /// A parser at the start of a root's body, or at `start` in it.
