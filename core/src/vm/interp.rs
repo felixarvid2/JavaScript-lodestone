@@ -3172,7 +3172,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
 
                     Opcode::DirectEval => {
                         let frame = current_frame!();
-                        super::environment::direct_eval(cx, &frame, unit, *insn, pc - 1)
+                        super::environment::direct_eval(cx, &frame, unit, *insn, pc)
                             // The instruction stands for the call after it.
                             .map(|evaluated| pc += usize::from(evaluated))
                     }
@@ -3360,12 +3360,14 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                 regs = window!();
                 continue 'dispatch;
             };
+            // The helpers take the next instruction: the loop would keep this
+            // one's index in a stack slot for every instruction it runs.
             // Place the fault before unwinding removes any backtrace frames.
-            error::place_frame(cx, thrown, unit, (pc - 1) as u32);
+            error::place_frame(cx, thrown, unit, pc as u32);
             if cx.heap.vm.interrupted {
                 return Err(unwind_uncatchable(cx, thrown));
             }
-            break 'restore unwind_catchable(cx, thrown, pc - 1)?;
+            break 'restore unwind_catchable(cx, thrown, pc)?;
         };
         load_frame!();
         cx.heap.vm.registers[resume.dst as usize] = resume.value;
@@ -3376,10 +3378,12 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
 
 /// Handler search is cold. No allocation occurs while frames are popped;
 /// the shared continuation restores the handler's roots before writing its value.
+/// `next` is the instruction after the one that threw.
 #[cold]
 #[inline(never)]
-fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut at: usize) -> Result<Resume, Throw> {
+fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut next: usize) -> Result<Resume, Throw> {
     loop {
+        let at = next - 1;
         let frame = top_frame(&cx.heap.vm.frames);
         let unit = cx.unit(frame.unit);
         if let Some(handler) = unit
@@ -3400,7 +3404,7 @@ fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut at: usize) -> Result<Res
         let caller = top_frame(&cx.heap.vm.frames);
         let caller_unit = cx.unit(caller.unit);
         raise_top(cx, frame_end(&caller, &caller_unit));
-        at = done.return_pc as usize - 1;
+        next = done.return_pc as usize;
     }
 }
 
