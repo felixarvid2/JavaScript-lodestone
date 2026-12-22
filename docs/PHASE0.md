@@ -8,8 +8,8 @@ Lodestones lagningar, byggd som i `lode-js`. Hur mätningarna görs står i
 
 **Valet av quickjs-oxide håller.** Mot Boa kör motorn de flesta beräkningar 4–12 gånger snabbare,
 kompilerar skript som en sida gör 5 gånger snabbare och startar en sidkontext på en tredjedel av tiden.
-Grind 1 är inte godkänd än: två delresultat i Octane ligger under 4x, och på livesajterna är bara hela
-processens tid mätt, inte motorns egen.
+Grind 1 var inte godkänd då ([GATE1.md](GATE1.md) har läget efter det): två delresultat i Octane
+ligger under 4x, och på livesajterna är bara hela processens tid mätt, inte motorns egen.
 
 ## Kraven i grind 1
 
@@ -123,8 +123,8 @@ skripten 0,50–0,79 s hos oss och 1,5–3,1 s med Boa, alltså 1,9–5,2 gånge
   `import defer` och `import source`, `Array.fromAsync`, `Atomics.waitAsync`, `Iterator.zip` med
   flera. Kvar av test262 är nästan bara `Temporal`, `Intl` och förslag på tidigt stadium.
 - **Fasaden** i `lodestone/boa` har Boas API. `lode-js` går igenom sina 784 egna tester och 81
-  integrationstester på vår motor. Ändringen i Lodestone ligger som en patch i `lodestone/port`;
-  Lodestones eget repo är orört.
+  integrationstester på vår motor. Ändringen i Lodestone låg som en patch i `lodestone/port` tills
+  den gick in där.
 - **Lat kompilering.** Funktioner kompileras vid första anropet. Bindningarnas skript kompileras när
   Lodestone byggs och laddas färdiga.
 - **Robusthet.** Djup nästling, minnestak och avbrott testas i `tests/hostile_scripts.rs`. Långa

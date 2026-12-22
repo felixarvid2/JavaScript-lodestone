@@ -160,19 +160,24 @@ def octane(args, out):
         script = work / f"{program}.js"
         parts = [(source / f"{n}.js").read_text("utf-8") for n in ["base", *OCTANE[program]]]
         script.write_text("\n;\n".join(parts) + OCTANE_RUN, "utf-8")
-        for engine in ENGINES:
-            for _ in range(reps):
-                progress("octane", program, engine)
-                result = measure(engine, "script", script, timeout=60)
-                if not result["ok"]:
-                    errors.append((program, engine, result["error"]))
-                    break
-                for line in result["out"].splitlines():
-                    if "=" in line.split("!")[0]:
-                        name, score = line.split("=", 1)
-                        scores.setdefault(name, {}).setdefault(engine, []).append(float(score))
-                    else:
-                        errors.append((program, engine, line))
+        # The engines take turns, so that a machine that slows down meanwhile slows them all.
+        failed = set()
+        for engine in list(ENGINES) * reps:
+            if engine in failed:
+                continue
+            progress("octane", program, engine)
+            result = measure(engine, "script", script)
+            if not result["ok"]:
+                errors.append((program, engine, result["error"]))
+                failed.add(engine)
+                continue
+            for line in result["out"].splitlines():
+                if "=" in line.split("!")[0]:
+                    name, score = line.split("=", 1)
+                    scores.setdefault(name, {}).setdefault(engine, []).append(float(score))
+                else:
+                    errors.append((program, engine, line))
+                    failed.add(engine)
     rows = []
     for name, by_engine in scores.items():
         med = {e: statistics.median(v) for e, v in by_engine.items()}
