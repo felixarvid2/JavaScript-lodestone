@@ -67,3 +67,7 @@ QUICKJS-SPEC-102	9.1.1.4.1 HasBinding, 9.1.1.2.1 HasBinding (global and Object E
 QUICKJS-SPEC-103	13.10.1 Relational Operators (PrivateIdentifier in), 7.3.31 PrivateElementFind	#m in o for a method, before the class has made its brand (in a computed key), throws instead of giving false	-
 QUICKJS-SPEC-104	15.3 Arrow Function Definitions (ArrowFormalParameters[?Yield, ?Await])	in async code, an arrow in another arrow's parameters may bind await	test/staging/sm/async-functions/await-in-arrow-parameters.js
 QUICKJS-SPEC-105	14.2.2 Runtime Semantics: Evaluation of Block (a new Declarative Environment Record each time)	a let in a block left through catch or finally keeps its captured cell when the block is entered again	-
+QUICKJS-SPEC-106	14.15.3 TryStatement Evaluation (TryStatement : try Block Catch Finally)	a finally does not run when the catch parameter pattern throws	-
+QUICKJS-SPEC-107	9.1.1.2.10 WithBaseObject; 13.3.6.2 EvaluateCall; 13.3.9 Optional Chains	a call through with from a direct eval or an eval-made closure gets no receiver, and an optional one is refused as inconsistent stack size	-
+QUICKJS-SPEC-108	13.15.2 AssignmentExpression Evaluation (the reference is resolved first), 9.1.1.2.5 SetMutableBinding	an assignment in a direct eval under with resolves its target after the right side, so a property the right side deletes is not set again	-
+QUICKJS-SPEC-109	13.2.8.6 Runtime Semantics: Evaluation of TemplateLiteral (ToString of each substitution)	template substitutions are converted only after all of them are evaluated	-
