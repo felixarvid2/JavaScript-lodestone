@@ -78,6 +78,7 @@ use crate::engine::compiler::names::NameId;
 use crate::engine::compiler::names::NameTable;
 use crate::engine::compiler::parser::builder::FunctionBuilder;
 use crate::source::SourceOffset;
+use oxide_core::FxHashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine::compiler) enum StatementCompletion {
@@ -327,6 +328,21 @@ pub(in crate::engine::compiler) struct Parser<'source> {
     /// Whether the root's own functions are compiled at once: the one of a
     /// `Function` constructor, and one that was a stub.
     pub(in crate::engine::compiler) whole_first: bool,
+    pub(in crate::engine::compiler) block_functions: BlockFunctions,
+}
+
+/// Functions declared in blocks of a sloppy script or of `eval` code. Annex B
+/// gives each a `var` of its name too, unless that would conflict with a
+/// lexical declaration, which may come later (B.3.3.2, B.3.3.3). A name that
+/// turns out to is noted, and the source is parsed again.
+#[derive(Default)]
+pub(in crate::engine::compiler) struct BlockFunctions {
+    /// The names that got a `var`.
+    pub(in crate::engine::compiler) hoisted: FxHashSet<NameId>,
+    /// Those of them that a lexical declaration has too.
+    pub(in crate::engine::compiler) conflicts: FxHashSet<String>,
+    /// The names that get none, from the parses before this one.
+    pub(in crate::engine::compiler) kept: FxHashSet<String>,
 }
 
 #[derive(Clone)]

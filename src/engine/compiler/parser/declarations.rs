@@ -520,8 +520,15 @@ impl<'source> Parser<'source> {
             return Ok(());
         }
 
+        let block_function =
+            (is_global || is_eval_body) && self.block_functions.hoisted.contains(&name);
+        if block_function {
+            let text = self.names.name(name).into();
+            self.block_functions.conflicts.insert(text);
+        }
         let function = &mut self.functions[self.current_function];
         if is_eval_body
+            && !block_function
             && (function
                 .eval_declarations
                 .iter()
@@ -1007,6 +1014,9 @@ impl<'source> Parser<'source> {
         }
 
         let annex_binding = if prepared.create_annex_binding {
+            if self.current_function == 0 {
+                self.block_functions.hoisted.insert(name);
+            }
             Some(self.ensure_annex_b_binding(name, declaration_span)?)
         } else {
             None
@@ -1076,6 +1086,12 @@ impl<'source> Parser<'source> {
     ) -> bool {
         let function = self.current_ir();
         if function.strict {
+            return false;
+        }
+        if self.current_function == 0
+            && !self.block_functions.kept.is_empty()
+            && self.block_functions.kept.contains(self.names.name(name))
+        {
             return false;
         }
         if (matches!(function.kind, FunctionKind::Ordinary | FunctionKind::Method)

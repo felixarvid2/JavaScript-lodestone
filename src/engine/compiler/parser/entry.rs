@@ -23,6 +23,7 @@ use crate::engine::compiler::model::ir::function::SuperCapabilities;
 use crate::engine::compiler::module;
 use crate::engine::compiler::names::NameTable;
 use crate::engine::compiler::parser::builder::FunctionBuilder;
+use crate::engine::compiler::parser::context::BlockFunctions;
 use crate::engine::compiler::parser::context::InMode;
 use crate::engine::compiler::parser::context::ModuleDeclarationExport;
 use crate::engine::compiler::parser::context::Parser;
@@ -79,19 +80,29 @@ impl<'source> Parser<'source> {
         context: RootCompileContext,
         lazy: Option<Rc<LazySource>>,
     ) -> Result<FunctionTree<'source>, Error> {
-        let mut parser = Self::root(source, source_text, context.clone(), None)?;
-        parser.lazy = lazy.clone();
-        if let Err(error) = parser.parse_body() {
-            if !parser.lookahead.get_mut().guessed.get() {
-                return Err(error);
+        let mut thorough = false;
+        let mut block_functions = BlockFunctions::default();
+        loop {
+            let mut parser = Self::root(source, source_text, context.clone(), None)?;
+            parser.lazy = lazy.clone();
+            parser.lookahead.get_mut().thorough = thorough;
+            parser.block_functions.kept = block_functions.kept.clone();
+            let result = parser.parse_body();
+            if !parser.block_functions.conflicts.is_empty() {
+                // Each round finds names no earlier one did.
+                let conflicts = core::mem::take(&mut parser.block_functions.conflicts);
+                block_functions.kept.extend(conflicts);
+                continue;
             }
-            // Perhaps a pattern was taken for a literal.
-            parser = Self::root(source, source_text, context, None)?;
-            parser.lazy = lazy;
-            parser.lookahead.get_mut().thorough = true;
-            parser.parse_body()?;
+            match result {
+                Ok(()) => return parser.into_tree(source_text, filename),
+                // Perhaps a pattern was taken for a literal.
+                Err(_) if !thorough && parser.lookahead.get_mut().guessed.get() => {
+                    thorough = true;
+                }
+                Err(error) => return Err(error),
+            }
         }
-        parser.into_tree(source_text, filename)
     }
 
     fn parse_body(&mut self) -> Result<(), Error> {
@@ -265,6 +276,7 @@ impl<'source> Parser<'source> {
             stack_guard: crate::engine::compiler::stack_guard::ParserStackGuard::new(),
             lazy: None,
             whole_first: function_constructor,
+            block_functions: Default::default(),
             module: is_module.then(module::IrModule::default),
             module_declaration_export: ModuleDeclarationExport::None,
             module_declaration_export_target: None,

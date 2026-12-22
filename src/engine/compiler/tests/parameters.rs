@@ -501,6 +501,7 @@ fn parameter_assignment_prescan_retains_quickjs_bits_at_the_depth_bound() {
         stack_guard: crate::engine::compiler::stack_guard::ParserStackGuard::new(),
         lazy: None,
         whole_first: false,
+        block_functions: Default::default(),
     };
 
     assert_eq!(parser.parenthesized_parameter_has_assignment(), Some(true));
@@ -562,6 +563,7 @@ fn lookahead_test_parser(source: &str) -> Parser<'_> {
         stack_guard: crate::engine::compiler::stack_guard::ParserStackGuard::new(),
         lazy: None,
         whole_first: false,
+        block_functions: Default::default(),
     }
 }
 
