@@ -2918,3 +2918,47 @@ mod array_slice_large {
         );
     }
 }
+
+#[test]
+fn a_call_as_an_assignment_target_throws_when_it_runs() {
+    let (_, context) = runtime();
+    let source = "var log = '';
+        function f() { log += 'f'; }
+        function rhs() { log += 'r'; }
+        for (const run of [() => { f() = rhs(); }, () => { f() += rhs(); }, () => { (f()) = 1; },
+                           () => { f()++; }, () => { --f(); }, () => { for (f() in {a: 1}) rhs(); },
+                           () => { for (f() of [1]) rhs(); }]) {
+            try { run(); } catch (e) { log += e instanceof ReferenceError ? '!' : '?'; }
+        }
+        log";
+    assert_eq!(
+        context.eval(source).unwrap(),
+        Value::String(JsString::from_static("f!f!f!f!f!f!f!"))
+    );
+    // Only a call, only in sloppy code, and not with a logical operator.
+    for source in [
+        "'use strict'; f() = 1",
+        "a && f() = 1",
+        "-f() = 1",
+        "new f() = 1",
+        "f() ||= 1",
+        "[f()] = []",
+        "f`` = 1",
+    ] {
+        assert!(context.compile(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn await_stays_reserved_in_nested_arrow_parameters() {
+    let (_, context) = runtime();
+    for source in [
+        "async (a = (b = await/r/g) => {}) => {}",
+        "async x => (a = (b = await/r/g) => {}) => {}",
+        "async function z() { (a = (b = await/r/g) => {}) => {} }",
+        "function z() { async (a = (b = await/r/g) => {}) => {} }",
+    ] {
+        assert!(context.compile(source).is_err(), "{source}");
+    }
+    assert!(context.compile("async (a = x => await) => {}").is_ok());
+}

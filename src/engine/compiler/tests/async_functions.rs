@@ -650,7 +650,6 @@ fn await_arrow_like_sequences_keep_async_diagnostic_precedence() {
 fn async_object_method_contextual_boundaries_match_quickjs() {
     for source in [
         "({ async method(){ return await 1; } });",
-        "({ async ['computed'](value = (nested = (await) => await) => nested){ return await value; } });",
         "({ async await(){ return 1; }, async yield(){ return 2; } });",
         "({ async/*\u{2028}*/method(){ return 1; } });",
         "({ async/*\u{2029}*/method(){ return 1; } });",
@@ -755,13 +754,7 @@ fn async_arrow_lexical_context_matches_quickjs_token_timing() {
         "function* outer(){ return async () => yield; }",
         "function* outer(){ return async (value = (yield) => yield) => value; }",
         "function* outer(){ return async (value = (nested = (yield) => yield) => nested) => value; }",
-        "async function outer(){ return (value = (await) => await) => value; }",
-        "async function outer(){ return async (value = (nested = (await) => await) => nested) => value; }",
-        "class C { static { (value = (await) => await) => value; } }",
-        "class C { static { async (value = (nested = (await) => await) => nested) => value; } }",
         "function* outer(){ return (value = (nested = async yield => 1) => nested) => value; }",
-        "async function outer(){ return (value = (nested = async await => 1) => nested) => value; }",
-        "class C { static { (value = (nested = async await => 1) => nested) => value; } }",
         "async\nvalue => value",
     ] {
         compile_unlinked_script(source)
@@ -782,6 +775,36 @@ fn async_arrow_lexical_context_matches_quickjs_token_timing() {
     assert_eq!(newline_arrow.source.span.start.byte_offset, "async\n".len());
 
     for (source, message) in [
+        // `await` stays reserved in the parameters of an arrow nested in the
+        // parameters of another one; QuickJS allows these.
+        (
+            "async function outer(){ return (value = (await) => await) => value; }",
+            "missing formal parameter",
+        ),
+        (
+            "async function outer(){ return async (value = (nested = (await) => await) => nested) => value; }",
+            "missing formal parameter",
+        ),
+        (
+            "class C { static { (value = (await) => await) => value; } }",
+            "missing formal parameter",
+        ),
+        (
+            "class C { static { async (value = (nested = (await) => await) => nested) => value; } }",
+            "missing formal parameter",
+        ),
+        (
+            "({ async ['computed'](value = (nested = (await) => await) => nested){} });",
+            "missing formal parameter",
+        ),
+        (
+            "async function outer(){ return (value = (nested = async await => 1) => nested) => value; }",
+            "expecting ','",
+        ),
+        (
+            "class C { static { (value = (nested = async await => 1) => nested) => value; } }",
+            "expecting ','",
+        ),
         (
             "const arrow = async (await) => 42;",
             "missing formal parameter",

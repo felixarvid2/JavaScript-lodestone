@@ -146,7 +146,8 @@ BigInt decrement outside `int64`, a bound function's prototype and
 `toString`, the order of `Object.defineProperties`, the Proxy invariants and
 traps, the Promise combinators, the Atomics, `ArrayBuffer`, `DataView` and
 typed-array check orders, spread and `for await` iterator handling, the
-iterator helpers, the async generator driver, `Error.prototype.stack` as an
+iterator helpers, the async generator driver, `await` in the parameters of
+nested arrows, `Error.prototype.stack` as an
 accessor, for-in over keys added during
 the loop, global declaration instantiation, `Math.sumPrecise`,
 `BigInt.asIntN`/`asUintN`, and the RegExp and String protocols.
@@ -165,6 +166,12 @@ error message text and `stack`, the printer, the creation order of the
 intrinsics' properties, the sort comparator's call sequence, for-in order
 within its constraints, NaN bit patterns and resource limits (argument
 counts, string length, nesting and recursion depths).
+
+Two parser rules that are not departures: in sloppy code a call as the target
+of `=`, `op=`, `++`, `--` or `for`-`in`/`of` (Annex B's web-compatible rule)
+throws a `ReferenceError` when it runs; with `&&=`, `||=`, `??=`, in patterns
+and in strict code it stays an early `SyntaxError`, as QuickJS has it
+everywhere.
 
 ## Error stacks
 

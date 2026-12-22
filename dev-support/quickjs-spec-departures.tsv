@@ -55,3 +55,4 @@ QUICKJS-SPEC-100	15.1.5 Static Semantics: ExpectedArgumentCount	a rest element t
 QUICKJS-SPEC-101	19.2.1.3 EvalDeclarationInstantiation, the VarDeclaredNames step (bindingExists)	a var a direct eval declares again is reset to undefined when the first eval made it	-
 QUICKJS-SPEC-102	9.1.1.4.1 HasBinding, 9.1.1.2.1 HasBinding (global and Object Environment Records), 6.2.5.5 GetValue	a direct eval reads a name no binding has as undefined, instead of throwing a ReferenceError, when the global object's prototype is a Proxy	-
 QUICKJS-SPEC-103	13.10.1 Relational Operators (PrivateIdentifier in), 7.3.31 PrivateElementFind	#m in o for a method, before the class has made its brand (in a computed key), throws instead of giving false	-
+QUICKJS-SPEC-104	15.3 Arrow Function Definitions (ArrowFormalParameters[?Yield, ?Await])	in async code, an arrow in another arrow's parameters may bind await	test/staging/sm/async-functions/await-in-arrow-parameters.js
