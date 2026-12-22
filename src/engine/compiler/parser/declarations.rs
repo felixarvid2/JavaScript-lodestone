@@ -1088,6 +1088,12 @@ impl<'source> Parser<'source> {
             return false;
         }
 
+        if matches!(function.kind, FunctionKind::Eval(_))
+            && self.eval_caller_lexical_blocks_annex_b(name)
+        {
+            return false;
+        }
+
         let mut scope = function.context.current_scope;
         loop {
             if let Some(binding) = function.binding_in_scope(scope, name)
@@ -1128,6 +1134,29 @@ impl<'source> Parser<'source> {
             scope = parent;
         }
         true
+    }
+
+    /// Whether a lexical binding of the direct `eval`'s caller, between the
+    /// `eval` and its variable scope, has the name: a function in a block of
+    /// the `eval` code then gets no `var` binding (B.3.3.3), and there is no
+    /// error. The caller's bindings are listed innermost first.
+    fn eval_caller_lexical_blocks_annex_b(&self, name: NameId) -> bool {
+        let object = match self.current_eval_declaration_mode() {
+            Ok(EvalDeclarationMode::Dynamic(EvalVariableSource::Closure(index))) => {
+                usize::from(index)
+            }
+            Ok(EvalDeclarationMode::Global) => usize::MAX,
+            _ => return false,
+        };
+        self.current_ir()
+            .external_bindings
+            .iter()
+            .take(object)
+            .any(|binding| {
+                binding.is_lexical
+                    && !binding.is_catch_parameter
+                    && binding.name.to_utf8_lossy() == self.names.name(name)
+            })
     }
 
     pub(in crate::engine::compiler) fn register_scoped_function_binding(
