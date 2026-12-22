@@ -64,6 +64,11 @@ pub(in crate::engine::compiler) struct LookaheadCache<'source> {
         Option<(usize, LexContext, Option<ParenthesizedParameterScan>)>,
     pub(in crate::engine::compiler) iteration_hint:
         Option<(usize, LexContext, Option<ForIterationKind>)>,
+    /// Whether to read every literal to its end before deciding that it is
+    /// not an assignment pattern: set for a parse after one that failed.
+    pub(in crate::engine::compiler) thorough: bool,
+    /// Whether a literal was taken for one at its first unlikely token.
+    pub(in crate::engine::compiler) guessed: Cell<bool>,
     /// Empty delimiter stacks for the next probes; see [`DelimiterStack`].
     delimiter_stacks: Vec<Vec<ForHeadDelimiter>>,
 }

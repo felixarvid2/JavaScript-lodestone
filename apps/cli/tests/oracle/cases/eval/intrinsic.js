@@ -98,6 +98,19 @@
 
     return observations.join("\n");
 })()
+// case: a global Proxy prototype leaves a missing binding unresolvable
+(function () {
+    var originalPrototype = Object.getPrototypeOf(globalThis);
+    Object.setPrototypeOf(globalThis, new Proxy({}, {}));
+    var observation;
+    try {
+        observation = "value:" + String(eval("proxyEvalMissing"));
+    } catch (error) {
+        observation = error.name;
+    }
+    Object.setPrototypeOf(globalThis, originalPrototype);
+    return observation;
+})()
 // case: global Proxy binding internal methods
 (function () {
     var originalPrototype = Object.getPrototypeOf(globalThis);
@@ -147,11 +160,14 @@
 
     proxy = new Proxy({}, {});
     Object.setPrototypeOf(globalThis, proxy);
-    value = eval("proxyEvalMissing");
+    value = eval("typeof proxyEvalMissing");
     restore();
-    observations.push("missing=" + String(value));
+    observations.push("missing=" + value);
 
     proxy = new Proxy({}, {
+        has: function (target, key) {
+            return key === "proxyEvalThrowingRead";
+        },
         get: function () {
             throw 19;
         }

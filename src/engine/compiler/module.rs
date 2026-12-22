@@ -15,6 +15,7 @@ use crate::engine::compiler::lexer::Keyword;
 use crate::engine::compiler::lexer::LexicalGoal;
 use crate::engine::compiler::lexer::Punctuator;
 use crate::engine::compiler::lexer::Span;
+use crate::engine::compiler::lexer::Token;
 use crate::engine::compiler::lexer::TokenKind;
 use crate::engine::compiler::model::bindings::BindingKind;
 use crate::engine::compiler::model::bindings::BindingStorage;
@@ -33,6 +34,7 @@ use crate::engine::compiler::parser::diagnostics::lex_error;
 use crate::engine::value::JsString;
 use crate::engine::value::PrimitiveValue as Value;
 use oxide_core::FxHashMap;
+use oxide_core::vm::module::ImportPhase;
 
 use crate::engine::code::module::{
     MODULE_DEFAULT_BINDING_NAME, MODULE_IMPORT_META_BINDING_NAME, ModuleExport, ModuleExportTarget,
@@ -182,6 +184,7 @@ impl IrModule {
 
 impl<'source> Parser<'source> {
     pub(super) fn parse_module_body(&mut self) -> Result<(), Error> {
+        let body_scope = self.current_ir().context.current_scope;
         while !self.at_eof() {
             if matches!(self.current().kind, TokenKind::Keyword(Keyword::Export)) {
                 self.parse_module_export()?;
@@ -196,6 +199,7 @@ impl<'source> Parser<'source> {
                 )?;
             }
         }
+        self.close_using_scope(body_scope)?;
         self.emit_instruction(Instruction::Undefined)?;
         self.emit_instruction(Instruction::Return)?;
         Ok(())
@@ -248,11 +252,63 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
+    /// The token kinds after the current one, by non-committing lookahead.
+    fn two_tokens_ahead(&self) -> Result<[Token<'source>; 2], Error> {
+        let mut lexer = self.lexer.clone();
+        lexer.seek(self.current().span.end);
+        let first = self
+            .probe_token(&mut lexer, LexicalGoal::Div)
+            .map_err(lex_error)?;
+        let second = self
+            .probe_token(&mut lexer, LexicalGoal::Div)
+            .map_err(lex_error)?;
+        Ok([first, second])
+    }
+
+    /// The phase of the import declaration at the token after `import`,
+    /// consuming a `defer` or `source` that names it: `defer` before `*`,
+    /// and `source` before a binding and its `from`.
+    fn parse_import_phase(&mut self) -> Result<ImportPhase, Error> {
+        let is_from = |token: &Token<'source>| match &token.kind {
+            TokenKind::Identifier(identifier) => self.is_unescaped_name(identifier, "from"),
+            _ => false,
+        };
+        let phase = if self.is_contextual_keyword("defer") {
+            let [next, _] = self.two_tokens_ahead()?;
+            matches!(next.kind, TokenKind::Punctuator(Punctuator::Multiply))
+                .then_some(ImportPhase::Defer)
+        } else if self.is_contextual_keyword("source") {
+            let [next, after] = self.two_tokens_ahead()?;
+            (matches!(next.kind, TokenKind::Identifier(_)) && (!is_from(&next) || is_from(&after)))
+                .then_some(ImportPhase::Source)
+        } else {
+            None
+        };
+        if phase.is_some() {
+            self.advance()?;
+        }
+        Ok(phase.unwrap_or(ImportPhase::Evaluation))
+    }
+
     fn parse_module_import(&mut self) -> Result<(), Error> {
         self.advance()?;
 
         if matches!(self.current().kind, TokenKind::String(_)) {
-            self.parse_module_request()?;
+            self.parse_module_request(ImportPhase::Evaluation)?;
+            return self.consume_statement_terminator();
+        }
+
+        let phase = self.parse_import_phase()?;
+        if phase == ImportPhase::Source {
+            let (local_name, local_span) = self.module_binding_identifier()?;
+            let binding = self.register_module_import_binding(local_name, local_span, false)?;
+            let request = self.parse_module_from_clause(phase)?;
+            // Linking refuses the request before it reads the name.
+            self.module_ir_mut()?.imports.push(IrModuleImport {
+                request,
+                import_name: ModuleImportName::Namespace,
+                binding,
+            });
             return self.consume_statement_terminator();
         }
 
@@ -311,7 +367,7 @@ impl<'source> Parser<'source> {
         } else if parse_secondary_clause {
             return Err(self.syntax_here("default, namespace, or named imports expected"));
         }
-        let request_index = self.parse_module_from_clause()?;
+        let request_index = self.parse_module_from_clause(phase)?;
         let module = self.module_ir_mut()?;
         module.imports.extend(
             imports
@@ -341,18 +397,21 @@ impl<'source> Parser<'source> {
 
     fn parse_module_from_clause(
         &mut self,
+        phase: ImportPhase,
     ) -> Result<crate::engine::code::module::ModuleRequestIndex, Error> {
         if !self.is_contextual_keyword("from") {
             return Err(self.syntax_here("from clause expected"));
         }
         self.advance()?;
-        self.parse_module_request()
+        self.parse_module_request(phase)
     }
 
     fn parse_module_request(
         &mut self,
+        phase: ImportPhase,
     ) -> Result<crate::engine::code::module::ModuleRequestIndex, Error> {
         let mut request = self.parse_module_specifier()?;
+        request.phase = phase;
         request.attributes = self.parse_module_import_attributes()?;
         let has_closing_brace = matches!(request.attributes, ModuleImportAttributes::Present(_));
         let request = self.add_module_request(request)?;
@@ -372,6 +431,7 @@ impl<'source> Parser<'source> {
         Ok(ModuleRequest {
             specifier,
             attributes: ModuleImportAttributes::Absent,
+            phase: ImportPhase::Evaluation,
         })
     }
 
@@ -528,24 +588,33 @@ impl<'source> Parser<'source> {
     fn parse_module_export_clause(&mut self) -> Result<(), Error> {
         self.expect_punctuator(Punctuator::LeftBrace)?;
         let mut entries = Vec::new();
+        // A StringLiteral ModuleExportName names a binding of another module
+        // only: without `from` it is an early error (16.2.3.1).
+        let mut string_local = None;
         while !self.is_punctuator(Punctuator::RightBrace) {
-            let (local_name, local_span) = self.module_identifier_name()?;
+            let local_token = *self.current();
+            let (local_name, import_name) = if matches!(local_token.kind, TokenKind::String(_)) {
+                string_local.get_or_insert(local_token.span);
+                (None, self.module_export_name()?)
+            } else {
+                let (name, _) = self.module_identifier_name()?;
+                (Some(name), JsString::try_from_utf8(self.names.name(name))?)
+            };
             let export_name = if self.is_contextual_keyword("as") {
                 self.advance()?;
                 self.module_export_name()?
             } else {
-                JsString::try_from_utf8(self.names.name(local_name))?
+                import_name.clone()
             };
-            entries.push((local_name, export_name, local_span));
+            entries.push((local_name, import_name, export_name, local_token.span));
             if !self.consume_punctuator(Punctuator::Comma)? {
                 break;
             }
         }
         self.expect_punctuator(Punctuator::RightBrace)?;
         if self.is_contextual_keyword("from") {
-            let request = self.parse_module_from_clause()?;
-            for (import_name, export_name, span) in entries {
-                let import_name = JsString::try_from_utf8(self.names.name(import_name))?;
+            let request = self.parse_module_from_clause(ImportPhase::Evaluation)?;
+            for (_, import_name, export_name, span) in entries {
                 self.module_ir_mut()?.add_indirect_export(
                     export_name,
                     ModuleExportTarget::Indirect {
@@ -556,8 +625,13 @@ impl<'source> Parser<'source> {
                 )?;
             }
         } else {
+            if let Some(span) = string_local {
+                return Err(Error::syntax("identifier expected", span));
+            }
             let module = self.module_ir_mut()?;
-            for (local_name, export_name, span) in entries {
+            for (local_name, _, export_name, span) in entries {
+                let local_name = local_name
+                    .ok_or_else(|| Error::internal("local export lost its binding name"))?;
                 module.add_local_export(local_name, export_name, span)?;
             }
         }
@@ -568,11 +642,11 @@ impl<'source> Parser<'source> {
         self.expect_punctuator(Punctuator::Multiply)?;
         if self.is_contextual_keyword("as") {
             self.advance()?;
-            // Pinned QuickJS 2026-06-04 accepts IdentifierName here, including
-            // keywords, but deliberately does not accept a StringLiteral.
-            let (export_name, span) = self.module_identifier_name()?;
-            let request = self.parse_module_from_clause()?;
-            let export_name = JsString::try_from_utf8(self.names.name(export_name))?;
+            // A ModuleExportName; QuickJS rejects a StringLiteral here
+            // (QUICKJS-SPEC-050).
+            let span = self.current().span;
+            let export_name = self.module_export_name()?;
+            let request = self.parse_module_from_clause(ImportPhase::Evaluation)?;
             self.module_ir_mut()?.add_indirect_export(
                 export_name,
                 ModuleExportTarget::Indirect {
@@ -582,7 +656,7 @@ impl<'source> Parser<'source> {
                 span,
             )?;
         } else {
-            let request = self.parse_module_from_clause()?;
+            let request = self.parse_module_from_clause(ImportPhase::Evaluation)?;
             self.module_ir_mut()?
                 .star_exports
                 .push(ModuleStarExport { request });
@@ -663,7 +737,7 @@ impl<'source> Parser<'source> {
         Ok(name)
     }
 
-    fn is_contextual_keyword(&self, expected: &str) -> bool {
+    pub(super) fn is_contextual_keyword(&self, expected: &str) -> bool {
         matches!(
             &self.current().kind,
             TokenKind::Identifier(identifier)

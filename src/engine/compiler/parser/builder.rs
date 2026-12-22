@@ -396,10 +396,11 @@ mod tests {
         let mut builder = parsed_builder();
         builder.context.break_controls.push(BreakControlContext {
             kind: BreakControlKind::Loop,
-            label_name: None,
+            labels: Vec::new(),
             scope: builder.ir.body_scope,
             entry_depth: 0,
             drop_count: 0,
+            is_for_await: false,
             break_jumps: vec![0],
             continue_jumps: Vec::new(),
             finally_gosubs: Vec::new(),

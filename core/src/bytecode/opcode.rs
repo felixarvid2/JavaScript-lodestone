@@ -47,6 +47,9 @@ pub enum Format {
     AShortJump,
     /// `a` register, `imm` a register above the 8-bit window.
     AWide,
+    /// `a` destination, `b` callee, `c` argument count, `imm` an index into
+    /// the unit's eval environments, plus `EVAL_SPREAD`.
+    DirectEval,
 }
 
 macro_rules! opcodes {
@@ -493,9 +496,6 @@ opcodes! {
     /// `a = ToPropertyKey(b)` for the base `c` of a compound assignment: a
     /// `null` or `undefined` base throws first.
     ToPropertyKeyOf: ABC,
-    /// Puts the cell in `a` back in the TDZ (a lexical scope entered again):
-    /// closures already holding it see the new binding state.
-    ClearCell: A,
     /// `a = b + (b + 1) + … + (b + imm - 1)`, a chain of `+` from the left
     /// whose string concatenations join once; past the first two, the
     /// operands are primitive constants.
@@ -514,6 +514,56 @@ opcodes! {
     InitField: ABKey,
     /// Publishes the completed shape at the NewObjectLit instruction `imm`.
     FinishObjectLit: AInt,
+    /// `a` = whether object environment `b` has a binding for key `imm`;
+    /// `c` 1 for a `with` environment, which consults `Symbol.unscopables`.
+    HasBinding: ABKey,
+    /// `a` = whether binding `imm` of object environment `b` was deleted.
+    DeleteBinding: ABKey,
+    /// `a` = a fresh object without a prototype, for the variables a direct
+    /// `eval` declares.
+    NewVarObject: A,
+    /// Declares variable `imm` = `b` on variable object `a`; with `c` 1, only
+    /// when it does not exist yet.
+    DefineVar: ABKey,
+    /// A call written as a direct `eval`, before the ordinary call it stands
+    /// for: when callee `b` is `%eval%`, evaluates the first of the `c`
+    /// arguments from `b + 1` (or of the array in `b + 2`) in environment
+    /// `imm` of the unit, stores the result in `a` and skips that call.
+    DirectEval: DirectEval,
+    /// Throws the `SyntaxError` of a declaration of `imm` that conflicts
+    /// with a lexical one (a `var` in a direct `eval`).
+    ThrowRedeclaration: Key,
+    /// Explicit resource management, `imm` a [`dispose`] form over the
+    /// registers `a` and `b`.
+    Dispose: ABInt,
+    /// The start of a stub ([`UnitMetadata::lazy`](super::UnitMetadata)):
+    /// compiles the function, puts its unit in the stub's place and enters
+    /// it with the call's own window.
+    CompileLazy: None,
+    /// `ImportCall` for `import.defer(b, c)`.
+    ImportDefer: ABC,
+    /// `ImportCall` for `import.source(b, c)`.
+    ImportSource: ABC,
+    /// `a = b`, with an object or a symbol converted by `ToString`: a
+    /// template substitution that another follows.
+    ToTemplateString: AB,
+    /// Steps record `a` without reading the value: an array pattern's hole.
+    IterSkip: A,
+}
+
+/// The forms of [`Opcode::Dispose`].
+pub mod dispose {
+    /// `a` = a new disposal record.
+    pub const SCOPE: u32 = 0;
+    /// Adds `b` to record `a` as a `sync-dispose` resource.
+    pub const USE: u32 = 1;
+    /// Adds `b` to record `a` as an `async-dispose` resource.
+    pub const USE_ASYNC: u32 = 2;
+    /// Disposes of record `a` up to its next `Await`: the value to await to
+    /// `a`, whether there is one to `b`.
+    pub const NEXT: u32 = 3;
+    /// Merges the throw `a` into record `b`'s completion.
+    pub const FAIL: u32 = 4;
 }
 
 /// The flags of `CheckGlobalVar`, `DeclareGlobal` and `DefineGlobal`, in
@@ -530,6 +580,9 @@ pub mod global {
     /// declaration (CanDeclareGlobalFunction or CanDeclareGlobalVar).
     pub const DEFINABLE: u8 = 1 << 3;
 }
+
+/// `DirectEval`'s flag in `imm`: the arguments are the elements of one array.
+pub const EVAL_SPREAD: u32 = 1 << 16;
 
 /// The flags of `DefineMethod` and `DefineMethodComputed`.
 pub mod method {
@@ -553,6 +606,7 @@ impl Opcode {
                 | Opcode::Throw
                 | Opcode::ThrowConstAssign
                 | Opcode::ThrowReference
+                | Opcode::ThrowRedeclaration
                 | Opcode::ThrowInternal
         )
     }

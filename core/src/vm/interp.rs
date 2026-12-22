@@ -41,6 +41,9 @@ mod call_plan;
 enum Callee {
     Bytecode(ObjectId, BytecodeId),
     Native(Native),
+    /// A function of another realm: its call leaves the loop for one that
+    /// switches realms.
+    Foreign(u32),
     NotCallable,
 }
 
@@ -53,7 +56,9 @@ fn callee(heap: &Heap, value: Value) -> Callee {
         return Callee::NotCallable;
     }
     let record = heap.function_record(object);
-    if record.bytecode != NONE {
+    if record.realm != heap.realm {
+        Callee::Foreign(record.realm)
+    } else if record.bytecode != NONE {
         Callee::Bytecode(object, BytecodeId(record.bytecode))
     } else {
         match Native::from_index(record.native) {
@@ -331,12 +336,16 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             let flags = PropertyFlags::accessor(true, true);
             return property::define_accessor(cx, object, insn.key(), function, setter, flags);
         }
-        Opcode::NewSpill => (insn.a, new_spill(cx, insn.imm)?),
-        Opcode::ClearCell => {
-            let cell = cell(reg(cx, insn.a));
-            cx.heap.scope_set(cell, 0, 0, Value::EMPTY);
-            return Ok(());
+        Opcode::ToTemplateString => {
+            let value = reg(cx, insn.b);
+            let value = if value.as_object().is_some() || value.as_symbol().is_some() {
+                ops::to_string(cx, value)?
+            } else {
+                value
+            };
+            (insn.a, value)
         }
+        Opcode::NewSpill => (insn.a, new_spill(cx, insn.imm)?),
         Opcode::LoadSlot => {
             let spill = cell(reg(cx, insn.b));
             (insn.a, cx.heap.scope_get(spill, 0, insn.imm))
@@ -403,6 +412,10 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             let (array, index, source) = (reg(cx, insn.a), reg(cx, insn.b), reg(cx, insn.c));
             (insn.b, arguments::append_spread(cx, array, index, source)?)
         }
+        Opcode::HasBinding | Opcode::DeleteBinding | Opcode::NewVarObject | Opcode::DefineVar => {
+            return super::environment::environment_op(cx, frame, insn);
+        }
+        Opcode::Dispose => return super::dispose::dispose_op(cx, frame, insn),
         Opcode::ThrowInternal => {
             let message = property::key_text(cx.heap, insn.key());
             return Err(error::throw(cx, ErrorKind::Internal, &message));
@@ -446,7 +459,11 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
                 return Ok(());
             };
             let key = ops::to_property_key(cx, key)?;
-            return set_function_name(cx, function, key, "", false);
+            let mark = cx.heap.roots().mark();
+            cx.heap.roots().push(key.to_value());
+            let named = set_function_name(cx, function, key, "", false);
+            cx.heap.roots().truncate(mark);
+            return named;
         }
         Opcode::ThrowType => {
             let message = property::key_text(cx.heap, insn.key());
@@ -456,11 +473,25 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             let message = property::key_text(cx.heap, insn.key());
             return Err(error::throw(cx, ErrorKind::Reference, &message));
         }
-        Opcode::ImportCall => {
+        Opcode::ThrowRedeclaration => {
+            return Err(key_error(
+                cx,
+                ErrorKind::Syntax,
+                insn,
+                "redeclaration of '",
+                "'",
+            ));
+        }
+        Opcode::ImportCall | Opcode::ImportDefer | Opcode::ImportSource => {
             let (specifier, options) = (reg(cx, insn.b), reg(cx, insn.c));
+            let phase = match insn.op {
+                Opcode::ImportDefer => super::module::ImportPhase::Defer,
+                Opcode::ImportSource => super::module::ImportPhase::Source,
+                _ => super::module::ImportPhase::Evaluation,
+            };
             (
                 insn.a,
-                super::module::import(cx, frame.function, specifier, options)?,
+                super::module::import(cx, frame.function, specifier, options, phase)?,
             )
         }
         Opcode::ConcatN => {
@@ -501,6 +532,10 @@ pub(super) fn define_method(
 ) -> Result<(), Throw> {
     use crate::bytecode::opcode::method;
     let function_object = function.as_object().expect("a method closure");
+    // A computed key converted just now may be an atom nothing else holds,
+    // and naming the function allocates.
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(key.to_value());
     if cx.heap.object_kind(function_object) == ObjectKind::Function {
         cx.heap.function_record_mut(function_object).home_object = object.index();
     }
@@ -511,7 +546,10 @@ pub(super) fn define_method(
     } else {
         ""
     };
-    set_function_name(cx, function_object, key, prefix, true)?;
+    if let Err(throw) = set_function_name(cx, function_object, key, prefix, true) {
+        cx.heap.roots().truncate(mark);
+        return Err(throw);
+    }
     let enumerable = method_flags & method::ENUMERABLE != 0;
     let descriptor = if method_flags & method::GETTER != 0 {
         super::object::Descriptor {
@@ -530,7 +568,9 @@ pub(super) fn define_method(
     } else {
         super::object::Descriptor::data(function, true, enumerable, true)
     };
-    super::object::define_property_or_throw(cx, object, key, &descriptor)
+    let defined = super::object::define_property_or_throw(cx, object, key, &descriptor);
+    cx.heap.roots().truncate(mark);
+    defined
 }
 
 /// `SetFunctionName(function, key, prefix)`: the key's text (a symbol's
@@ -668,7 +708,7 @@ fn rewrite_call(
             // A throw reading the list lists `apply` in the backtrace.
             cx.heap.vm.natives.push(super::NativeSite {
                 depth: cx.heap.vm.frames.len() as u32,
-                pc: super::NO_PC,
+                pc: super::site_of(cx.site_pc),
                 callee: apply,
             });
             let result = arguments::apply_window(cx, at, argc);
@@ -788,6 +828,7 @@ fn call_other(
             result
         }
         Callee::Native(_) => Err(error::not_a_constructor(cx, function)),
+        Callee::Foreign(_) => call_foreign(cx, function, at, this, argc, construct, new_target, pc),
         _ => {
             let callable = function.as_object().is_some_and(|object| {
                 let flag = if construct {
@@ -815,6 +856,38 @@ fn call_other(
             result
         }
     }
+}
+
+/// A call or construction from the loop of a function of another realm: it
+/// runs through the re-entrant entry points, which switch realms. The caller
+/// is placed in the backtrace as for any other such entry.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn call_foreign(
+    cx: &mut Cx<'_>,
+    function: Value,
+    at: usize,
+    this: Value,
+    argc: usize,
+    construct: bool,
+    new_target: Value,
+    pc: usize,
+) -> Result<Value, Throw> {
+    // The TypeError for a non-constructor is the caller's realm's.
+    if construct && !super::object::is_constructor(cx, function) {
+        return Err(construct_failure(cx, function, pc));
+    }
+    let via = super::via::list(cx, pc);
+    cx.heap.vm.natives.push(super::NativeSite {
+        depth: cx.heap.vm.frames.len() as u32,
+        pc: pc as u32,
+        callee: Value::UNDEFINED,
+    });
+    let result = call_exotic(cx, function, at, this, argc, construct, new_target);
+    cx.heap.vm.natives.pop();
+    super::via::unlist(cx, via);
+    result
 }
 
 /// `new function(…)` from the loop at `pc` on a value that is not a
@@ -848,12 +921,23 @@ fn call_exotic(
 ) -> Result<Value, Throw> {
     let end = (at + 1 + argc) as u32;
     cx.heap.vm.top = cx.heap.vm.top.max(end);
-    let args: Vec<Value> = cx.heap.vm.registers[at + 1..at + 1 + argc].to_vec();
     if construct {
-        super::construct(cx, function, &args, new_target)
-    } else {
-        super::call(cx, function, this, &args)
+        let args: Vec<Value> = cx.heap.vm.registers[at + 1..at + 1 + argc].to_vec();
+        return super::construct(cx, function, &args, new_target);
     }
+    let base = cx.heap.vm.top as usize;
+    let end = base + 1 + argc;
+    if !cx.heap.vm.reserve(end) {
+        return Err(error::stack_overflow(cx));
+    }
+    let saved_top = cx.heap.vm.top;
+    let registers = &mut cx.heap.vm.registers;
+    registers[base] = this;
+    registers.copy_within(at + 1..at + 1 + argc, base + 1);
+    cx.heap.vm.top = end as u32;
+    let result = call_from_rust(cx, function, base, argc);
+    cx.heap.vm.top = saved_top;
+    result
 }
 
 /// How entering a bytecode callee from the loop ended.
@@ -921,7 +1005,7 @@ pub(super) fn call_from_rust(
                 function: object,
                 bytecode,
                 base: base as u32,
-                return_pc: 0,
+                return_pc: cx.site_pc,
                 return_dst: 0,
                 argc: argc as u32,
                 flags: frame_flags::ENTRY,
@@ -948,6 +1032,7 @@ pub(super) fn call_from_rust(
                 new_target: Value::UNDEFINED,
             },
         ),
+        Callee::Foreign(realm) => foreign_from_rust(cx, realm, function, base, argc, None),
         Callee::NotCallable => {
             cx.heap.vm.frameless_native = false;
             call_exotic_from_rust(cx, function, base, argc)
@@ -955,20 +1040,55 @@ pub(super) fn call_from_rust(
     }
 }
 
+/// [`call_from_rust`], or with a `new_target` [`construct_from_rust`], for a
+/// function of another realm: enters `realm` and runs the call again there.
+#[cold]
+#[inline(never)]
+fn foreign_from_rust(
+    cx: &mut Cx<'_>,
+    realm: u32,
+    function: Value,
+    base: usize,
+    argc: usize,
+    new_target: Option<Value>,
+) -> Result<Value, Throw> {
+    let this = cx.heap.vm.registers[base];
+    let args = cx.heap.vm.registers[base + 1..base + 1 + argc].to_vec();
+    let Some(new_target) = new_target else {
+        return cx.in_realm(realm, |cx| super::call(cx, function, this, &args));
+    };
+    let outer = cx.heap.foreign_construct;
+    cx.heap.foreign_construct = Some((cx.heap.vm.frames.len(), cx.heap.realm));
+    let result = cx.in_realm(realm, |cx| {
+        super::construct(cx, function, &args, new_target)
+    });
+    cx.heap.foreign_construct = outer;
+    result
+}
+
 /// A native called from Rust: running, it is listed in a backtrace (QuickJS
 /// gives every C function call a stack frame).
 #[inline(never)]
 fn native_from_rust(cx: &mut Cx<'_>, native: Native, site: CallSite) -> Result<Value, Throw> {
-    if core::mem::take(&mut cx.heap.vm.frameless_native) || native.frameless() {
-        return native::call(cx, native, site);
+    let frameless = core::mem::take(&mut cx.heap.vm.frameless_native) || native.frameless();
+    // Natives can call natives without bound (a long chain of iterator
+    // helpers), so each call counts against the native stack.
+    if !cx.heap.vm.enter_native() {
+        return Err(error::stack_overflow(cx));
+    }
+    if frameless {
+        let result = native::call(cx, native, site);
+        cx.heap.vm.leave_native();
+        return result;
     }
     cx.heap.vm.natives.push(super::NativeSite {
         depth: cx.heap.vm.frames.len() as u32,
-        pc: super::NO_PC,
+        pc: super::site_of(cx.site_pc),
         callee: site.function,
     });
     let result = native::call(cx, native, site);
     cx.heap.vm.natives.pop();
+    cx.heap.vm.leave_native();
     result
 }
 
@@ -989,12 +1109,24 @@ fn call_exotic_from_rust(
             if !cx.heap.vm.enter_native() {
                 return Err(error::stack_overflow(cx));
             }
-            let internal = cx.heap.internal(object);
-            let target = internal.slots[0];
-            let bound_this = internal.slots[1];
-            let mut args = internal.slots[2..].to_vec();
-            args.extend_from_slice(&cx.heap.vm.registers[base + 1..base + 1 + argc]);
-            let result = super::call(cx, target, bound_this, &args);
+            // The window is this call's own, at the top of the register file:
+            // the bound arguments go in before the others.
+            let bound = cx.heap.internal(object).slots.len() - 2;
+            let end = base + 1 + bound + argc;
+            let result = if cx.heap.vm.reserve(end) {
+                let heap = &mut *cx.heap;
+                let payload = heap.objects.get(object.index()).payload;
+                let slots = &heap.payloads.internals.get(payload).slots;
+                let registers = &mut heap.vm.registers;
+                registers.copy_within(base + 1..base + 1 + argc, base + 1 + bound);
+                registers[base] = slots[1];
+                registers[base + 1..base + 1 + bound].copy_from_slice(&slots[2..]);
+                let target = slots[0];
+                heap.vm.top = end as u32;
+                call_from_rust(cx, target, base, bound + argc)
+            } else {
+                Err(error::stack_overflow(cx))
+            };
             cx.heap.vm.leave_native();
             result
         }
@@ -1047,7 +1179,7 @@ pub(super) fn construct_from_rust(
                 function: object,
                 bytecode,
                 base: base as u32,
-                return_pc: 0,
+                return_pc: cx.site_pc,
                 return_dst: 0,
                 argc: argc as u32,
                 flags: frame_flags::ENTRY | frame_flags::CONSTRUCT,
@@ -1075,6 +1207,9 @@ pub(super) fn construct_from_rust(
             },
         ),
         Callee::Native(_) => Err(error::not_a_constructor(cx, function)),
+        Callee::Foreign(realm) => {
+            foreign_from_rust(cx, realm, function, base, argc, Some(new_target))
+        }
         Callee::NotCallable => construct_exotic(cx, function, base, argc, new_target),
     }
 }
@@ -1207,7 +1342,8 @@ fn make_closure(
     index: u32,
 ) -> Result<Value, Throw> {
     let child = cx.heap.bytecode_child(frame.bytecode, index);
-    let child_unit = cx.unit(unit.children[index as usize]);
+    // Not `unit.children`'s, which a stub's code can have replaced.
+    let child_unit = cx.unit(cx.heap.bytecode_unit(child));
     let mark = cx.heap.roots().mark();
     let result = (|| {
         let scope = if child_unit.captures.is_empty() {
@@ -1219,21 +1355,7 @@ fn make_closure(
                 .alloc_scope(None, count)
                 .map_err(|error| error::heap_error(cx, error))?;
             for (slot, capture) in child_unit.captures.iter().enumerate() {
-                let value = match *capture {
-                    Capture::None => Value::UNDEFINED,
-                    Capture::Register(register) => {
-                        cx.heap.vm.registers[frame.base as usize + register as usize]
-                    }
-                    Capture::Slot(slot) => {
-                        let spill = cx.heap.vm.registers
-                            [frame.base as usize + unit.spill_register as usize];
-                        cx.heap.scope_get(cell(spill), 0, u32::from(slot))
-                    }
-                    Capture::Outer(outer) => {
-                        let captures = cx.heap.function_scope(frame.function).expect("captures");
-                        cx.heap.scope_get(captures, 0, u32::from(outer))
-                    }
-                };
+                let value = super::environment::captured(cx, frame, unit, *capture);
                 cx.heap.scope_set(scope, 0, slot as u32, value);
             }
             cx.heap.roots().push(Value::object(scope.object()));
@@ -1327,7 +1449,10 @@ pub(crate) fn materialize_closure(
     if let Some(prototype) = prototype {
         cx.heap.roots().push(prototype);
     }
-    let result = closure_properties(cx, function, &unit, prototype);
+    let realm = cx.heap.function_record(function).realm;
+    let result = cx.in_realm(realm, |cx| {
+        closure_properties(cx, function, &unit, prototype)
+    });
     cx.heap.roots().truncate(mark);
     result
 }
@@ -1401,9 +1526,8 @@ pub(crate) fn closure_over_captures(
         .heap
         .function_bytecode(root)
         .expect("a bytecode function");
-    let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
     let child = cx.heap.bytecode_child(bytecode, index);
-    let child_unit = cx.unit(unit.children[index as usize]);
+    let child_unit = cx.unit(cx.heap.bytecode_unit(child));
     let mark = cx.heap.roots().mark();
     let result = (|| {
         let scope = if child_unit.captures.is_empty() {
@@ -1663,7 +1787,9 @@ fn set_global(
         cx.heap.ics.count_miss(site, filled);
         return Ok(());
     }
-    if strict && !property::has(cx, global, key)? {
+    // HasBinding: a proxy in the global object's prototype chain sees it in
+    // sloppy code too.
+    if !property::has(cx, global, key)? && strict {
         return Err(key_error(
             cx,
             ErrorKind::Reference,
@@ -1758,8 +1884,12 @@ fn delete_global(cx: &mut Cx<'_>, key: PropertyKey) -> Result<Value, Throw> {
     if cx.heap.lookup_own(lexical, key).is_some() {
         return Ok(Value::FALSE);
     }
-    let global = Value::object(cx.realm.global());
-    property::delete(cx, global, key, false).map(Value::bool)
+    let global = cx.realm.global();
+    // HasBinding, which a proxy in the global's prototype chain sees.
+    if !property::has(cx, global, key)? {
+        return Ok(Value::TRUE);
+    }
+    property::delete(cx, Value::object(global), key, false).map(Value::bool)
 }
 
 /// The declaration forms and checks of a script's prologue.
@@ -1866,7 +1996,10 @@ fn window(registers: &mut [Value], base: usize) -> &mut Window {
 
 /// Runs the top frame from its start until the entry frame returns.
 fn run(cx: &mut Cx<'_>) -> Result<Value, Throw> {
-    run_at(cx, 0)
+    let caller = core::mem::take(&mut cx.site_pc);
+    let result = run_at(cx, 0);
+    cx.site_pc = caller;
+    result
 }
 
 /// Unit `id` for the loop, when it or the unit the loop leaves is dynamic:
@@ -1951,7 +2084,10 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
     if let Callee::Native(Native::FunctionCall | Native::FunctionApply) = target
         && !CONSTRUCT
     {
-        match rewrite_call(cx, base, window, function, this, argc) {
+        let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
+        let rewritten = rewrite_call(cx, base, window, function, this, argc);
+        cx.site_pc = outer;
+        match rewritten {
             Ok(rewritten) => (target, function, window, this, argc, via) = rewritten,
             Err(throw) => return Called::Threw(throw),
         }
@@ -1987,6 +2123,7 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
             }
         }
         other => {
+            let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
             let result = call_other(
                 cx,
                 other,
@@ -1997,6 +2134,7 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
                 CONSTRUCT,
                 pc - 1,
             );
+            cx.site_pc = outer;
             complete_call(cx, frame_end(frame, caller), result, TAIL)
         }
     }
@@ -2038,7 +2176,7 @@ fn special_call<'a>(
         Opcode::New | Opcode::NewSpread => {
             let function = cx.heap.vm.registers[base + b];
             let (argc, site) = if insn.op == Opcode::NewSpread {
-                let argc = match arguments::spread(cx, base + b + 1) {
+                let argc = match spread_at(cx, base + b + 1, pc) {
                     Ok(count) => count,
                     Err(throw) => return Called::Threw(throw),
                 };
@@ -2066,7 +2204,7 @@ fn special_call<'a>(
         Opcode::CallSpread => {
             let function = cx.heap.vm.registers[base + b];
             let this = cx.heap.vm.registers[base + b + 1];
-            let argc = match arguments::spread(cx, base + b + 1) {
+            let argc = match spread_at(cx, base + b + 1, pc) {
                 Ok(count) => count,
                 Err(throw) => return Called::Threw(throw),
             };
@@ -2116,6 +2254,88 @@ fn special_call<'a>(
 fn top_frame(frames: &[Frame]) -> Frame {
     *frames.last().expect("a frame")
 }
+
+/// Runs a slow path of the instruction before `pc`, so that a frame it
+/// enters from Rust records where its caller is ([`Cx::site_pc`]). The
+/// wrappers below are what `run_at` calls for the slow paths that commonly
+/// run user code: a `pc` passed there costs the loop some bytes each, so the
+/// others stay as they are and their caller's line has no position unless
+/// the throw unwinds through it.
+#[inline(always)]
+fn at<'a, T>(cx: &mut Cx<'a>, pc: usize, path: impl FnOnce(&mut Cx<'a>) -> T) -> T {
+    let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
+    let result = path(cx);
+    cx.site_pc = outer;
+    result
+}
+
+#[inline(never)]
+fn add_at(cx: &mut Cx<'_>, x: Value, y: Value, pc: usize) -> Result<Value, Throw> {
+    at(cx, pc, |cx| ops::add(cx, x, y))
+}
+
+#[inline(never)]
+fn instance_of_at(cx: &mut Cx<'_>, x: Value, y: Value, pc: usize) -> Result<Value, Throw> {
+    at(cx, pc, |cx| ops::instance_of(cx, x, y).map(Value::bool))
+}
+
+#[inline(never)]
+fn get_elem_at(cx: &mut Cx<'_>, object: Value, key: Value, pc: usize) -> Result<Value, Throw> {
+    at(cx, pc, |cx| property::get_computed(cx, object, key))
+}
+
+#[inline(never)]
+fn rare_at(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    unit: &CodeUnit,
+    insn: Insn,
+    pc: usize,
+) -> Result<(), Throw> {
+    at(cx, pc, |cx| rare_op(cx, frame, unit, insn))
+}
+
+#[inline(never)]
+fn iter_at(cx: &mut Cx<'_>, frame: &Frame, insn: Insn, pc: usize) -> Result<(), Throw> {
+    at(cx, pc, |cx| super::iter::iter_op(cx, frame, insn))
+}
+
+#[inline(never)]
+fn class_at(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    unit: &CodeUnit,
+    insn: Insn,
+    pc: usize,
+) -> Result<(), Throw> {
+    at(cx, pc, |cx| super::class::class_op(cx, frame, unit, insn))
+}
+
+#[inline(never)]
+fn spread_at(cx: &mut Cx<'_>, at_register: usize, pc: usize) -> Result<usize, Throw> {
+    at(cx, pc, |cx| arguments::spread(cx, at_register))
+}
+
+/// The instruction after the one a caller is at, as a frame entered from it
+/// records it (`return_pc`): the pc itself, or ([`SITE`]) the inline-cache
+/// site of a property access of `unit`, which the access knows without the
+/// loop telling it.
+pub(crate) fn resume_pc(unit: &CodeUnit, recorded: u32) -> Option<u32> {
+    if recorded & SITE == 0 {
+        return (recorded != 0).then_some(recorded);
+    }
+    let cache = ((recorded & !SITE) as usize).checked_sub(unit.active_ic_base())?;
+    if cache >= usize::from(FIELD_NO_SITE) {
+        return None;
+    }
+    let found = unit.code.iter().position(|insn| {
+        matches!(insn.op, Opcode::GetField | Opcode::SetField) && usize::from(insn.c) == cache
+    })?;
+    Some(found as u32 + 1)
+}
+
+/// Marks a [`Cx::site_pc`] that is a cache site.
+pub(crate) const SITE: u32 = 1 << 31;
 
 /// Binding failures are cold; keep message setup outside dispatch.
 #[cold]
@@ -2477,7 +2697,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             reg!(insn.a) = Value::number(f + g);
                             continue 'dispatch;
                         }
-                        write!('dispatch, insn.a, ops::add(cx, x, y))
+                        write!('dispatch, insn.a, add_at(cx, x, y, pc))
                     }
                     Opcode::Sub | Opcode::SubI => {
                         let x = reg!(insn.b);
@@ -2545,7 +2765,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
                     Opcode::InstanceOf => {
                         let (x, y) = (reg!(insn.b), reg!(insn.c));
-                        write!('dispatch, insn.a, ops::instance_of(cx, x, y).map(Value::bool))
+                        write!('dispatch, insn.a, instance_of_at(cx, x, y, pc))
                     }
                     Opcode::In => {
                         let (x, y) = (reg!(insn.b), reg!(insn.c));
@@ -2746,7 +2966,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                 continue 'dispatch;
                             }
                         }
-                        let result = property::get_computed(cx, object, key);
+                        let result = get_elem_at(cx, object, key, pc);
                         write!('dispatch, insn.a, result)
                     }
                     Opcode::SetElem => {
@@ -2913,7 +3133,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     Opcode::DefineGetter
                     | Opcode::DefineSetter
                     | Opcode::NewSpill
-                    | Opcode::ClearCell
                     | Opcode::LoadSlot
                     | Opcode::StoreSlot
                     | Opcode::NewArguments
@@ -2937,9 +3156,18 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::ThrowType
                     | Opcode::ThrowReference
                     | Opcode::ImportCall
-                    | Opcode::ConcatN => {
+                    | Opcode::ImportDefer
+                    | Opcode::ImportSource
+                    | Opcode::ConcatN
+                    | Opcode::HasBinding
+                    | Opcode::DeleteBinding
+                    | Opcode::NewVarObject
+                    | Opcode::DefineVar
+                    | Opcode::ThrowRedeclaration
+                    | Opcode::ToTemplateString
+                    | Opcode::Dispose => {
                         let frame = current_frame!();
-                        rare_op(cx, &frame, unit, *insn)
+                        rare_at(cx, &frame, unit, *insn, pc)
                     }
                     Opcode::IterStart
                     | Opcode::IterNext
@@ -2950,9 +3178,10 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::IterCheckObject
                     | Opcode::IterStartAsync
                     | Opcode::IterNextRaw
+                    | Opcode::IterSkip
                     | Opcode::IterResult => {
                         let frame = current_frame!();
-                        super::iter::iter_op(cx, &frame, *insn)
+                        iter_at(cx, &frame, *insn, pc)
                     }
                     Opcode::MakeClass
                     | Opcode::InstallFields
@@ -2984,7 +3213,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::GetRef
                     | Opcode::PutRef => {
                         let frame = current_frame!();
-                        super::class::class_op(cx, &frame, unit, *insn)
+                        class_at(cx, &frame, unit, *insn, pc)
                     }
                     Opcode::ForInNext => {
                         let iterator = reg!(insn.b);
@@ -2996,6 +3225,13 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             Ok(None) => Ok(()),
                             Err(throw) => Err(throw),
                         }
+                    }
+
+                    Opcode::DirectEval => {
+                        let frame = current_frame!();
+                        super::environment::direct_eval(cx, &frame, unit, *insn, pc)
+                            // The instruction stands for the call after it.
+                            .map(|evaluated| pc += usize::from(evaluated))
                     }
 
                     // ---- allocation ----
@@ -3036,7 +3272,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                 && cx.heap.object_kind(object) == ObjectKind::Function
                             {
                                 let record = cx.heap.function_record(object);
-                                if record.bytecode != NONE {
+                                if record.realm != cx.heap.realm {
+                                    Callee::Foreign(record.realm)
+                                } else if record.bytecode != NONE {
                                     let bytecode = BytecodeId(record.bytecode);
                                     let id = cx.heap.bytecode_unit(bytecode);
                                     if !id.is_dynamic() {
@@ -3158,7 +3396,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     Opcode::Throw => Err(Throw(reg!(insn.a))),
 
                     // ---- suspension, out of line ----
-                    Opcode::InitialYield
+                    Opcode::CompileLazy
+                    | Opcode::InitialYield
                     | Opcode::AsyncStart
                     | Opcode::Yield
                     | Opcode::YieldStar
@@ -3178,12 +3417,14 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                 regs = window!();
                 continue 'dispatch;
             };
+            // The helpers take the next instruction: the loop would keep this
+            // one's index in a stack slot for every instruction it runs.
             // Place the fault before unwinding removes any backtrace frames.
-            error::place_frame(cx, thrown, unit, (pc - 1) as u32);
+            error::place_frame(cx, thrown, unit, pc as u32);
             if cx.heap.vm.interrupted {
                 return Err(unwind_uncatchable(cx, thrown));
             }
-            break 'restore unwind_catchable(cx, thrown, pc - 1)?;
+            break 'restore unwind_catchable(cx, thrown, pc)?;
         };
         load_frame!();
         cx.heap.vm.registers[resume.dst as usize] = resume.value;
@@ -3194,10 +3435,12 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
 
 /// Handler search is cold. No allocation occurs while frames are popped;
 /// the shared continuation restores the handler's roots before writing its value.
+/// `next` is the instruction after the one that threw.
 #[cold]
 #[inline(never)]
-fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut at: usize) -> Result<Resume, Throw> {
+fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut next: usize) -> Result<Resume, Throw> {
     loop {
+        let at = next - 1;
         let frame = top_frame(&cx.heap.vm.frames);
         let unit = cx.unit(frame.unit);
         if let Some(handler) = unit
@@ -3218,7 +3461,7 @@ fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut at: usize) -> Result<Res
         let caller = top_frame(&cx.heap.vm.frames);
         let caller_unit = cx.unit(caller.unit);
         raise_top(cx, frame_end(&caller, &caller_unit));
-        at = done.return_pc as usize - 1;
+        next = done.return_pc as usize;
     }
 }
 
@@ -3561,7 +3804,42 @@ enum Returned {
     Resume(Resume),
 }
 
-/// The suspension opcodes. Each saves the running frame into its activation
+/// `CompileLazy`: the running frame, a stub's, becomes one over the code the
+/// stub stands for, at its start.
+#[cold]
+#[inline(never)]
+fn enter_compiled(cx: &mut Cx<'_>, frame: &Frame, stub: &CodeUnit) -> Result<Returned, Throw> {
+    let (base, argc) = (frame.base as usize, frame.argc as usize);
+    super::compile::compile_stub(cx, frame.bytecode, stub, frame.unit.is_dynamic())?;
+    let id = cx.heap.bytecode_unit(frame.bytecode);
+    let unit = cx.unit(id);
+    let vm = &mut cx.heap.vm;
+    vm.frames.last_mut().expect("the stub's frame").unit = id;
+    let this = vm.registers[base];
+    let new_target = vm.registers[base + 1];
+    // The arguments, kept above the stub's registers, return to where the
+    // call put them.
+    let arguments = base + stub.register_count as usize;
+    vm.registers
+        .copy_within(arguments..arguments + argc, base + 1);
+    match prepare_frame_slow(cx, &unit, base, argc, this, frame.function) {
+        Ok(end) => {
+            cx.heap.vm.top = end;
+            write_new_target(cx, base, &unit, new_target);
+            Ok(Returned::Resume(Resume {
+                pc: 0,
+                dst: frame.base,
+                value: cx.heap.vm.registers[base],
+            }))
+        }
+        Err(throw) => {
+            let promise = entry_failed(cx, &unit, throw, false)?;
+            Ok(finish_return(cx, promise))
+        }
+    }
+}
+
+/// The suspension opcodes, and `CompileLazy`. Each saves the running frame into its activation
 /// record and leaves it: `InitialYield` returns the new generator to the
 /// caller, `AsyncStart` runs the body and returns the promise, `Yield`,
 /// `YieldStar` and `Await` leave the nested loop of the resumption (their frame
@@ -3574,9 +3852,23 @@ fn suspend_op(
     insn: Insn,
     pc: usize,
 ) -> Result<Returned, Throw> {
+    let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
+    let result = suspension(cx, frame, unit, insn, pc);
+    cx.site_pc = outer;
+    result
+}
+
+fn suspension(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    unit: &CodeUnit,
+    insn: Insn,
+    pc: usize,
+) -> Result<Returned, Throw> {
     use super::suspend;
     use crate::heap::object::InternalTag;
     match insn.op {
+        Opcode::CompileLazy => enter_compiled(cx, frame, unit),
         Opcode::InitialYield => {
             let asynchronous = unit.has(flags::ASYNC);
             let prototype = suspend::generator_prototype(cx, frame.function, asynchronous)?;
@@ -3609,14 +3901,15 @@ fn suspend_op(
             cx.heap.vm.top = done.base;
             // The body runs on a frame entered from here: the backtrace
             // places the caller at its call.
-            let entered = done.flags & frame_flags::ENTRY == 0 && done.return_pc > 0;
+            let entered = done.return_pc > 0;
             if entered {
                 cx.heap.vm.natives.push(super::NativeSite {
                     depth: cx.heap.vm.frames.len() as u32,
-                    pc: done.return_pc - 1,
+                    pc: super::site_of(done.return_pc),
                     callee: Value::UNDEFINED,
                 });
             }
+            cx.site_pc = done.return_pc;
             let promise = suspend::start_async(cx, record);
             if entered {
                 cx.heap.vm.natives.pop();

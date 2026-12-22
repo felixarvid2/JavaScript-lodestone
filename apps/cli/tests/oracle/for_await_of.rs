@@ -2,10 +2,11 @@
 //!
 //! The fixture's QuickJS 2026-06-04 transcript records its non-standard close
 //! (QUICKJS-SPEC-016): a completed async iterator's `value` is read and the
-//! iterator closed. quickjs-oxide follows ForIn/OfBodyEvaluation (14.7.5.6),
-//! whose transcript is `r3ak_for_await_of.spec.txt`; otherwise they agree:
-//! ordinary abrupt exits do not await `return()`, and next/result failures
-//! occur while the iterator unwind record is disabled.
+//! iterator closed. QuickJS also goes on without awaiting `return()` when a
+//! loop is left early. quickjs-oxide follows ForIn/OfBodyEvaluation
+//! (14.7.5.6) and AsyncIteratorClose (7.4.13), whose transcript is
+//! `r3ak_for_await_of.spec.txt`. They agree that next/result failures occur
+//! while the iterator unwind record is disabled.
 
 use crate::runtime_observation::host_runtime_context;
 use std::ffi::OsStr;

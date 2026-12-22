@@ -47,6 +47,7 @@ impl<'source> Parser<'source> {
     }
 
     pub(in crate::engine::compiler) fn parse_function_body(&mut self) -> Result<(), Error> {
+        let body_scope = self.current_ir().context.current_scope;
         while !self.is_punctuator(Punctuator::RightBrace) {
             if self.at_eof() {
                 return Err(self.syntax_here("unterminated function body"));
@@ -56,6 +57,8 @@ impl<'source> Parser<'source> {
                 StatementPosition::FunctionBody,
             )?;
         }
+
+        self.close_using_scope(body_scope)?;
 
         // QuickJS ends function bytecode with `return_undef`. It may
         // be unreachable after an explicit return, but keeps fallthrough
@@ -84,6 +87,21 @@ impl<'source> Parser<'source> {
     ) -> Result<(), Error> {
         if self.consume_punctuator(Punctuator::Semicolon)? {
             return Ok(());
+        }
+
+        if let Some(is_async) = self.using_declaration_ahead(false)? {
+            if !position.allows_other_declaration() {
+                return Err(self
+                    .syntax_here("lexical declarations can't appear in single-statement context"));
+            }
+            if position == StatementPosition::ProgramBody
+                && !matches!(self.current_ir().kind, FunctionKind::Module)
+            {
+                return Err(self
+                    .syntax_here("using declarations can't appear at the top level of a script"));
+            }
+            self.parse_using_declarations(is_async)?;
+            return self.consume_statement_terminator();
         }
 
         if self.lexical_declaration_ahead(position.allows_other_declaration())? {
@@ -213,7 +231,9 @@ impl<'source> Parser<'source> {
             .context
             .break_controls
             .iter()
-            .any(|control| control.label_name.as_deref() == Some(label_name.as_str()))
+            .flat_map(|control| &control.labels)
+            .chain(&self.current_ir().context.pending_labels)
+            .any(|label| label == &label_name)
         {
             return Err(self.syntax_here("duplicate label name"));
         }
@@ -238,11 +258,18 @@ impl<'source> Parser<'source> {
         position: StatementPosition,
         label_name: String,
     ) -> Result<(), Error> {
+        // A chain of labels is one label set (14.13.4), which the statement
+        // after the last label receives. QuickJS gives an iteration statement
+        // the last label only (QUICKJS-SPEC-049).
+        if self.label_ahead().is_some() {
+            self.current_ir_mut()
+                .context
+                .pending_labels
+                .push(label_name);
+            let body_position = self.labelled_body_position(position);
+            return self.parse_statement_or_decl(completion, body_position);
+        }
         match self.current().kind {
-            // QuickJS passes a directly attached label into an iteration
-            // statement's BlockEnv. A second label first becomes a regular
-            // labelled statement, preserving the pinned release's current
-            // multiple-label continue behavior.
             TokenKind::Keyword(Keyword::While) => {
                 self.parse_while_statement(completion, Some(label_name))
             }
@@ -269,11 +296,7 @@ impl<'source> Parser<'source> {
             entry_depth,
             0,
         );
-        let body_position = if !self.current_ir().strict && position.allows_labelled_annex_b() {
-            StatementPosition::AnnexBLabelBody
-        } else {
-            StatementPosition::Single
-        };
+        let body_position = self.labelled_body_position(position);
         self.parse_statement_or_decl(completion, body_position)?;
         self.require_stack_depth(entry_depth, "labeled statement")?;
 
@@ -289,6 +312,14 @@ impl<'source> Parser<'source> {
         }
         self.finish_control_statement();
         Ok(())
+    }
+
+    fn labelled_body_position(&self, position: StatementPosition) -> StatementPosition {
+        if !self.current_ir().strict && position.allows_labelled_annex_b() {
+            StatementPosition::AnnexBLabelBody
+        } else {
+            StatementPosition::Single
+        }
     }
 
     pub(in crate::engine::compiler) fn parse_block_statement(
@@ -313,6 +344,7 @@ impl<'source> Parser<'source> {
             self.parse_statement_or_decl(completion, StatementPosition::NestedList)?;
         }
         self.advance()?;
+        self.close_using_scope(scope)?;
         self.pop_scope(scope)
     }
 
@@ -393,7 +425,7 @@ impl<'source> Parser<'source> {
         };
         // The head is consumed; charge at the first controlled-body token.
         let weight = self.enter_recursion(ParserStackFrame::StatementHead)?;
-        self.parse_statement_or_decl(completion, branch_position)?;
+        self.parse_if_arm(completion, branch_position)?;
         let joined_stack = self.current_ir().context.stack_depth;
 
         if matches!(self.current().kind, TokenKind::Keyword(Keyword::Else)) {
@@ -401,7 +433,7 @@ impl<'source> Parser<'source> {
             self.advance()?;
             self.patch_jump(false_jump, self.current_ir().ops.len())?;
             self.current_ir_mut().context.stack_depth = branch_stack;
-            self.parse_statement_or_decl(completion, branch_position)?;
+            self.parse_if_arm(completion, branch_position)?;
             if self.current_ir().context.stack_depth != joined_stack {
                 return Err(Error::internal("if branches have unequal stack depth"));
             }
@@ -421,6 +453,23 @@ impl<'source> Parser<'source> {
         self.anonymous_function_definition = None;
         self.pop_scope(scope)?;
         Ok(())
+    }
+
+    /// An arm of `if`. A sloppy function declaration there is as if it were
+    /// alone in a block (B.3.3), so two arms may declare the same name.
+    fn parse_if_arm(
+        &mut self,
+        completion: StatementCompletion,
+        position: StatementPosition,
+    ) -> Result<(), Error> {
+        if position != StatementPosition::AnnexBIfArm
+            || !matches!(self.current().kind, TokenKind::Keyword(Keyword::Function))
+        {
+            return self.parse_statement_or_decl(completion, position);
+        }
+        let scope = self.push_scope(ScopeKind::Block);
+        self.parse_statement_or_decl(completion, position)?;
+        self.pop_scope(scope)
     }
 
     /// Lower the pinned QuickJS switch layout while keeping the discriminant
@@ -598,16 +647,31 @@ impl<'source> Parser<'source> {
             let catch_target = self.current_ir().ops.len() - 1;
             self.patch_jump(catch_jump, catch_target)?;
 
+            // Set once the handler's protection is in place, which a pattern
+            // parameter needs before it runs: what it throws reaches
+            // `finally` too.
+            let mut catch2_jump = None;
             if self.is_punctuator(Punctuator::LeftBrace) {
                 // Optional catch binding: discard the exception before the
                 // catch body installs its own protection marker.
                 self.emit_instruction(Instruction::Drop)?;
             } else {
                 self.expect_punctuator(Punctuator::LeftParen)?;
-                if self.is_punctuator(Punctuator::LeftBrace) {
-                    self.parse_catch_object_binding_pattern()?;
-                } else if self.is_punctuator(Punctuator::LeftBracket) {
-                    self.parse_catch_array_binding_pattern()?;
+                if self.is_punctuator(Punctuator::LeftBrace)
+                    || self.is_punctuator(Punctuator::LeftBracket)
+                {
+                    // The marker goes below the value, which waits in a
+                    // local meanwhile.
+                    let value = self.functions[self.current_function]
+                        .add_synthetic_local(SyntheticLocalKind::CatchValue, &mut self.names)?;
+                    self.emit_instruction(Instruction::PutLocal(value))?;
+                    catch2_jump = Some(self.emit_instruction(Instruction::Catch(u32::MAX))?);
+                    self.emit_instruction(Instruction::GetLocal(value))?;
+                    if self.is_punctuator(Punctuator::LeftBrace) {
+                        self.parse_catch_object_binding_pattern()?;
+                    } else {
+                        self.parse_catch_array_binding_pattern()?;
+                    }
                 } else {
                     let token = *self.current();
                     let TokenKind::Identifier(identifier) = token.kind else {
@@ -649,7 +713,14 @@ impl<'source> Parser<'source> {
                 self.expect_punctuator(Punctuator::RightParen)?;
             }
 
-            let catch2_jump = self.emit_instruction(Instruction::Catch(u32::MAX))?;
+            // The value is the catch block's, not one the try block left.
+            if matches!(completion, StatementCompletion::Eval) {
+                self.set_eval_ret_undefined()?;
+            }
+            let catch2_jump = match catch2_jump {
+                Some(jump) => jump,
+                None => self.emit_instruction(Instruction::Catch(u32::MAX))?,
+            };
             self.expect_punctuator(Punctuator::LeftBrace)?;
             let catch_body_scope = if self.is_punctuator(Punctuator::RightBrace) {
                 None
@@ -664,6 +735,9 @@ impl<'source> Parser<'source> {
                 self.parse_statement_or_decl(completion, StatementPosition::NestedList)?;
             }
             self.advance()?;
+            if let Some(catch_body_scope) = catch_body_scope {
+                self.close_using_scope(catch_body_scope)?;
+            }
             self.require_stack_depth(entry_depth + 1, "catch block")?;
             let catch_control = self.pop_break_control()?;
             if catch_control.kind != BreakControlKind::TryFinally {

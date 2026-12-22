@@ -15,6 +15,8 @@ use core::any::Any;
 
 use crate::bytecode::CodeStore;
 use crate::heap::atom::{KeyKind, PropertyKey};
+use crate::heap::handle::Rooted;
+use crate::heap::host::TraceFn;
 use crate::heap::object::{InternalData, InternalTag, flags};
 use crate::heap::string::StringRepr;
 use crate::runtime::{Realm, Runtime, WellKnown};
@@ -79,14 +81,14 @@ pub enum KeyName {
 /// (inside a host function).
 pub struct NativeCx<'a> {
     pub(crate) heap: &'a mut Heap,
-    code: CodeView<'a>,
+    pub(crate) code: CodeView<'a>,
     pub(crate) realm: &'a Realm,
     pub(crate) host: &'a mut Services,
 }
 
 /// The code store a [`NativeCx`] holds: the runtime's own between entries,
 /// or the running loop's, shared, inside a host function.
-enum CodeView<'a> {
+pub(crate) enum CodeView<'a> {
     Owned(&'a mut CodeStore),
     Shared(&'a CodeStore),
 }
@@ -201,6 +203,7 @@ impl<'a> NativeCx<'a> {
             CodeView::Shared(code) => code,
         };
         Cx {
+            site_pc: 0,
             heap: self.heap,
             static_code,
             realm: self.realm,
@@ -209,10 +212,9 @@ impl<'a> NativeCx<'a> {
     }
 
     /// The heap, the code store and the realm for a compilation. Its units
-    /// go in the code store when the store is owned and `transient` is
-    /// false, else in the heap: inside a host function the running loop
-    /// borrows the store, so code compiled there is transient whatever
-    /// `transient` says.
+    /// go in the heap when `transient`, which frees them once nothing
+    /// reaches them; else in the code store, where they live as long as the
+    /// runtime and are called faster.
     pub fn compiler(&mut self, transient: bool) -> crate::vm::compile::Compiler<'_> {
         match &mut self.code {
             CodeView::Owned(code) => {
@@ -222,8 +224,11 @@ impl<'a> NativeCx<'a> {
                     crate::vm::compile::Compiler::owned(self.heap, code, self.realm)
                 }
             }
-            CodeView::Shared(code) => {
+            CodeView::Shared(code) if transient => {
                 crate::vm::compile::Compiler::new(self.heap, code, self.realm)
+            }
+            CodeView::Shared(code) => {
+                crate::vm::compile::Compiler::late(self.heap, code, self.realm)
             }
         }
     }
@@ -311,8 +316,13 @@ impl NativeCx<'_> {
         self.heap.handles().create(value)
     }
 
+    /// Holds `value` as long as the result lives.
+    pub fn root(&self, value: Value) -> Rooted {
+        self.heap.handles().root(value)
+    }
+
     pub fn held(&self, handle: crate::Handle) -> Value {
-        self.heap.handles_ref().get(handle)
+        self.heap.handles().get(handle)
     }
 
     pub fn release(&mut self, handle: crate::Handle) {
@@ -364,16 +374,33 @@ impl NativeCx<'_> {
         host_object(self.heap, prototype, data)
     }
 
+    /// [`Self::new_host_object`] with a datum whose references the
+    /// collector follows through `trace` ([`crate::heap::host`]).
+    pub fn new_traced_object(
+        &mut self,
+        prototype: Option<ObjectId>,
+        data: Rc<dyn Any>,
+        trace: TraceFn,
+    ) -> Result<ObjectId, HeapError> {
+        self.heap.alloc_traced(prototype, data, trace)
+    }
+
+    /// [`Self::host_data`] of an object made by [`Self::new_traced_object`]
+    /// alone.
+    pub fn traced_data(&self, object: ObjectId) -> Option<Rc<dyn Any>> {
+        match self.heap.internal_tag(object) {
+            InternalTag::HostData => match &self.heap.internal(object).data {
+                InternalData::Traced(datum) => Some(Rc::clone(&datum.data)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The datum of a host object, whatever its type; `None` for any other
     /// object.
     pub fn host_data(&self, object: ObjectId) -> Option<Rc<dyn Any>> {
-        if self.heap.internal_tag(object) != InternalTag::HostData {
-            return None;
-        }
-        match &self.heap.internal(object).data {
-            InternalData::HostData(data) => Some(Rc::clone(data)),
-            _ => None,
-        }
+        self.heap.host_data(object)
     }
 
     // ---- keys ----
@@ -382,6 +409,11 @@ impl NativeCx<'_> {
     /// one's canonical form).
     pub fn key_from_units(&mut self, units: &[u16]) -> Result<PropertyKey, HeapError> {
         self.heap.property_key_units(units)
+    }
+
+    /// [`NativeCx::key_from_units`] of Latin-1 units.
+    pub fn key_from_latin1(&mut self, units: &[u8]) -> Result<PropertyKey, HeapError> {
+        self.heap.property_key_latin1(units)
     }
 
     /// The key of a symbol value; `None` for any other value.
@@ -487,6 +519,11 @@ impl NativeCx<'_> {
         crate::vm::object::set_prototype_of(&mut self.cx(), object, prototype)
     }
 
+    /// `[[IsExtensible]]`.
+    pub fn is_extensible(&mut self, object: ObjectId) -> Result<bool, Throw> {
+        crate::vm::object::is_extensible(&mut self.cx(), object)
+    }
+
     /// `object.[[PreventExtensions]]()`.
     pub fn prevent_extensions(&mut self, object: ObjectId) -> Result<bool, Throw> {
         crate::vm::object::prevent_extensions(&mut self.cx(), object)
@@ -510,9 +547,7 @@ impl NativeCx<'_> {
 
     /// `IsConstructor(value)`.
     pub fn is_constructor(&self, value: Value) -> bool {
-        value
-            .as_object()
-            .is_some_and(|object| self.heap.header(object).has(flags::CONSTRUCTOR))
+        self.heap.is_constructor(value)
     }
 
     /// `IsArray(value)`: throws for a revoked proxy.

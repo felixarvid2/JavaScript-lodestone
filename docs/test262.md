@@ -1,5 +1,9 @@
 # Test262 baseline
 
+The figures here are upstream's at the import, measured in its own scope. What the engine
+passes today, over the whole suite and with Lodestone's method, is in
+[`lodestone/test262.json`](../lodestone/test262.json); `lodestone/test262.py` measures it.
+
 Test262 is the primary broad conformance signal for quickjs-oxide. The suite
 revision and the authenticated QuickJS 2026-06-04 patch and configuration are
 pinned in [`compat/upstream.toml`](../compat/upstream.toml) and mirrored by
@@ -60,20 +64,19 @@ The runner `run-test262` (`conformance/test262`) has one backend, the engine
 through `api::core`'s Test262 host. The frozen dropped-variant list
 [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
 is part of the metric's definition: it names, with a reason each, the D =
-1,897 variants that pass with the five features of the `TARGET-*` entries of
-the [deviation ledger](deviations.md) and fail without them:
+1,369 variants that pass with `with`, direct `eval`, `Symbol.unscopables` and
+realms, which upstream left out, and fail without them. This engine implements
+all four, so the list only reproduces upstream's frozen figures:
 
-| Reason | Ledger entry | Variants |
-| --- | --- | ---: |
-| `species` | `TARGET-SPECIES-001` | 528 |
-| `direct-eval` | `TARGET-DIRECT-EVAL-001` | 517 |
-| `realm` | `TARGET-REALMS-001` | 488 |
-| `with` | `TARGET-WITH-001` | 311 |
-| `unscopables` | `TARGET-UNSCOPABLES-001` | 53 |
+| Reason | Variants |
+| --- | ---: |
+| `direct-eval` | 517 |
+| `realm` | 488 |
+| `with` | 311 |
+| `unscopables` | 53 |
 
-These variants fail by decision. 27 of them pass anyway (negative `with` tests
-whose expected early error the front end gives either way); the other 1,870
-are among the 1,913 failures above. Every other failing variant is one that
+The frozen receipts and metrics above also predate `Symbol.species`, under
+which 528 further variants now pass. Every other failing variant is one that
 QuickJS 2026-06-04 also fails, as its `test262_errors.txt` lists; a failure
 outside both is a defect. `current.conf` authenticates the list by its line
 count, hash and `dropped_variants_count`.

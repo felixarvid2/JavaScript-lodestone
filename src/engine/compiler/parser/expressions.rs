@@ -28,6 +28,7 @@ use crate::engine::compiler::parser::context::MemberReference;
 use crate::engine::compiler::parser::context::Parser;
 use crate::engine::compiler::parser::context::PowerMode;
 use crate::engine::compiler::parser::diagnostics::source_offset;
+use crate::engine::compiler::pseudo_binding::PseudoBinding;
 use crate::engine::compiler::stack_guard::ParserStackFrame;
 use crate::engine::value::JsString;
 use crate::engine::value::PrimitiveValue as Value;
@@ -84,6 +85,7 @@ impl<'source> Parser<'source> {
             self.current_ir_mut().context.last_member_reference = None;
             self.current_ir_mut().context.last_identifier_reference = None;
             self.current_ir_mut().context.last_optional_chain = None;
+            self.current_ir_mut().context.last_call = None;
         }
         Ok(())
     }
@@ -131,7 +133,36 @@ impl<'source> Parser<'source> {
         // valid References but intentionally do not trigger NamedEvaluation.
         let direct_identifier_start = matches!(self.current().kind, TokenKind::Identifier(_))
             .then_some(self.current().span.start.byte_offset);
+        let start = self.current().span.start.byte_offset;
         self.parse_conditional()?;
+        if matches!(
+            self.current().kind,
+            TokenKind::Punctuator(
+                Punctuator::Equal
+                    | Punctuator::PlusAssign
+                    | Punctuator::MinusAssign
+                    | Punctuator::MultiplyAssign
+                    | Punctuator::DivideAssign
+                    | Punctuator::RemainderAssign
+                    | Punctuator::ExponentAssign
+                    | Punctuator::ShiftLeftAssign
+                    | Punctuator::ShiftRightAssign
+                    | Punctuator::UnsignedShiftRightAssign
+                    | Punctuator::BitAndAssign
+                    | Punctuator::BitOrAssign
+                    | Punctuator::BitXorAssign
+            )
+        ) && self.is_web_compat_target(start)
+        {
+            self.advance()?;
+            // The call is made, then the reference throws; the right side is
+            // only parsed.
+            self.emit_instruction(Instruction::ThrowInvalidAssignment)?;
+            self.parse_assignment_rhs()?;
+            self.emit_instruction(Instruction::Drop)?;
+            self.anonymous_function_definition = None;
+            return Ok(());
+        }
         if self.current_ir().context.last_optional_chain.is_some()
             && matches!(
                 self.current().kind,
@@ -295,6 +326,14 @@ impl<'source> Parser<'source> {
         // identifier assignment such as `x = obj.p = function(){}`.
         self.anonymous_function_definition = None;
         self.emit_member_put(target)
+    }
+
+    /// Whether the expression from `start` just parsed is a call in sloppy
+    /// code: Annex B's web-compatible assignment target, which throws a
+    /// ReferenceError when it runs instead of failing to parse.
+    pub(in crate::engine::compiler) fn is_web_compat_target(&self, start: usize) -> bool {
+        let function = self.current_ir();
+        !function.strict && function.context.last_call == Some((function.ops.len(), start))
     }
 
     /// Identifier logical assignment is QuickJS's depth-zero lvalue case. The
@@ -632,8 +671,9 @@ impl<'source> Parser<'source> {
             // QuickJS passes no power flag for a prefix-update operand. This
             // leaves `**` for the outer update expression, so `++x ** 2` is
             // valid while the operand itself must still be an lvalue.
+            let operand = self.current().span.start.byte_offset;
             self.parse_unary_with_power(PowerMode::None)?;
-            self.lower_update_expression(operator_span, increment, false)?;
+            self.lower_update_expression(operator_span, increment, false, operand)?;
             return self.parse_power_suffix(power_mode);
         }
         if matches!(self.current().kind, TokenKind::Keyword(Keyword::Await)) {
@@ -728,10 +768,13 @@ impl<'source> Parser<'source> {
             } else if self.current_ir().ops.len() == operand_start + 1
                 && matches!(
                     self.current_ir().ops[operand_start].op,
+                    // `this` and `new.target` are read by name in arrow
+                    // functions and `eval` code, but are values here.
                     IrOp::Identifier {
                         access: IdentifierAccess::Get,
+                        name,
                         ..
-                    }
+                    } if PseudoBinding::from_name(self.names.name(name)).is_none()
                 )
             {
                 if self.current_ir().strict {
@@ -818,6 +861,7 @@ impl<'source> Parser<'source> {
     }
 
     pub(in crate::engine::compiler) fn parse_postfix(&mut self) -> Result<(), Error> {
+        let operand = self.current().span.start.byte_offset;
         self.parse_left_hand_side_expression()?;
         if !self.current().line_terminator_before
             && matches!(
@@ -827,7 +871,7 @@ impl<'source> Parser<'source> {
         {
             let operator_span = self.current().span;
             let increment = self.is_punctuator(Punctuator::Increment);
-            self.lower_update_expression(operator_span, increment, true)?;
+            self.lower_update_expression(operator_span, increment, true, operand)?;
             self.advance()?;
         }
         Ok(())
@@ -838,7 +882,21 @@ impl<'source> Parser<'source> {
     pub(in crate::engine::compiler) fn parse_left_hand_side_expression(
         &mut self,
     ) -> Result<(), Error> {
+        let start = self.current().span.start.byte_offset;
+        let parenthesized = self.is_punctuator(Punctuator::LeftParen);
         self.parse_primary(true)?;
+        // `(f())` is the call `f()`.
+        if parenthesized
+            && let Some((end, inner)) = self.current_ir().context.last_call
+            && end == self.current_ir().ops.len()
+            && self
+                .lexer
+                .source()
+                .get(start + 1..inner)
+                .is_some_and(|between| between.trim().is_empty())
+        {
+            self.current_ir_mut().context.last_call = Some((end, start));
+        }
         let mut optional_chain: Option<PendingOptionalChain> = None;
         loop {
             let optional_call = if self.is_punctuator(Punctuator::OptionalChain) {
@@ -886,14 +944,6 @@ impl<'source> Parser<'source> {
                     self.promote_tail_identifier_get(IdentifierReferenceAccess::Call)?
                         .is_some_and(|reference| reference.object_environment)
                 };
-                if optional_call && identifier_method {
-                    // Pinned QuickJS 2026-06-04 promotes an authored-with
-                    // identifier to a two-slot Reference, then applies the
-                    // optional-call test with the one-slot accounting used by
-                    // ordinary identifier calls. Its verifier rejects the
-                    // resulting function before execution.
-                    return Err(Error::new(ErrorKind::JsInternal, "inconsistent stack size"));
-                }
                 if optional_call {
                     self.emit_optional_chain_test(
                         optional_chain
@@ -945,6 +995,10 @@ impl<'source> Parser<'source> {
                     }
                 }
                 self.anonymous_function_definition = None;
+                if optional_chain.is_none() {
+                    let end = self.current_ir().ops.len();
+                    self.current_ir_mut().context.last_call = Some((end, start));
+                }
                 continue;
             }
             if optional_chain.is_some() && matches!(self.current().kind, TokenKind::Template(_)) {
@@ -970,7 +1024,13 @@ impl<'source> Parser<'source> {
         operator_span: Span,
         increment: bool,
         postfix: bool,
+        operand: usize,
     ) -> Result<(), Error> {
+        if self.is_web_compat_target(operand) {
+            self.emit_instruction(Instruction::ThrowInvalidAssignment)?;
+            self.anonymous_function_definition = None;
+            return Ok(());
+        }
         if self.current_ir().context.last_optional_chain.is_some() {
             return Err(self.syntax_here("invalid increment/decrement operand"));
         }
@@ -1197,7 +1257,8 @@ impl<'source> Parser<'source> {
                 scope = parent;
             }
             let Some(parent) = self.functions[function_id].parent else {
-                return Ok(false);
+                // A direct `eval` inside the caller's `with`.
+                return Ok(self.functions[function_id].captures_with_object());
             };
             function_id = parent.function;
             scope = parent.definition_scope;

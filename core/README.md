@@ -70,7 +70,7 @@ cargo check --locked -p quickjs-oxide-core --lib --target thumbv7em-none-eabi
 | `host` | the `Host` trait: output, clock, time zone, random seed, promise-rejection events and files |
 | `embed` | the embedder's entries the root crate's API calls, on `NativeCx`, which a `Runtime` lends between entries and the loop lends to a host function: objects, properties, conversions, value construction, host functions and host objects |
 | `clock` | a stopwatch over the host's installed `Monotonic` capability, without platform access |
-| `runtime` | `Runtime`: the heap, the static code store beside it, the single realm and the host services |
+| `runtime` | `Runtime`: the heap, the static code store beside it, the running realm and the host services |
 
 ## The rooting rule
 
@@ -143,6 +143,14 @@ check nothing.
 - A rope's halves live in `Heap.ropes`, keyed by the record, so a
   `StringRecord` stays within 40 bytes; a flattened or dead rope's entry is
   dropped at the next collection.
+- A substring of 1,024 units or more that is at least an eighth of its
+  string shares the units with it (`StringRecord::slice`), so it keeps at
+  most eight times its own size alive. The first such cut moves the
+  string's units behind an `Rc`; `Heap::bytes` counts them until the last
+  user goes. A two-byte string still never holds only one-byte units: the
+  part after its last wide unit is shared from a one-byte copy, and a part
+  before it without a wide unit is copied. `StringRepr::view` gives the
+  units, however they are held.
 - Ephemerons mark in one pass: after the first drain, each weak map's
   entry with an unmarked key waits in a map keyed by the key, and marking
   the key pushes its values.
@@ -188,7 +196,7 @@ check nothing.
   first used ([Heap](../docs/heap.md#shapes-and-validity-cells)).
 - A `CodeUnit` keeps its diagnostic name (`debug_name`) even when the
   compiler strips debug data. Exception handlers, source, positions,
-  definition, filename, direct eval sites and dynamic atom roots share
+  definition, filename, direct eval environments and dynamic atom roots share
   one optional `bytecode::UnitMetadata`. A stripped function without any
   such data needs only the pointer slot. Build units with `CodeBuilder`,
   read tables with `handlers()`, `positions()`, `source()`, `atoms()` and
@@ -227,16 +235,17 @@ and caches.
 - Bindings captured by an inner function live in *cells* (one-slot scope
   objects). The lowering consumes the front end's finished stack code, where
   block structure is expanded into QuickJS's `close_loc` discipline; cells
-  reproduce that discipline exactly. The binding's register holds its cell
+  reproduce that discipline. The binding's register holds its cell
   (`NewCell`, `LoadCell`, `StoreCell`), the stack code's `CloseLocal` is
   `CloseCell` (a fresh cell holding the current value: a `for (let …)`
   iteration), and a closure holds one cell per captured binding, listed by
   the child unit's `captures` and read with `LoadCaptured`/`StoreCaptured`.
   A function reaches its captures through its function object; a frame has
   no scope field.
-- `ClearCell a` puts a captured lexical binding back in the TDZ when its
-  scope is entered again (QuickJS's `set_loc_uninitialized`), keeping the
-  cell that hoisted closures already hold.
+- Entering a scope gives each captured lexical binding a new cell
+  (`NewCellEmpty`, or `NewCell` at the initializer when nothing can see the
+  binding before it). QuickJS resets the old cell instead, which closures
+  still share when an exception left the scope without its `close_loc`.
 - A function whose locals do not fit the 256-register window keeps the rest
   in the slots of a spill scope (`NewSpill`, `LoadSlot`, `StoreSlot`, and
   `Capture::Slot` for a child capturing one), held in the register after the
@@ -408,6 +417,20 @@ and caches.
   gives an `Int32` when the quotient is one.
 - `qjs --gc-stats` prints the collector's statistics.
 
+## Realms
+
+A runtime has one `Realm` struct, which holds the *running* realm: its global
+object and intrinsics. `Heap::realms` holds the state of the others, and
+`Cx::switch_realm` exchanges them. Every function record names its realm. The
+loop's inline frames never cross realms: a callee of another realm is
+`Callee::Foreign`, which re-enters through `call_from_rust` or
+`construct_from_rust`, which switch and switch back; so do a resumed generator
+or async function, a job (which keeps the realm that queued it) and the
+materialization of a pending closure. A same-realm call pays one compare.
+Code that reads `cx.realm` therefore always sees the right realm. A cache that
+holds an intrinsic, or a shape with an intrinsic as prototype, must be per
+realm or check the prototype.
+
 ## The host boundary
 
 - `Host` holds the hooks a port supplies: `write`, `now_ms`,
@@ -421,7 +444,8 @@ and caches.
   takes `name`, `message` and `stack` from own data properties (the
   prototype's `name`, then its `constructor`'s) without running
   JavaScript.
-- Errors get `stack` at construction, from the frame table and the unit's
+- Errors get `stack` at construction: a `Name: message` header kept apart
+  from the lines of the frames, which come from the frame table and the unit's
   sparse `positions` table (a line and column from an instruction on), which
   the lowering derives from the front end's pc-to-source table. A JSON
   module's syntax error carries its position in the module.

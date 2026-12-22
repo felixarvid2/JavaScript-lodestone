@@ -26,7 +26,7 @@ fn branch_closures_keep_their_cells_after_the_frame_drops_its_references() {
 }
 
 #[test]
-fn loop_back_edge_requires_detaching_even_without_a_later_textual_use() {
+fn a_binding_of_the_loop_body_is_dropped_and_one_of_the_loop_detached() {
     let source = r#"
         function collect() {
             let readers = [];
@@ -39,7 +39,12 @@ fn loop_back_edge_requires_detaching_even_without_a_later_textual_use() {
         print(collect().map(f => f()).join());
     "#;
     let code = function(source, "collect");
-    assert!(code.contains(&"CloseCell l2".to_owned()), "{code:#?}");
+    // `i` is captured nowhere; `item` starts anew in the next round.
+    assert!(code.contains(&"LoadUndefined l2".to_owned()), "{code:#?}");
+    assert!(
+        !code.iter().any(|op| op.starts_with("CloseCell")),
+        "{code:#?}"
+    );
     assert_eq!(run_on_core(source), "0,1,2\n");
 }
 
@@ -109,7 +114,7 @@ fn dropping_a_local_preserves_mapped_parameters_and_transitive_captures() {
 }
 
 #[test]
-fn handlers_suspension_and_direct_eval_keep_the_ordinary_close() {
+fn a_finally_and_direct_eval_keep_the_ordinary_close() {
     let source = r#"
         function handler(save) {
             try { { let x = 3; save(() => x); } throw 1; }
@@ -131,8 +136,9 @@ fn handlers_suspension_and_direct_eval_keep_the_ordinary_close() {
     "#;
     for name in ["handler", "generator", "dynamic"] {
         let code = function(source, name);
-        assert!(
+        assert_eq!(
             code.iter().any(|op| op.starts_with("CloseCell")),
+            name != "generator",
             "{name}: {code:#?}"
         );
     }

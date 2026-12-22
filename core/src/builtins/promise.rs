@@ -1,14 +1,15 @@
 //! `Promise`: the constructor, `then`, `catch`, `finally` and the static
-//! combinators, over `vm::jobs`. `Symbol.species` is dropped: `then` and
-//! `finally` use `%Promise%`.
+//! combinators, over `vm::jobs`. `then` and `finally` construct through
+//! `SpeciesConstructor`.
 
 use alloc::vec::Vec;
 
 use super::{
     Native, accessor, install_constructor, link_constructor, methods, native_closure, native_data,
-    to_string_tag,
+    species, to_string_tag,
 };
 use crate::heap::HeapError;
+use crate::heap::object::ObjectKind;
 use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, Value};
@@ -31,6 +32,8 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
             Native::PromiseRejectStatic,
             Native::PromiseAll,
             Native::PromiseAllSettled,
+            Native::PromiseAllKeyed,
+            Native::PromiseAllSettledKeyed,
             Native::PromiseAny,
             Native::PromiseTry,
             Native::PromiseRace,
@@ -63,7 +66,7 @@ fn root(cx: &mut Cx<'_>, value: Value) {
     cx.heap.roots().push(value);
 }
 
-/// `get [Symbol.species]`: `this` (the accessor exists; nothing reads it).
+/// `get [Symbol.species]`: `this`, on every constructor that has one.
 pub(super) fn species_getter(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     Ok(site.this(cx))
 }
@@ -117,11 +120,22 @@ fn this_promise(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
     Err(error::object_expected(cx, "Promise"))
 }
 
+/// `SpeciesConstructor(promise, %Promise%)`, rooted.
+fn species_constructor(cx: &mut Cx<'_>, promise: ObjectId) -> Result<Value, Throw> {
+    species::constructor(
+        cx,
+        promise,
+        Intrinsic::PromisePrototype,
+        Intrinsic::Promise,
+        Intrinsic::Promise,
+    )
+}
+
 /// `Promise.prototype.then(onFulfilled, onRejected)`.
 pub(super) fn then(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let promise = this_promise(cx, &site)?;
     let (on_fulfilled, on_rejected) = (site.arg(cx, 0), site.arg(cx, 1));
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
+    let constructor = species_constructor(cx, promise)?;
     let capability = jobs::new_capability(cx, constructor)?;
     jobs::perform_then(
         cx,
@@ -145,12 +159,12 @@ pub(super) fn catch(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 /// `Promise.prototype.finally(onFinally)`.
 pub(super) fn finally(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.this(cx);
-    if this.as_object().is_none() {
+    let Some(promise) = this.as_object() else {
         return Err(error::type_error(cx, "not an object"));
-    }
+    };
+    let constructor = species_constructor(cx, promise)?;
     let on_finally = site.arg(cx, 0);
     let (then_finally, catch_finally) = if ops::is_callable(cx.heap, on_finally) {
-        let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
         let data = native_data(cx, &[on_finally, constructor])?;
         root(cx, Value::object(data));
         let then_finally = native_closure(cx, Native::PromiseThenFinally, data)?;
@@ -246,21 +260,22 @@ pub(super) fn try_(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if constructor.as_object().is_none() {
         return Err(error::type_error(cx, "not an object"));
     }
-    let [promise, resolve, reject] = jobs::new_capability(cx, constructor)?;
     let function = site.arg(cx, 0);
     let args: Vec<Value> = (1..site.argc).map(|index| site.arg(cx, index)).collect();
     match crate::vm::call(cx, function, Value::UNDEFINED, &args) {
+        // A promise of this constructor is not wrapped again.
         Ok(value) => {
             root(cx, value);
-            crate::vm::call(cx, resolve, Value::UNDEFINED, &[value])?;
+            jobs::promise_resolve(cx, constructor, value)
         }
         Err(Throw(reason)) if error::catchable(cx) => {
             root(cx, reason);
+            let [promise, _, reject] = jobs::new_capability(cx, constructor)?;
             crate::vm::call(cx, reject, Value::UNDEFINED, &[reason])?;
+            Ok(promise)
         }
-        Err(throw) => return Err(throw),
+        Err(throw) => Err(throw),
     }
-    Ok(promise)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -269,6 +284,198 @@ enum Combinator {
     AllSettled,
     Any,
     Race,
+}
+
+/// The shared state of the element functions.
+mod state {
+    pub(super) const VALUES: usize = 0;
+    pub(super) const REMAINING: usize = 1;
+    pub(super) const RESOLVE: usize = 3;
+    pub(super) const REJECT: usize = 4;
+    /// The keys of `allKeyed` and `allSettledKeyed`, else `undefined`.
+    pub(super) const KEYS: usize = 5;
+}
+
+fn shared_state(
+    cx: &mut Cx<'_>,
+    values: ObjectId,
+    keys: Value,
+    capability: [Value; 3],
+) -> Result<ObjectId, Throw> {
+    native_data(
+        cx,
+        &[
+            Value::object(values),
+            Value::int32(1),
+            capability[0],
+            capability[1],
+            capability[2],
+            keys,
+        ],
+    )
+}
+
+/// Adds `by` to the remaining count and returns it.
+fn count(cx: &mut Cx<'_>, shared: ObjectId, by: i32) -> i32 {
+    let remaining = cx
+        .heap
+        .internal_slot(shared, state::REMAINING)
+        .as_int32()
+        .unwrap_or(0)
+        + by;
+    cx.heap
+        .set_internal_slot(shared, state::REMAINING, Value::int32(remaining));
+    remaining
+}
+
+/// The fulfilment and rejection handlers of element `index`, rooted.
+fn handlers(
+    cx: &mut Cx<'_>,
+    kind: Combinator,
+    shared: ObjectId,
+    index: u32,
+    capability: [Value; 3],
+) -> Result<(Value, Value), Throw> {
+    let handlers = match kind {
+        Combinator::Race => (capability[1], capability[2]),
+        Combinator::All => (
+            element_closure(cx, Native::PromiseAllResolveElement, shared, index)?,
+            capability[2],
+        ),
+        Combinator::AllSettled => {
+            // 27.2.4.2.1 step 8: both halves share one `alreadyCalled`
+            // record.
+            let called = native_data(cx, &[Value::FALSE])?;
+            root(cx, Value::object(called));
+            let fulfilled = settled_closure(
+                cx,
+                Native::PromiseAllSettledResolveElement,
+                shared,
+                index,
+                called,
+            )?;
+            root(cx, fulfilled);
+            let rejected = settled_closure(
+                cx,
+                Native::PromiseAllSettledRejectElement,
+                shared,
+                index,
+                called,
+            )?;
+            (fulfilled, rejected)
+        }
+        Combinator::Any => (
+            capability[1],
+            element_closure(cx, Native::PromiseAnyRejectElement, shared, index)?,
+        ),
+    };
+    root(cx, handlers.0);
+    root(cx, handlers.1);
+    Ok(handlers)
+}
+
+/// `Promise.allKeyed` and `allSettledKeyed` (the await-dictionary proposal):
+/// `all` and `allSettled` over an object's enumerable own properties.
+fn keyed_combinator(cx: &mut Cx<'_>, site: CallSite, kind: Combinator) -> Result<Value, Throw> {
+    let constructor = site.this(cx);
+    let capability = jobs::new_capability(cx, constructor)?;
+    let promises = site.arg(cx, 0);
+    let outcome = (|| {
+        let resolve = internal::get_method(cx, constructor, Names::key(cx.realm.names.resolve))?
+            .ok_or_else(|| error::type_error(cx, "not a function"))?;
+        root(cx, resolve);
+        let Some(promises) = promises.as_object() else {
+            return Err(error::type_error(cx, "not an object"));
+        };
+        perform_keyed(cx, kind, constructor, resolve, capability, promises)
+    })();
+    match outcome {
+        Ok(()) => Ok(capability[0]),
+        Err(Throw(reason)) if error::catchable(cx) => {
+            root(cx, reason);
+            crate::vm::call(cx, capability[2], Value::UNDEFINED, &[reason])?;
+            Ok(capability[0])
+        }
+        Err(throw) => Err(throw),
+    }
+}
+
+/// `PerformPromiseAllKeyed`.
+fn perform_keyed(
+    cx: &mut Cx<'_>,
+    kind: Combinator,
+    constructor: Value,
+    resolve: Value,
+    capability: [Value; 3],
+    promises: ObjectId,
+) -> Result<(), Throw> {
+    let all_keys = internal::own_property_keys(cx, promises)?;
+    let values = internal::array_create(cx, 0)?;
+    root(cx, Value::object(values));
+    let keys = internal::array_create(cx, 0)?;
+    root(cx, Value::object(keys));
+    let shared = shared_state(cx, values, Value::object(keys), capability)?;
+    root(cx, Value::object(shared));
+    let mut index = 0u32;
+    for key in all_keys {
+        let enumerable = internal::get_own_property(cx, promises, key)?
+            .is_some_and(|descriptor| descriptor.enumerable == Some(true));
+        if !enumerable {
+            continue;
+        }
+        define_element(cx, keys, index, crate::vm::proxy::key_value(key))?;
+        define_element(cx, values, index, Value::UNDEFINED)?;
+        let value = internal::get(cx, promises, key, Value::object(promises))?;
+        root(cx, value);
+        let next_promise = crate::vm::call(cx, resolve, constructor, &[value])?;
+        root(cx, next_promise);
+        let (on_fulfilled, on_rejected) = handlers(cx, kind, shared, index, capability)?;
+        count(cx, shared, 1);
+        let then = Names::key(cx.realm.names.then);
+        internal::invoke(cx, next_promise, then, &[on_fulfilled, on_rejected])?;
+        index += 1;
+    }
+    if count(cx, shared, -1) == 0 {
+        finish(cx, shared)?;
+    }
+    Ok(())
+}
+
+/// Resolves the capability with the values list: as a fresh array, or as
+/// `CreateKeyedPromiseCombinatorResultObject` for the keyed forms.
+fn finish(cx: &mut Cx<'_>, shared: ObjectId) -> Result<Value, Throw> {
+    let values = cx
+        .heap
+        .internal_slot(shared, state::VALUES)
+        .as_object()
+        .expect("values");
+    let resolve = cx.heap.internal_slot(shared, state::RESOLVE);
+    let result = match cx.heap.internal_slot(shared, state::KEYS).as_object() {
+        Some(keys) => keyed_result(cx, keys, values)?,
+        None => array_from_list(cx, values)?,
+    };
+    root(cx, result);
+    crate::vm::call(cx, resolve, Value::UNDEFINED, &[result])
+}
+
+fn keyed_result(cx: &mut Cx<'_>, keys: ObjectId, values: ObjectId) -> Result<Value, Throw> {
+    let length_key = Names::key(cx.realm.names.length);
+    let length = internal::get(cx, keys, length_key, Value::object(keys))?
+        .as_f64()
+        .unwrap_or(0.0) as u32;
+    let object = cx
+        .heap
+        .alloc_object(ObjectKind::Ordinary, None, 0)
+        .map_err(|error| error::heap_error(cx, error))?;
+    root(cx, Value::object(object));
+    for index in 0..length {
+        let index = internal::index_key(cx, index)?;
+        let key = internal::get(cx, keys, index, Value::object(keys))?;
+        let key = ops::to_property_key(cx, key)?;
+        let value = internal::get(cx, values, index, Value::object(values))?;
+        internal::create_data_property(cx, object, key, value)?;
+    }
+    Ok(Value::object(object))
 }
 
 /// `Promise.all`, `allSettled`, `any` and `race`: `PerformPromiseX` over the
@@ -318,19 +525,8 @@ fn perform(
     // result is a fresh array made from it (CreateArrayFromList).
     let values = internal::array_create(cx, 0).map_err(|throw| (throw, false))?;
     root(cx, Value::object(values));
-    // The shared state of the element closures: the values list, the
-    // remaining count, the capability.
-    let shared = native_data(
-        cx,
-        &[
-            Value::object(values),
-            Value::int32(1),
-            capability[0],
-            capability[1],
-            capability[2],
-        ],
-    )
-    .map_err(|throw| (throw, false))?;
+    let shared =
+        shared_state(cx, values, Value::UNDEFINED, capability).map_err(|throw| (throw, false))?;
     root(cx, Value::object(shared));
     let mut index = 0u32;
     loop {
@@ -348,45 +544,9 @@ fn perform(
             }
             let next_promise = crate::vm::call(cx, resolve, constructor, &[value])?;
             root(cx, next_promise);
-            let (on_fulfilled, on_rejected) = match kind {
-                Combinator::Race => (capability[1], capability[2]),
-                Combinator::All => (
-                    element_closure(cx, Native::PromiseAllResolveElement, shared, index)?,
-                    capability[2],
-                ),
-                Combinator::AllSettled => {
-                    // 27.2.4.2.1 step 8: both halves share one
-                    // `alreadyCalled` record.
-                    let called = native_data(cx, &[Value::FALSE])?;
-                    root(cx, Value::object(called));
-                    let fulfilled = settled_closure(
-                        cx,
-                        Native::PromiseAllSettledResolveElement,
-                        shared,
-                        index,
-                        called,
-                    )?;
-                    root(cx, fulfilled);
-                    let rejected = settled_closure(
-                        cx,
-                        Native::PromiseAllSettledRejectElement,
-                        shared,
-                        index,
-                        called,
-                    )?;
-                    (fulfilled, rejected)
-                }
-                Combinator::Any => (
-                    capability[1],
-                    element_closure(cx, Native::PromiseAnyRejectElement, shared, index)?,
-                ),
-            };
-            root(cx, on_fulfilled);
-            root(cx, on_rejected);
+            let (on_fulfilled, on_rejected) = handlers(cx, kind, shared, index, capability)?;
             if kind != Combinator::Race {
-                let remaining = cx.heap.internal_slot(shared, 1).as_int32().unwrap_or(0);
-                cx.heap
-                    .set_internal_slot(shared, 1, Value::int32(remaining + 1));
+                count(cx, shared, 1);
             }
             let key = Names::key(cx.realm.names.then);
             internal::invoke(cx, next_promise, key, &[on_fulfilled, on_rejected])?;
@@ -398,22 +558,19 @@ fn perform(
     if kind == Combinator::Race {
         return Ok(capability[0]);
     }
-    let remaining = cx.heap.internal_slot(shared, 1).as_int32().unwrap_or(0) - 1;
-    cx.heap
-        .set_internal_slot(shared, 1, Value::int32(remaining));
-    if remaining == 0 {
-        let finish = (|| {
-            let array = array_from_list(cx, values)?;
+    if count(cx, shared, -1) == 0 {
+        let settle = (|| {
             if kind == Combinator::Any {
+                let array = array_from_list(cx, values)?;
                 let error = aggregate_error(cx, array)?;
                 crate::vm::call(cx, capability[2], Value::UNDEFINED, &[error])?;
             } else {
-                crate::vm::call(cx, capability[1], Value::UNDEFINED, &[array])?;
+                finish(cx, shared)?;
             }
             Ok(())
         })();
         // The iterator is done: it is not closed.
-        finish.map_err(|throw| (throw, true))?;
+        settle.map_err(|throw| (throw, true))?;
     }
     Ok(capability[0])
 }
@@ -529,22 +686,18 @@ fn element(cx: &mut Cx<'_>, site: CallSite, element: Value, any: bool) -> Result
     let index = site.data(cx, 1).as_int32().unwrap_or(0) as u32;
     let values = cx
         .heap
-        .internal_slot(shared, 0)
+        .internal_slot(shared, state::VALUES)
         .as_object()
         .expect("values");
     define_element(cx, values, index, element)?;
-    let remaining = cx.heap.internal_slot(shared, 1).as_int32().unwrap_or(0) - 1;
-    cx.heap
-        .set_internal_slot(shared, 1, Value::int32(remaining));
-    if remaining == 0 {
-        let array = array_from_list(cx, values)?;
+    if count(cx, shared, -1) == 0 {
         if any {
-            let reject = cx.heap.internal_slot(shared, 4);
+            let array = array_from_list(cx, values)?;
+            let reject = cx.heap.internal_slot(shared, state::REJECT);
             let error = aggregate_error(cx, array)?;
             return crate::vm::call(cx, reject, Value::UNDEFINED, &[error]);
         }
-        let resolve = cx.heap.internal_slot(shared, 3);
-        return crate::vm::call(cx, resolve, Value::UNDEFINED, &[array]);
+        return finish(cx, shared);
     }
     Ok(Value::UNDEFINED)
 }
@@ -613,4 +766,12 @@ pub(super) fn any(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 pub(super) fn race(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     combinator(cx, site, Combinator::Race)
+}
+
+pub(super) fn all_keyed(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    keyed_combinator(cx, site, Combinator::All)
+}
+
+pub(super) fn all_settled_keyed(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    keyed_combinator(cx, site, Combinator::AllSettled)
 }

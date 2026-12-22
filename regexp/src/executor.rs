@@ -8,7 +8,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::error::Error as StdError;
 use core::fmt;
 use core::ops::Range;
@@ -659,6 +659,16 @@ where
         Ok(())
     }
 
+    /// [`Poller::advance`] for work that may exceed what is left.
+    #[inline]
+    fn charge(&mut self, steps: usize) -> Result<(), ExecutionStop> {
+        if steps >= self.remaining as usize {
+            return self.refill();
+        }
+        self.remaining -= steps as u32;
+        Ok(())
+    }
+
     // Keep required-literal scans and host callbacks out of every character's
     // decrement-and-branch path, even when the checkpoint closure grows.
     #[cold]
@@ -730,6 +740,8 @@ struct ControlFrame {
 
 #[derive(Default)]
 struct AttemptState {
+    /// [`ScratchCache::set_backtrack_bytes`]; 0 for no limit.
+    limit: usize,
     pc: usize,
     position: usize,
     captures: Vec<Option<usize>>,
@@ -750,6 +762,8 @@ const MAX_SCRATCH_BYTES: usize = 32 * 1024;
 #[derive(Default)]
 pub struct ScratchCache {
     spare: RefCell<Option<AttemptState>>,
+    /// The most bytes one backtracking stack may grow to; 0 for no limit.
+    backtrack_bytes: Cell<usize>,
 }
 
 impl ScratchCache {
@@ -757,7 +771,14 @@ impl ScratchCache {
     pub const fn new() -> Self {
         Self {
             spare: RefCell::new(None),
+            backtrack_bytes: Cell::new(0),
         }
+    }
+
+    /// Bounds each backtracking stack of later executions: one that would
+    /// grow past `bytes` fails with [`ExecError::OutOfMemory`].
+    pub fn set_backtrack_bytes(&self, bytes: usize) {
+        self.backtrack_bytes.set(bytes);
     }
 
     fn take(&self) -> Option<AttemptState> {
@@ -799,6 +820,20 @@ impl ScratchCache {
     }
 }
 
+/// Doubles a full backtracking stack, up to `limit` bytes.
+#[cold]
+#[inline(never)]
+fn grow<T>(stack: &mut Vec<T>, limit: usize) -> Result<(), ExecError> {
+    let more = stack.capacity().max(8);
+    let bytes = (stack.capacity() + more).saturating_mul(size_of::<T>());
+    if limit != 0 && bytes > limit {
+        return Err(ExecError::OutOfMemory);
+    }
+    stack
+        .try_reserve_exact(more)
+        .map_err(|_| ExecError::OutOfMemory)
+}
+
 struct Scratch<'a> {
     state: AttemptState,
     cache: &'a ScratchCache,
@@ -813,6 +848,7 @@ impl<'a> Scratch<'a> {
     ) -> Result<Self, ExecError> {
         let mut state = cache.take().unwrap_or_default();
         state.prepare(captures, registers, position)?;
+        state.limit = cache.backtrack_bytes.get();
         Ok(Self { state, cache })
     }
 }
@@ -864,9 +900,9 @@ impl AttemptState {
     }
 
     fn push_backtrack(&mut self, pc: usize) -> Result<(), ExecError> {
-        self.controls
-            .try_reserve(1)
-            .map_err(|_| ExecError::OutOfMemory)?;
+        if self.controls.len() == self.controls.capacity() {
+            grow(&mut self.controls, self.limit)?;
+        }
         self.controls.push(ControlFrame {
             kind: ControlKind::Split { pc },
             position: self.position,
@@ -882,9 +918,9 @@ impl AttemptState {
         limit: usize,
         greedy: bool,
     ) -> Result<(), ExecError> {
-        self.controls
-            .try_reserve(1)
-            .map_err(|_| ExecError::OutOfMemory)?;
+        if self.controls.len() == self.controls.capacity() {
+            grow(&mut self.controls, self.limit)?;
+        }
         self.controls.push(ControlFrame {
             kind: ControlKind::Repeat { pc, limit, greedy },
             position,
@@ -894,9 +930,9 @@ impl AttemptState {
     }
 
     fn push_lookahead(&mut self, negative: bool, target: usize) -> Result<(), ExecError> {
-        self.controls
-            .try_reserve(1)
-            .map_err(|_| ExecError::OutOfMemory)?;
+        if self.controls.len() == self.controls.capacity() {
+            grow(&mut self.controls, self.limit)?;
+        }
         self.controls.push(ControlFrame {
             kind: ControlKind::LookAhead { negative, target },
             position: self.position,
@@ -1082,9 +1118,9 @@ impl AttemptState {
         {
             return Ok(());
         }
-        self.undo
-            .try_reserve(1)
-            .map_err(|_| ExecError::OutOfMemory)?;
+        if self.undo.len() == self.undo.capacity() {
+            grow(&mut self.undo, self.limit)?;
+        }
         self.undo.push(Undo::Capture {
             slot,
             previous: self.captures[slot],
@@ -1107,9 +1143,9 @@ impl AttemptState {
         ) {
             return Ok(());
         }
-        self.undo
-            .try_reserve(1)
-            .map_err(|_| ExecError::OutOfMemory)?;
+        if self.undo.len() == self.undo.capacity() {
+            grow(&mut self.undo, self.limit)?;
+        }
         self.undo.push(Undo::Register {
             register,
             previous: self.registers[register],
@@ -1323,6 +1359,8 @@ where
                     }
                 });
                 if let Some((start, end)) = participating {
+                    // A comparison is as long as the capture.
+                    poller.charge((end - start) / 64)?;
                     let Some(position) = match_back_reference(
                         input,
                         start,

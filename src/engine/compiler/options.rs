@@ -43,10 +43,9 @@ impl Default for CompileOptions {
 
 /// Internal compilation context for one synthetic eval root.
 ///
-/// A direct context compiles against the caller bindings it lists; the front
-/// end's tests use it, and the register lowering declines direct eval code (a
-/// direct `eval` runs as indirect eval). Indirect eval has no external bindings and resolves against the defining
-/// realm's global environment. `caller_strict` is ignored for indirect eval,
+/// A direct context compiles against the caller bindings it lists. Indirect
+/// eval has no external bindings and resolves against the defining realm's
+/// global environment. `caller_strict` is ignored for indirect eval,
 /// matching QuickJS's `JS_EVAL_TYPE_INDIRECT` path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvalCompileContext {
@@ -57,6 +56,9 @@ pub struct EvalCompileContext {
     pub super_call_allowed: bool,
     pub super_allowed: bool,
     pub arguments_forbidden: bool,
+    /// Whether the source is the function expression a `Function`
+    /// constructor makes, whose name is not a binding.
+    pub function_constructor: bool,
 }
 
 impl EvalCompileContext {
@@ -133,6 +135,7 @@ impl EvalCompileContext {
             super_call_allowed,
             super_allowed,
             arguments_forbidden: false,
+            function_constructor: false,
         }
     }
 
@@ -148,6 +151,15 @@ impl EvalCompileContext {
             super_call_allowed: false,
             super_allowed: false,
             arguments_forbidden: false,
+            function_constructor: false,
+        }
+    }
+
+    /// The source a `Function` constructor puts together.
+    pub fn function_constructor() -> Self {
+        Self {
+            function_constructor: true,
+            ..Self::indirect()
         }
     }
 }

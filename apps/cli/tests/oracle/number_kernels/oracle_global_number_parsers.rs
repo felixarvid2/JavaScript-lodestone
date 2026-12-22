@@ -74,28 +74,19 @@ fn parser_function_names_are_stable_in_native_error_stacks() {
     else {
         panic!("parseInt BigInt radix did not throw an Error object");
     };
-    let name_key = runtime.intern_property_key("name").unwrap();
-    let Value::String(name) = context.get_property(&error, &name_key).unwrap() else {
-        panic!("parseInt BigInt radix Error.name was not a string");
-    };
-    let message_key = runtime.intern_property_key("message").unwrap();
-    let Value::String(message) = context.get_property(&error, &message_key).unwrap() else {
-        panic!("parseInt BigInt radix Error.message was not a string");
-    };
     let stack_key = runtime.intern_property_key("stack").unwrap();
     let Value::String(stack) = context.get_property(&error, &stack_key).unwrap() else {
         panic!("parseInt BigInt radix Error.stack was not a string");
     };
-    let rust = format!(
-        "{}: {}\n{}",
-        name.to_utf8_lossy(),
-        message.to_utf8_lossy(),
-        stack.to_utf8_lossy()
-    );
     let output = Command::new(oracle)
         .args(["-e", source])
         .output()
         .expect("run QuickJS numeric parser stack oracle");
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(rust, String::from_utf8(output.stderr).unwrap());
+    // The stack starts with the `Name: message` line, which QuickJS prints
+    // from the two properties.
+    assert_eq!(
+        stack.to_utf8_lossy(),
+        String::from_utf8(output.stderr).unwrap()
+    );
 }

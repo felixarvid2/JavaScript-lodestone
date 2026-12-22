@@ -112,6 +112,17 @@ pub(crate) fn units(heap: &Heap, string: StringId) -> Vec<u16> {
     heap.string(string).repr().units().collect()
 }
 
+/// [`units`] of a string a script sized: the copy is admitted against the
+/// heap cap and counted as work.
+pub(crate) fn try_units(cx: &mut Cx<'_>, string: StringId) -> Result<Vec<u16>, Throw> {
+    let length = cx.heap.string_len(string);
+    let mut out = Vec::new();
+    super::error::reserve(cx, &mut out, length, &[Value::string(string)])?;
+    cx.heap.vm.work(length);
+    out.extend(cx.heap.string(string).repr().units());
+    Ok(out)
+}
+
 pub(crate) fn string_text(heap: &Heap, value: Value) -> String {
     heap.string_text(value.as_string().expect("a string"))
 }
@@ -416,7 +427,7 @@ pub(crate) fn to_string(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
     let names = &cx.realm.names;
     match value.kind() {
         Kind::String => Ok(value),
-        Kind::Int32 => alloc_text(cx, &value.as_int32().unwrap().to_string()),
+        Kind::Int32 => alloc_text(cx, int32_digits(value.as_int32().unwrap(), &mut [0; 11])),
         Kind::Number => alloc_text(cx, &number::to_string(value.as_f64().unwrap())),
         Kind::Bool => Ok(Value::string(if value == Value::TRUE {
             names.true_
@@ -431,6 +442,9 @@ pub(crate) fn to_string(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
             if qjs::to_string_check(&value, 10).is_err() {
                 return Err(error::range_error(cx, "BigInt is too large to allocate"));
             }
+            cx.heap
+                .vm
+                .work(value.limbs.len().saturating_mul(value.limbs.len()));
             alloc_text(cx, &value.to_string_radix10())
         }
         Kind::Object => {
@@ -438,6 +452,25 @@ pub(crate) fn to_string(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
             to_string(cx, primitive)
         }
     }
+}
+
+/// The decimal digits of `value`, written at the end of `buffer`.
+pub(crate) fn int32_digits(value: i32, buffer: &mut [u8; 11]) -> &str {
+    let mut left = value.unsigned_abs();
+    let mut at = buffer.len();
+    loop {
+        at -= 1;
+        buffer[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        at -= 1;
+        buffer[at] = b'-';
+    }
+    core::str::from_utf8(&buffer[at..]).expect("ASCII digits")
 }
 
 /// `ToString` as Rust text.
@@ -623,6 +656,11 @@ fn numeric(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Value, Thro
         (false, false) => Ok(number_op(op, a.as_f64().unwrap(), b.as_f64().unwrap())),
         (true, true) => {
             let (a, b) = (big(cx.heap, a), big(cx.heap, b));
+            // Products and quotients take the product of the lengths.
+            cx.heap.vm.work(match op {
+                Arith::Mul | Arith::Div | Arith::Mod => a.limbs.len() * b.limbs.len(),
+                _ => a.limbs.len() + b.limbs.len(),
+            });
             let result = match op {
                 Arith::Add => qjs::add(&a, &b, false),
                 Arith::Sub => qjs::add(&a, &b, true),
@@ -637,6 +675,9 @@ fn numeric(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Value, Thro
                 Arith::BitOr => qjs::logic(&a, &b, Big::bit_or),
                 Arith::BitXor => qjs::logic(&a, &b, Big::bit_xor),
             };
+            if let (Arith::Pow | Arith::Shl, Ok(value)) = (op, &result) {
+                cx.heap.vm.work(value.limbs.len() * value.limbs.len());
+            }
             big_value(cx, result)
         }
         _ => Err(mixed(cx, op)),
@@ -977,7 +1018,7 @@ pub(crate) fn instance_of(cx: &mut Cx<'_>, x: Value, f: Value) -> Result<bool, T
     };
     cx.heap.vm.natives.push(super::NativeSite {
         depth: cx.heap.vm.frames.len() as u32,
-        pc: super::NO_PC,
+        pc: super::site_of(cx.site_pc),
         callee: handler,
     });
     let result = if is_callable(cx.heap, f) {

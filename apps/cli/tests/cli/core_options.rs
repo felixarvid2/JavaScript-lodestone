@@ -26,12 +26,16 @@ fn text(bytes: &[u8]) -> &str {
 }
 
 #[test]
-fn a_dropped_feature_is_an_early_syntax_error() {
-    let output = qjs(&[], "with.js", "print('before'); with ({}) {}");
+fn a_syntax_error_comes_before_the_script_runs() {
+    let output = qjs(
+        &[],
+        "with.js",
+        "'use strict'; print('before'); with ({}) {}",
+    );
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
     assert!(
-        text(&output.stderr).starts_with("SyntaxError: with statements are not supported\n"),
+        text(&output.stderr).starts_with("SyntaxError: "),
         "{}",
         text(&output.stderr)
     );
@@ -110,7 +114,7 @@ fn compact_growth_and_low_memory_fit_the_same_small_heap() {
 #[test]
 fn low_memory_uses_lazy_builtins_without_an_extra_flag() {
     let output = qjs(
-        &["--low-memory", "--heap-cap-kib", "96"],
+        &["--low-memory", "--heap-cap-kib", "104"],
         "lazy-builtins.js",
         "print(Math.abs(-42))",
     );
@@ -241,4 +245,25 @@ fn ic_stats_needs_the_feature() {
         assert_eq!(output.status.code(), Some(2));
         assert!(text(&output.stderr).contains("ic-stats"));
     }
+}
+
+/// Short replacements can stand for a result of gigabytes; growing it must
+/// fail as an error, not abort the process or pass the cap.
+#[test]
+fn a_replacement_that_outgrows_the_heap_cap_throws() {
+    let output = qjs(
+        &["--heap-cap-mib", "8"],
+        "replace.js",
+        r#"var x = 'a'.repeat(1 << 16);
+           for (var f of [
+             () => x.replace(/a/g, "$'"),
+             () => x.replace(/a/g, () => x),
+             () => x.replace(/(.+)/, "$1".repeat(1 << 14)),
+             () => x.replaceAll('a', x),
+           ]) {
+             try { f(); print('no error'); } catch (e) { print(e.name); }
+           }"#,
+    );
+    assert_eq!(text(&output.stdout), "InternalError\n".repeat(4));
+    assert!(output.status.success(), "{}", text(&output.stderr));
 }

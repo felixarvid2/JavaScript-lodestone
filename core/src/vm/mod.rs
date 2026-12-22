@@ -14,6 +14,9 @@ pub(crate) mod async_generator;
 pub(crate) mod bigint;
 pub(crate) mod class;
 pub mod compile;
+pub(crate) mod dispose;
+pub mod embedder;
+mod environment;
 pub(crate) mod error;
 pub mod ic;
 mod interp;
@@ -102,11 +105,32 @@ pub const NATIVE_STACK_BUDGET: usize = 1 << 20;
 /// stack overflow`: 8 MiB of values.
 pub const DEFAULT_STACK_LIMIT: u32 = 1 << 20;
 
-/// The `pc` of a [`NativeSite`] made by a call from Rust: the caller's
-/// instruction is not known there.
+/// The `pc` of a [`NativeSite`] made by a call from Rust where the caller's
+/// instruction is not known.
 pub(crate) const NO_PC: u32 = u32::MAX;
 
-/// A native call made by the loop, or from Rust (`pc` [`NO_PC`]).
+/// The [`NativeSite::pc`] of a frame whose caller recorded `recorded`
+/// ([`Cx::site_pc`]): the instruction before it, or the cache site as is.
+pub(crate) fn site_of(recorded: u32) -> u32 {
+    match recorded {
+        0 => NO_PC,
+        site if site & interp::SITE != 0 => site,
+        pc => pc - 1,
+    }
+}
+
+impl NativeSite {
+    /// The instruction of `unit`, the calling frame's, that the call is at.
+    pub(crate) fn instruction(&self, unit: &crate::bytecode::CodeUnit) -> Option<u32> {
+        match self.pc {
+            NO_PC => None,
+            site if site & interp::SITE != 0 => interp::resume_pc(unit, site).map(|pc| pc - 1),
+            pc => Some(pc),
+        }
+    }
+}
+
+/// A native call made by the loop, or from Rust (`pc` from [`site_of`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NativeSite {
     /// The frame count when it was made: the caller is `frames[depth - 1]`.
@@ -140,8 +164,6 @@ pub struct VmStack {
     /// Nested re-entries allowed at most: the budget for a host whose stack
     /// the byte measure cannot see (a WebAssembly engine's machine stack).
     pub(crate) native_depth: u32,
-    /// The frame count and instruction index of the call running the
-    /// current native, for the backtrace of an error it creates.
     /// The native calls in progress, innermost last: the frame count and
     /// instruction index of each call and the native it runs, for the
     /// backtrace's `at name (native)` lines and the positions of the frames
@@ -204,6 +226,17 @@ impl Default for VmStack {
 }
 
 impl VmStack {
+    /// Brings the next interrupt poll forward after a native did `units` of
+    /// bulk work (bytes copied, limb products), so that a loop of expensive
+    /// calls polls about as often as a loop of cheap ones.
+    #[inline]
+    pub(crate) fn work(&mut self, units: usize) {
+        if units >= 256 {
+            let steps = u32::try_from(units >> 8).unwrap_or(u32::MAX);
+            self.poll = self.poll.saturating_sub(steps).max(1);
+        }
+    }
+
     /// Makes `registers[..end]` addressable, plus [`SPAN`] values of
     /// padding so a window can be taken at any base below `end`; `false`
     /// when `end` passes the limit. Growth doubles, and indices stay valid,
@@ -285,6 +318,8 @@ pub struct Services {
     pub output: Output,
     /// The embedder's hooks.
     pub(crate) hooks: Box<dyn crate::host::Host>,
+    /// The embedder's part in the language, when it takes one.
+    pub(crate) embedder: Option<alloc::rc::Rc<dyn embedder::Embedder>>,
     /// `Math.random`'s xorshift64* state; never zero.
     random_state: u64,
     /// `Symbol.for`'s registry: content to symbol. Registered symbols are
@@ -298,8 +333,8 @@ pub struct Services {
     pub(crate) compile: Option<compile::CompileFn>,
     /// The embedder's module loader.
     pub(crate) module_host: Option<module::ModuleHost>,
-    /// The module records by normalized name.
-    pub(crate) modules: crate::heap::hash::FxHashMap<String, ObjectId>,
+    /// The module records by realm and normalized name.
+    pub(crate) modules: crate::heap::hash::FxHashMap<(u32, String), ObjectId>,
     /// Async evaluation order shared by every module graph in this runtime.
     pub(crate) module_async_order: u64,
     /// One bounded workspace shared by this runtime's RegExp programs.
@@ -333,6 +368,7 @@ impl Default for Services {
         Services {
             output: Output::default(),
             hooks: Box::new(crate::host::NoHost),
+            embedder: None,
             random_state: 1,
             symbol_registry: Default::default(),
             can_block: false,
@@ -378,6 +414,11 @@ pub(crate) struct Cx<'a> {
     pub static_code: &'a CodeStore,
     pub realm: &'a Realm,
     pub host: &'a mut Services,
+    /// Where the running frame is while a slow path of it runs code, so that
+    /// a frame entered from Rust records its caller's place: the next
+    /// instruction, or a property access's cache site ([`interp::resume_pc`]);
+    /// zero when not known. Whoever sets it restores it.
+    pub site_pc: u32,
 }
 
 impl<'a> Cx<'a> {
@@ -406,6 +447,35 @@ impl Cx<'_> {
         crate::bytecode::Units {
             code: self.static_code,
             dynamic: &self.heap.code,
+        }
+    }
+
+    /// Makes `to` the running realm; returns the one that was.
+    pub(crate) fn switch_realm(&mut self, to: u32) -> u32 {
+        let from = self.heap.realm;
+        if from != to {
+            self.heap.realms[from as usize] = self.realm.save();
+            self.realm.load(&self.heap.realms[to as usize]);
+            self.heap.realm = to;
+            self.heap.jobs.realm = to;
+        }
+        from
+    }
+
+    /// Runs `body` with `realm` as the running realm.
+    pub(crate) fn in_realm<T>(&mut self, realm: u32, body: impl FnOnce(&mut Self) -> T) -> T {
+        let from = self.switch_realm(realm);
+        let result = body(self);
+        self.switch_realm(from);
+        result
+    }
+
+    /// Realm `realm`'s intrinsic.
+    pub(crate) fn intrinsic_of(&self, realm: u32, intrinsic: crate::Intrinsic) -> ObjectId {
+        if realm == self.heap.realm {
+            self.realm.intrinsic(intrinsic)
+        } else {
+            self.heap.realms[realm as usize].intrinsics[intrinsic as usize]
         }
     }
 

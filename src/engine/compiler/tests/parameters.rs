@@ -201,7 +201,7 @@ fn parameter_binding_patterns_publish_quickjs_anonymous_argument_abi() {
             .unwrap();
     let function = script.constants()[0].as_child().unwrap();
     assert_eq!(function.metadata().argument_count, 3);
-    assert_eq!(function.metadata().defined_argument_count, 4);
+    assert_eq!(function.metadata().defined_argument_count, 3);
     assert_eq!(function.metadata().rest_parameter, None);
     assert_eq!(function.metadata().rest_pattern_start, Some(3));
     assert_eq!(function.metadata().parameter_environment_local_count, 0);
@@ -257,7 +257,7 @@ fn parameter_binding_patterns_publish_quickjs_anonymous_argument_abi() {
     let rest_only = compile_unlinked_script("(function(...[a,b]){})").unwrap();
     let rest_only = rest_only.constants()[0].as_child().unwrap();
     assert_eq!(rest_only.metadata().argument_count, 0);
-    assert_eq!(rest_only.metadata().defined_argument_count, 1);
+    assert_eq!(rest_only.metadata().defined_argument_count, 0);
     assert_eq!(rest_only.metadata().rest_pattern_start, Some(0));
     assert_eq!(rest_only.metadata().pattern_argument_count, 0);
     assert_eq!(rest_only.argument_definitions(), []);
@@ -312,7 +312,7 @@ fn parameter_binding_patterns_execute_across_sync_function_forms() {
             })(40,2)"#,
         ),
         Value::String(JsString::from_static(
-            "42|2|0|0|0|0|1|1|1|1|1|1|0|1|1|2|2|42|1"
+            "42|2|0|0|0|0|0|0|0|0|0|0|0|0|0|1|1|42|1"
         ))
     );
 }
@@ -499,6 +499,9 @@ fn parameter_assignment_prescan_retains_quickjs_bits_at_the_depth_bound() {
         pending_unsupported: None,
         lookahead: Default::default(),
         stack_guard: crate::engine::compiler::stack_guard::ParserStackGuard::new(),
+        lazy: None,
+        whole_first: false,
+        block_functions: Default::default(),
     };
 
     assert_eq!(parser.parenthesized_parameter_has_assignment(), Some(true));
@@ -558,6 +561,9 @@ fn lookahead_test_parser(source: &str) -> Parser<'_> {
         pending_unsupported: None,
         lookahead: Default::default(),
         stack_guard: crate::engine::compiler::stack_guard::ParserStackGuard::new(),
+        lazy: None,
+        whole_first: false,
+        block_functions: Default::default(),
     }
 }
 
@@ -813,7 +819,7 @@ fn parameter_expression_binding_patterns_publish_the_quickjs_argument_scope_abi(
 }
 
 #[test]
-fn parameter_expression_binding_patterns_match_quickjs_scope_copy_and_length_quirks() {
+fn parameter_expression_binding_patterns_keep_their_scopes_and_lengths() {
     assert_eq!(
         evaluate_in_context(
             "(function(){var key='outer';return (function({[String(key)]:value},[x=1]){var key='body';return value})({outer:42,undefined:1},[])})()",
@@ -834,7 +840,7 @@ fn parameter_expression_binding_patterns_match_quickjs_scope_copy_and_length_qui
         evaluate_in_context(
             "[(function([a=1],b){}).length,(function([a]=[1],b){}).length,(function(a,[b=1],c){}).length,(function(a,[b]=[1],c){}).length,(function(a,...[b=1]){}).length,(function(a=1,...[b]){}).length].join('|')",
         ),
-        Value::String(JsString::from_static("2|0|3|1|2|0"))
+        Value::String(JsString::from_static("2|0|3|1|1|0"))
     );
     assert_eq!(
         evaluate_in_context(
@@ -1271,4 +1277,17 @@ fn identifier_rest_parameter_early_errors_match_quickjs_policy() {
         .expect("a sloppy ordinary simple parameter list may contain duplicates");
     compile_unlinked_script("'use strict';function f(...rest){}")
         .expect("inherited strictness does not make a rest parameter directive invalid");
+}
+
+#[test]
+fn a_slash_after_a_template_divides_in_arrow_parameter_defaults() {
+    for source in [
+        "((a=`8`/2)=>a)()",
+        "((a=`8${''}`/2)=>a)()",
+        "((a=`${`16`/2}`/2)=>a)()",
+        "((a=`8`/2,b=/[)]/.source)=>a)()",
+        "(([a=`8`/2]=[])=>a)()",
+    ] {
+        assert_eq!(evaluate_in_context(source), Value::Int(4), "{source}");
+    }
 }

@@ -5,7 +5,8 @@
 
 use oxide_core::bytecode::builder::UnitLayout;
 use oxide_core::bytecode::{
-    Capture, CodeBuilder, CodeUnit, Format, Handler, Insn, Opcode, ValidateErrorKind, flags,
+    Capture, CodeBuilder, CodeUnit, EvalEnvironment, Format, Handler, Insn, Opcode,
+    ValidateErrorKind, flags,
 };
 use oxide_core::heap::gc::HeapLimits;
 use oxide_core::{CodeStore, PropertyKey, Runtime, Value};
@@ -56,7 +57,7 @@ fn a_name_does_not_require_the_optional_code_tables() {
     assert!(code.filename().is_none());
     assert!(code.position(0).is_none());
     assert!(code.source().is_none());
-    assert!(code.direct_eval_sites().is_empty());
+    assert!(code.eval_environments().is_empty());
     assert!(code.atoms().is_empty());
     assert!(code.metadata().is_none());
 
@@ -98,6 +99,36 @@ fn literal_finish_names_its_creator_and_object_register() {
     assert_eq!(validate(&make(5, 999)), Err(ValidateErrorKind::Target(999)));
 }
 
+#[test]
+fn a_direct_eval_names_its_call_and_environment() {
+    let make = |environments: usize, call: (Opcode, u8)| {
+        let mut unit = unit(8, |b| {
+            b.raw(Insn::new(Opcode::DirectEval, 5, 5, 2, 0));
+            b.call(call.0, 5, call.1, 2);
+            b.op(Opcode::ReturnUndefined);
+        });
+        unit.metadata_mut().eval_environments = (0..environments)
+            .map(|_| EvalEnvironment {
+                captures: Box::new([]),
+                descriptor: Box::new([]),
+            })
+            .collect();
+        unit
+    };
+    let good = make(1, (Opcode::Call, 5));
+    assert_eq!(validate(&good), Ok(()));
+    let text = oxide_core::bytecode::disassemble(
+        &good,
+        &mut oxide_core::bytecode::disasm::key_placeholder,
+    );
+    assert!(text.contains("t0, t0, 2, env0"), "{text}");
+    let bad = Err(ValidateErrorKind::EvalEnvironment(0));
+    assert_eq!(validate(&make(0, (Opcode::Call, 5))), bad);
+    // It would skip an instruction that is not its call.
+    assert_eq!(validate(&make(1, (Opcode::Call, 4))), bad);
+    assert_eq!(validate(&make(1, (Opcode::CallMethod, 5))), bad);
+}
+
 /// Builds every opcode through the builder with format-specific operands,
 /// publishes the unit and checks each disassembled line.
 #[test]
@@ -106,13 +137,16 @@ fn every_opcode_round_trips_through_the_disassembler() {
     let mut builder = CodeBuilder::new();
     let mut expected = Vec::new();
     // The spill opcodes need a spill scope: `spill_scope_accesses_validate`.
-    let spill = [
+    // A `DirectEval` needs its call and an environment:
+    // `a_direct_eval_names_its_call_and_environment`.
+    let own_tests = [
+        Opcode::DirectEval,
         Opcode::NewSpill,
         Opcode::LoadSlot,
         Opcode::StoreSlot,
         Opcode::FinishObjectLit,
     ];
-    for &op in Opcode::ALL.iter().filter(|op| !spill.contains(op)) {
+    for &op in Opcode::ALL.iter().filter(|op| !own_tests.contains(op)) {
         // Registers: this, p0, p1, l0, l1, t0 = 5, t1 = 6, ...
         let operands = match op.format() {
             Format::None => {
@@ -199,6 +233,7 @@ fn every_opcode_round_trips_through_the_disassembler() {
                 builder.a_wide(op, 5, 300);
                 "t0, t295".into()
             }
+            Format::DirectEval => unreachable!("has its own test"),
         };
         expected.push((op, operands));
     }

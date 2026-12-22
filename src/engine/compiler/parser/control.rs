@@ -41,9 +41,9 @@ impl<'source> Parser<'source> {
                     matches!(
                         control.kind,
                         BreakControlKind::Loop | BreakControlKind::ForIn | BreakControlKind::ForOf
-                    ) && control.label_name.as_deref() == Some(label_name)
+                    ) && control.labels.iter().any(|label| label == label_name)
                 }
-                Some(label_name) => control.label_name.as_deref() == Some(label_name),
+                Some(label_name) => control.labels.iter().any(|label| label == label_name),
                 None if is_continue => {
                     matches!(
                         control.kind,
@@ -93,6 +93,7 @@ impl<'source> Parser<'source> {
         };
         let mut cleanup_scope = current_scope;
         for (control_index, control_kind, control_scope, drop_count) in crossed_controls {
+            let is_for_await = self.current_ir().context.break_controls[control_index].is_for_await;
             self.emit_scope_closures(cleanup_scope, control_scope)?;
             cleanup_scope = control_scope;
             match control_kind {
@@ -127,7 +128,11 @@ impl<'source> Parser<'source> {
                             "for-of control has the wrong iterator-record depth",
                         ));
                     }
-                    self.emit_instruction(Instruction::IteratorClose)?;
+                    if is_for_await {
+                        self.emit_for_await_close()?;
+                    } else {
+                        self.emit_instruction(Instruction::IteratorClose)?;
+                    }
                 }
                 BreakControlKind::DestructuringIterator => {
                     if drop_count != 3 {
@@ -196,15 +201,17 @@ impl<'source> Parser<'source> {
         let record_depth = entry_depth
             .checked_add(1)
             .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
+        let labels = self.take_label_set(label_name);
         self.current_ir_mut()
             .context
             .break_controls
             .push(BreakControlContext {
                 kind: BreakControlKind::ForIn,
-                label_name,
+                labels,
                 scope: outer_scope,
                 entry_depth: record_depth,
                 drop_count: 1,
+                is_for_await: false,
                 break_jumps: Vec::new(),
                 continue_jumps: Vec::new(),
                 finally_gosubs: Vec::new(),
@@ -225,15 +232,17 @@ impl<'source> Parser<'source> {
         let record_depth = entry_depth
             .checked_add(3)
             .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
+        let labels = self.take_label_set(label_name);
         self.current_ir_mut()
             .context
             .break_controls
             .push(BreakControlContext {
                 kind: BreakControlKind::ForOf,
-                label_name,
+                labels,
                 scope: outer_scope,
                 entry_depth: record_depth,
                 drop_count: 3,
+                is_for_await: false,
                 break_jumps: Vec::new(),
                 continue_jumps: Vec::new(),
                 finally_gosubs: Vec::new(),
@@ -290,7 +299,7 @@ impl<'source> Parser<'source> {
             .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
         let control = self.pop_break_control()?;
         if control.kind != BreakControlKind::ForOfAssignmentFragment
-            || control.label_name.is_some()
+            || !control.labels.is_empty()
             || control.entry_depth != record_depth
             || control.drop_count != 3
             || !control.break_jumps.is_empty()
@@ -309,7 +318,7 @@ impl<'source> Parser<'source> {
     ) -> Result<(), Error> {
         let control = self.pop_break_control()?;
         if control.kind != BreakControlKind::DestructuringIterator
-            || control.label_name.is_some()
+            || !control.labels.is_empty()
             || control.entry_depth
                 != self
                     .current_ir()
@@ -329,6 +338,16 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
+    /// The label set of the statement whose last label is `label_name`: the
+    /// labels pending before it in the chain, then that one.
+    fn take_label_set(&mut self, label_name: Option<String>) -> Vec<String> {
+        label_name.map_or_else(Vec::new, |label_name| {
+            let mut labels = std::mem::take(&mut self.current_ir_mut().context.pending_labels);
+            labels.push(label_name);
+            labels
+        })
+    }
+
     pub(in crate::engine::compiler) fn push_break_control(
         &mut self,
         kind: BreakControlKind,
@@ -337,15 +356,17 @@ impl<'source> Parser<'source> {
         drop_count: usize,
     ) {
         let scope = self.current_ir().context.current_scope;
+        let labels = self.take_label_set(label_name);
         self.current_ir_mut()
             .context
             .break_controls
             .push(BreakControlContext {
                 kind,
-                label_name,
+                labels,
                 scope,
                 entry_depth,
                 drop_count,
+                is_for_await: false,
                 break_jumps: Vec::new(),
                 continue_jumps: Vec::new(),
                 finally_gosubs: Vec::new(),
@@ -400,26 +421,6 @@ impl<'source> Parser<'source> {
             // observable ordering as `emit_return`.
             self.emit_instruction_at(Instruction::Await, source_offset(return_span)?)?;
         }
-        let async_iterator_return =
-            if self.current_ir().execution_kind == BytecodeFunctionKind::AsyncGenerator
-                && self
-                    .current_ir()
-                    .context
-                    .break_controls
-                    .iter()
-                    .any(|control| {
-                        matches!(
-                            control.kind,
-                            BreakControlKind::DestructuringIterator | BreakControlKind::ForOf
-                        )
-                    })
-            {
-                Some(self.add_constant(IrConstant::Primitive(Value::String(
-                    JsString::from_static("return"),
-                )))?)
-            } else {
-                None
-            };
         // QuickJS walks BlockEnv entries from inner to outer and interleaves
         // iterator closing with finally execution. Keeping that order is
         // observable when either an iterator `return` method or a finally body
@@ -450,44 +451,8 @@ impl<'source> Parser<'source> {
                             "return unwind targeted an invalid iterator record",
                         ));
                     }
-                    if let Some(return_name) = async_iterator_return {
-                        // Pinned QuickJS hand-lowers AsyncGenerator return
-                        // cleanup instead of using OP_iterator_close:
-                        //
-                        //   iter next ... completion
-                        //     -> completion iter
-                        //     -> completion iter return
-                        //
-                        // A nullish return method is ignored. Otherwise it is
-                        // called without arguments, its immediate result is
-                        // checked as an Object *before* Await, and the settled
-                        // value is discarded without a second object check.
-                        self.emit_instruction(Instruction::IteratorDetachPreserve)?;
-                        self.current_ir_mut().context.stack_depth = handler_depth - 1;
-                        self.emit_instruction(Instruction::GetField2(return_name))?;
-                        self.emit_instruction(Instruction::Dup)?;
-                        self.emit_instruction(Instruction::IsUndefinedOrNull)?;
-                        let missing_return =
-                            self.emit_instruction(Instruction::IfTrue(u32::MAX))?;
-                        self.emit_instruction(Instruction::CallMethod(0))?;
-                        self.emit_instruction(Instruction::IteratorCheckObject)?;
-                        self.emit_instruction(Instruction::Await)?;
-                        let close_done = self.emit_instruction(Instruction::Goto(u32::MAX))?;
-
-                        let missing_target = self.current_ir().ops.len();
-                        self.current_ir_mut().context.stack_depth = handler_depth;
-                        self.patch_jump(missing_return, missing_target)?;
-                        // Drop the nullish method; the common tail then drops
-                        // the retained iterator or settled close result.
-                        self.emit_instruction(Instruction::Drop)?;
-                        let close_done_target = self.current_ir().ops.len();
-                        self.patch_jump(close_done, close_done_target)?;
-                        self.require_stack_depth(
-                            handler_depth - 1,
-                            "async-generator iterator-return branch",
-                        )?;
-                        self.emit_instruction(Instruction::Drop)?;
-                        self.current_ir_mut().context.stack_depth = handler_depth - 2;
+                    if self.current_ir().context.break_controls[control_index].is_for_await {
+                        self.emit_async_iterator_close(handler_depth)?;
                     } else {
                         self.emit_instruction(Instruction::IteratorClosePreserve)?;
                         // The generic instruction effect is value preserving,
@@ -539,6 +504,51 @@ impl<'source> Parser<'source> {
             Instruction::Return
         };
         self.emit_instruction_at(instruction, source_offset(return_span)?)?;
+        Ok(())
+    }
+
+    /// AsyncIteratorClose of the `for await` record on top of the stack.
+    pub(in crate::engine::compiler) fn emit_for_await_close(&mut self) -> Result<(), Error> {
+        let handler_depth = self.current_ir().context.stack_depth;
+        self.emit_instruction(Instruction::Undefined)?;
+        self.emit_async_iterator_close(handler_depth)?;
+        self.emit_instruction(Instruction::Drop)?;
+        Ok(())
+    }
+
+    /// AsyncIteratorClose of the record whose top is at `handler_depth`, below
+    /// a completion value that is kept:
+    ///
+    ///   iter next done ... completion -> completion
+    ///
+    /// A nullish `return` method is ignored. Otherwise it is called without
+    /// arguments, its result is awaited and must then be an object.
+    fn emit_async_iterator_close(&mut self, handler_depth: usize) -> Result<(), Error> {
+        let return_name = self.add_constant(IrConstant::Primitive(Value::String(
+            JsString::from_static("return"),
+        )))?;
+        self.emit_instruction(Instruction::IteratorDetachPreserve)?;
+        self.current_ir_mut().context.stack_depth = handler_depth - 1;
+        self.emit_instruction(Instruction::GetField2(return_name))?;
+        self.emit_instruction(Instruction::Dup)?;
+        self.emit_instruction(Instruction::IsUndefinedOrNull)?;
+        let missing_return = self.emit_instruction(Instruction::IfTrue(u32::MAX))?;
+        self.emit_instruction(Instruction::CallMethod(0))?;
+        self.emit_instruction(Instruction::Await)?;
+        self.emit_instruction(Instruction::IteratorCheckObject)?;
+        let close_done = self.emit_instruction(Instruction::Goto(u32::MAX))?;
+
+        let missing_target = self.current_ir().ops.len();
+        self.current_ir_mut().context.stack_depth = handler_depth;
+        self.patch_jump(missing_return, missing_target)?;
+        // Drop the nullish method; the common tail then drops the retained
+        // iterator or settled close result.
+        self.emit_instruction(Instruction::Drop)?;
+        let close_done_target = self.current_ir().ops.len();
+        self.patch_jump(close_done, close_done_target)?;
+        self.require_stack_depth(handler_depth - 1, "iterator-return branch")?;
+        self.emit_instruction(Instruction::Drop)?;
+        self.current_ir_mut().context.stack_depth = handler_depth - 2;
         Ok(())
     }
 }

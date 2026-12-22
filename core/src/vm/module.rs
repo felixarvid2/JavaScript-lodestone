@@ -44,11 +44,25 @@ pub enum ModuleBinding {
     ImportMeta,
 }
 
+/// The phase of an import (the source-phase-imports and deferring module
+/// evaluation proposals).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImportPhase {
+    /// `import`: the module is evaluated with its importer.
+    #[default]
+    Evaluation,
+    /// `import defer`: its namespace evaluates it on first use.
+    Defer,
+    /// `import source`: its source object. A source text module has none.
+    Source,
+}
+
 /// One requested module.
 #[derive(Clone, Debug)]
 pub struct ModuleRequest {
     pub specifier: String,
     pub attributes: Vec<(String, String)>,
+    pub phase: ImportPhase,
 }
 
 /// One import: from request `request`, the export `name` (`None` for the
@@ -291,6 +305,7 @@ const FUNCTION: usize = 1;
 const NAMESPACE: usize = 2;
 const ERROR: usize = 3;
 const CAPABILITY: usize = 4;
+const DEFERRED_NAMESPACE: usize = 5;
 const SLOTS: usize = 7;
 
 fn data<'a>(cx: &'a Cx<'_>, module: ObjectId) -> &'a ModuleData {
@@ -342,7 +357,7 @@ fn compile_error(cx: &mut Cx<'_>, failure: CompileError) -> Throw {
 /// references one (for instance through a cycle back to the failing module) —
 /// is evicted so no half-built record remains reachable.
 fn load(cx: &mut Cx<'_>, name: &str, attributes: &[(String, String)]) -> Result<ObjectId, Throw> {
-    if let Some(&module) = cx.host.modules.get(name) {
+    if let Some(&module) = cx.host.modules.get(&(cx.heap.realm, name.to_owned())) {
         return Ok(module);
     }
     let heap_mark = cx.heap.modules.len();
@@ -362,7 +377,7 @@ fn load_inner(
     attributes: &[(String, String)],
     created: &mut Vec<(String, ObjectId)>,
 ) -> Result<ObjectId, Throw> {
-    if let Some(&module) = cx.host.modules.get(name) {
+    if let Some(&module) = cx.host.modules.get(&(cx.heap.realm, name.to_owned())) {
         return Ok(module);
     }
     let Some(host) = cx.host.module_host else {
@@ -378,6 +393,37 @@ fn load_inner(
         attributes,
     );
     let source = source.map_err(|failure| compile_error(cx, failure))?;
+    let module = record(cx, name, source)?;
+    cx.heap.modules.push(Value::object(module));
+    cx.host
+        .modules
+        .insert((cx.heap.realm, name.to_owned()), module);
+    created.push((name.to_owned(), module));
+    // The requested modules, depth first.
+    let requests = data(cx, module).tables.requests.clone();
+    for request in &requests {
+        if request.phase == ImportPhase::Source {
+            // Linking the importer throws, so nothing is loaded for it: the
+            // record stands in for itself.
+            data_mut(cx, module).requested.push(module);
+            continue;
+        }
+        let normalized = (host.normalize)(
+            &mut Compiler::new(cx.heap, cx.static_code, cx.realm),
+            name,
+            &request.specifier,
+            &request.attributes,
+        );
+        let normalized = normalized.map_err(|failure| compile_error(cx, failure))?;
+        let required = load_inner(cx, &normalized, &request.attributes, created)?;
+        data_mut(cx, module).requested.push(required);
+    }
+    data_mut(cx, module).status = Status::Unlinked;
+    Ok(module)
+}
+
+/// The record of `source`, unrooted, its requests not loaded.
+fn record(cx: &mut Cx<'_>, name: &str, source: ModuleSource) -> Result<ObjectId, Throw> {
     let mark = cx.heap.roots().mark();
     let result = match source {
         ModuleSource::Compiled {
@@ -393,23 +439,7 @@ fn load_inner(
         ModuleSource::Synthetic { exports } => synthetic_module(cx, name, &exports),
     };
     cx.heap.roots().truncate(mark);
-    let module = result?;
-    created.push((name.to_owned(), module));
-    // The requested modules, depth first.
-    let requests = data(cx, module).tables.requests.clone();
-    for request in &requests {
-        let normalized = (host.normalize)(
-            &mut Compiler::new(cx.heap, cx.static_code, cx.realm),
-            name,
-            &request.specifier,
-            &request.attributes,
-        );
-        let normalized = normalized.map_err(|failure| compile_error(cx, failure))?;
-        let required = load_inner(cx, &normalized, &request.attributes, created)?;
-        data_mut(cx, module).requested.push(required);
-    }
-    data_mut(cx, module).status = Status::Unlinked;
-    Ok(module)
+    result
 }
 
 #[cold]
@@ -449,7 +479,7 @@ fn evict_failed_load(cx: &mut Cx<'_>, heap_mark: usize, created: &[(String, Obje
     let mut any_tainted = false;
     for ((name, _), &is_tainted) in created.iter().zip(&tainted) {
         if is_tainted {
-            cx.host.modules.remove(name.as_str());
+            cx.host.modules.remove(&(cx.heap.realm, name.clone()));
             any_tainted = true;
         }
     }
@@ -606,8 +636,6 @@ fn create(
             0,
         )
         .map_err(|e| heap_error(cx, e))?;
-    cx.heap.modules.push(Value::object(module));
-    cx.host.modules.insert(name.to_owned(), module);
     Ok(module)
 }
 
@@ -622,7 +650,7 @@ struct ModuleParts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Resolution {
     Binding(ObjectId, u16),
-    Namespace(ObjectId),
+    Namespace(ObjectId, ImportPhase),
 }
 
 enum Resolved {
@@ -660,9 +688,10 @@ fn resolve_export(
                 {
                     Some(import) => {
                         let imported = record.requested[import.request as usize];
+                        let phase = record.tables.requests[import.request as usize].phase;
                         let import_name = import.name.clone();
                         match import_name {
-                            None => Resolved::Found(Resolution::Namespace(imported)),
+                            None => Resolved::Found(Resolution::Namespace(imported, phase)),
                             Some(import_name) => resolve_export(cx, imported, &import_name, set),
                         }
                     }
@@ -674,8 +703,9 @@ fn resolve_export(
                 name: import_name,
             } => {
                 let imported = record.requested[request as usize];
+                let phase = record.tables.requests[request as usize].phase;
                 match import_name {
-                    None => Resolved::Found(Resolution::Namespace(imported)),
+                    None => Resolved::Found(Resolution::Namespace(imported, phase)),
                     Some(import_name) => resolve_export(cx, imported, &import_name, set),
                 }
             }
@@ -747,14 +777,29 @@ fn resolve_error(cx: &mut Cx<'_>, resolved: &Resolved, module: ObjectId, name: &
     syntax(cx, message)
 }
 
-/// `GetModuleNamespace(module)`.
-pub(crate) fn namespace(cx: &mut Cx<'_>, module: ObjectId) -> Result<ObjectId, Throw> {
-    if let Some(namespace) = slot(cx, module, NAMESPACE).as_object() {
+/// `GetModuleNamespace(module, phase)`: the deferred namespace of a module
+/// is another object, which evaluates the module on first use and has no
+/// `then`.
+pub(crate) fn namespace(
+    cx: &mut Cx<'_>,
+    module: ObjectId,
+    phase: ImportPhase,
+) -> Result<ObjectId, Throw> {
+    let deferred = phase == ImportPhase::Defer;
+    let cache = if deferred {
+        DEFERRED_NAMESPACE
+    } else {
+        NAMESPACE
+    };
+    if let Some(namespace) = slot(cx, module, cache).as_object() {
         return Ok(namespace);
     }
     let names = exported_names(cx, module, &mut Vec::new());
     let mut exports: Vec<(Vec<u16>, Resolution)> = Vec::new();
     for name in names {
+        if deferred && name == "then" {
+            continue;
+        }
         if let Resolved::Found(resolution) = resolve_export(cx, module, &name, &mut Vec::new()) {
             exports.push((name.encode_utf16().collect(), resolution));
         }
@@ -762,7 +807,7 @@ pub(crate) fn namespace(cx: &mut Cx<'_>, module: ObjectId) -> Result<ObjectId, T
     exports.sort_by(|a, b| a.0.cmp(&b.0));
     let mut keys = Vec::with_capacity(exports.len());
     let mut slots = vec![Value::object(module)];
-    // The keys are rooted until the namespace holds them.
+    // The keys and holders are rooted until the namespace holds them.
     let mark = cx.heap.roots().mark();
     let namespace = (|| {
         for (name, resolution) in &exports {
@@ -776,13 +821,25 @@ pub(crate) fn namespace(cx: &mut Cx<'_>, module: ObjectId) -> Result<ObjectId, T
             keys.push(key);
             slots.push(match *resolution {
                 Resolution::Binding(owner, binding) => cell(cx, owner, binding),
-                Resolution::Namespace(owner) => Value::object(owner),
+                Resolution::Namespace(owner, ImportPhase::Defer) => {
+                    // Not the deferred namespace itself, which may be the
+                    // one being made.
+                    let holder = native_data(cx, &[Value::object(owner)])?;
+                    cx.heap.roots().push(Value::object(holder));
+                    Value::object(holder)
+                }
+                Resolution::Namespace(owner, _) => Value::object(owner),
             });
         }
+        let tag = if deferred {
+            InternalTag::DeferredNamespace
+        } else {
+            InternalTag::None
+        };
         cx.heap
             .alloc_internal(
                 ObjectKind::ModuleNamespace,
-                InternalTag::None,
+                tag,
                 None,
                 1,
                 &slots,
@@ -797,7 +854,11 @@ pub(crate) fn namespace(cx: &mut Cx<'_>, module: ObjectId) -> Result<ObjectId, T
     // Interning may collect: the namespace is not reachable yet.
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(namespace));
-    let tag = cx.heap.intern("Module");
+    let tag = cx.heap.intern(if deferred {
+        "Deferred Module"
+    } else {
+        "Module"
+    });
     cx.heap.roots().truncate(mark);
     let tag = tag.map_err(|e| error::heap_error(cx, e))?;
     let key = crate::runtime::WellKnown::key(cx.realm.symbols.to_string_tag);
@@ -809,7 +870,7 @@ pub(crate) fn namespace(cx: &mut Cx<'_>, module: ObjectId) -> Result<ObjectId, T
             Value::string(tag),
         )
         .map_err(|e| error::heap_error(cx, e))?;
-    set_slot(cx, module, NAMESPACE, Value::object(namespace));
+    set_slot(cx, module, cache, Value::object(namespace));
     Ok(namespace)
 }
 
@@ -822,8 +883,16 @@ pub(crate) fn namespace_value(
 ) -> Result<Value, Throw> {
     let holder = cx.heap.internal_slot(object, position + 1);
     let holder = holder.as_object().expect("a binding holder");
-    if cx.heap.internal_tag(holder) == InternalTag::Module {
-        return namespace(cx, holder).map(Value::object);
+    match cx.heap.internal_tag(holder) {
+        InternalTag::Module => {
+            return namespace(cx, holder, ImportPhase::Evaluation).map(Value::object);
+        }
+        InternalTag::NativeData => {
+            let owner = cx.heap.internal_slot(holder, 0);
+            let owner = owner.as_object().expect("a module record");
+            return namespace(cx, owner, ImportPhase::Defer).map(Value::object);
+        }
+        _ => {}
     }
     let value = cx.heap.scope_get(ScopeId(holder.index()), 0, 0);
     if value.is_empty() {
@@ -835,6 +904,105 @@ pub(crate) fn namespace_value(
         return Err(error::throw(cx, ErrorKind::Reference, &message));
     }
     Ok(value)
+}
+
+/// Before an operation on `key` of a namespace: a deferred one evaluates its
+/// module first, unless the key is a symbol or `then`, which are never
+/// exports of it (`IsSymbolLikeNamespaceKey`).
+pub(crate) fn touch_namespace(
+    cx: &mut Cx<'_>,
+    namespace: ObjectId,
+    key: PropertyKey,
+) -> Result<(), Throw> {
+    if cx.heap.internal_tag(namespace) != InternalTag::DeferredNamespace
+        || matches!(key.kind(), KeyKind::Symbol(_))
+        || key == crate::runtime::Names::key(cx.realm.names.then)
+    {
+        return Ok(());
+    }
+    evaluate_deferred(cx, namespace)
+}
+
+/// `GetModuleExportsList` of a deferred namespace: `EvaluateSync` of its
+/// module.
+#[cold]
+#[inline(never)]
+pub(crate) fn evaluate_deferred(cx: &mut Cx<'_>, namespace: ObjectId) -> Result<(), Throw> {
+    if cx.heap.internal_tag(namespace) != InternalTag::DeferredNamespace {
+        return Ok(());
+    }
+    let module = cx.heap.internal_slot(namespace, 0);
+    let module = module.as_object().expect("a module record");
+    if scc_evaluated(cx, module) {
+        let root = data(cx, module).cycle_root.unwrap_or(module);
+        return match evaluation_error(cx, module).or_else(|| evaluation_error(cx, root)) {
+            Some(error) => Err(Throw(error)),
+            None => Ok(()),
+        };
+    }
+    if !ready_for_sync_execution(cx, module, &mut Vec::new()) {
+        return Err(error::type_error(
+            cx,
+            "deferred module is not ready for synchronous evaluation",
+        ));
+    }
+    let promise = evaluate(cx, module)?;
+    if super::jobs::state(cx, promise) == super::jobs::REJECTED {
+        // The error is thrown here, so nobody else handles the promise.
+        cx.heap
+            .set_internal_slot(promise, super::jobs::HANDLED, Value::TRUE);
+        super::jobs::track_rejection(cx, promise, crate::host::RejectionEvent::Handled);
+        return Err(Throw(super::jobs::result(cx, promise)));
+    }
+    Ok(())
+}
+
+/// `IsModuleSCCEvaluated(module)`: the module's cycle, if it is in one, has
+/// finished evaluating.
+fn scc_evaluated(cx: &Cx<'_>, module: ObjectId) -> bool {
+    let root = data(cx, module).cycle_root.unwrap_or(module);
+    data(cx, root).status == Status::Evaluated
+}
+
+/// `ReadyForSyncExecution(module, seen)`.
+fn ready_for_sync_execution(cx: &Cx<'_>, module: ObjectId, seen: &mut Vec<ObjectId>) -> bool {
+    if seen.contains(&module) {
+        return true;
+    }
+    seen.push(module);
+    if scc_evaluated(cx, module) {
+        return true;
+    }
+    let record = data(cx, module);
+    record.status == Status::Linked
+        && !record.tables.has_top_level_await
+        && record
+            .requested
+            .iter()
+            .all(|&required| ready_for_sync_execution(cx, required, seen))
+}
+
+/// `GatherAsynchronousTransitiveDependencies(module)`, appended to `list`:
+/// the modules a deferred import has to evaluate at once because they use
+/// top-level `await`.
+fn gather_async(cx: &Cx<'_>, module: ObjectId, seen: &mut Vec<ObjectId>, list: &mut Vec<ObjectId>) {
+    if seen.contains(&module) {
+        return;
+    }
+    seen.push(module);
+    let record = data(cx, module);
+    if record.status == Status::Evaluating || scc_evaluated(cx, module) {
+        return;
+    }
+    if record.tables.has_top_level_await {
+        if !list.contains(&module) {
+            list.push(module);
+        }
+        return;
+    }
+    for &required in &record.requested {
+        gather_async(cx, required, seen, list);
+    }
 }
 
 /// A namespace's export keys, sorted.
@@ -925,12 +1093,23 @@ fn initialize_environment(cx: &mut Cx<'_>, module: ObjectId) -> Result<(), Throw
             }
         }
     }
+    if tables
+        .requests
+        .iter()
+        .any(|request| request.phase == ImportPhase::Source)
+    {
+        return Err(syntax(
+            cx,
+            "a source text module has no source phase representation".into(),
+        ));
+    }
     let scope = environment(cx, module);
     for import in &tables.imports {
         let imported = requested[import.request as usize];
         let holder = match &import.name {
             None => {
-                let namespace = namespace(cx, imported)?;
+                let phase = tables.requests[import.request as usize].phase;
+                let namespace = namespace(cx, imported, phase)?;
                 let cell = cx
                     .heap
                     .alloc_scope(None, 1)
@@ -940,8 +1119,8 @@ fn initialize_environment(cx: &mut Cx<'_>, module: ObjectId) -> Result<(), Throw
             }
             Some(name) => match resolve_export(cx, imported, name, &mut Vec::new()) {
                 Resolved::Found(Resolution::Binding(owner, binding)) => cell(cx, owner, binding),
-                Resolved::Found(Resolution::Namespace(owner)) => {
-                    let namespace = namespace(cx, owner)?;
+                Resolved::Found(Resolution::Namespace(owner, phase)) => {
+                    let namespace = namespace(cx, owner, phase)?;
                     let cell = cx
                         .heap
                         .alloc_scope(None, 1)
@@ -1046,8 +1225,7 @@ fn inner_evaluate(
     record.pending_async_dependencies = 0;
     index += 1;
     stack.push(module);
-    let requested = data(cx, module).requested.clone();
-    for required in requested {
+    for required in evaluation_list(cx, module) {
         index = inner_evaluate(cx, required, stack, index)?;
         let mut required = required;
         if data(cx, required).status == Status::Evaluating {
@@ -1106,6 +1284,22 @@ fn inner_evaluate(
     Ok(index)
 }
 
+/// The modules to evaluate before `module`: what it requests, but of a
+/// deferred request only the dependencies with top-level `await`.
+fn evaluation_list(cx: &Cx<'_>, module: ObjectId) -> Vec<ObjectId> {
+    let record = data(cx, module);
+    let mut list = Vec::new();
+    let mut seen = Vec::new();
+    for (request, &required) in record.tables.requests.iter().zip(&record.requested) {
+        if request.phase == ImportPhase::Defer {
+            gather_async(cx, required, &mut seen, &mut list);
+        } else if !list.contains(&required) {
+            list.push(required);
+        }
+    }
+    list
+}
+
 /// Runs a module's body: synchronous, or for one with top-level `await`
 /// the promise its asynchronous root returns.
 fn execute(cx: &mut Cx<'_>, module: ObjectId) -> Result<Value, Throw> {
@@ -1123,6 +1317,8 @@ fn execute(cx: &mut Cx<'_>, module: ObjectId) -> Result<Value, Throw> {
     {
         cx.heap
             .set_internal_slot(promise, super::jobs::HANDLED, Value::TRUE);
+        // The host heard of the rejection of a promise no script sees.
+        super::jobs::track_rejection(cx, promise, crate::host::RejectionEvent::Handled);
         return Err(Throw(super::jobs::result(cx, promise)));
     }
     Ok(result)
@@ -1303,6 +1499,7 @@ pub(crate) fn import(
     function: ObjectId,
     specifier: Value,
     options: Value,
+    phase: ImportPhase,
 ) -> Result<Value, Throw> {
     let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
     let promise = super::jobs::new_promise(cx, prototype)?;
@@ -1320,7 +1517,32 @@ pub(crate) fn import(
         let referrer = referrer(cx, function);
         let referrer = crate::builtins::string_text(cx, &referrer)?;
         cx.heap.roots().push(referrer);
-        let data_object = native_data(cx, &[Value::object(promise), specifier, referrer, kind])?;
+        if let Some(embedder) = &cx.host.embedder {
+            if phase == ImportPhase::Source {
+                return Err(error::throw(
+                    cx,
+                    ErrorKind::Syntax,
+                    "a source text module has no source phase representation",
+                ));
+            }
+            // The embedder's loader has no deferred evaluation: it imports
+            // as `import()` does.
+            let embedder = alloc::rc::Rc::clone(embedder);
+            let referrer = cx.heap.string_text(referrer.as_string().unwrap());
+            let cx = &mut crate::NativeCx::from_cx(cx);
+            embedder.import_module(cx, &referrer, specifier, attributes, promise);
+            return Ok(());
+        }
+        let data_object = native_data(
+            cx,
+            &[
+                Value::object(promise),
+                specifier,
+                referrer,
+                kind,
+                Value::int32(phase as i32),
+            ],
+        )?;
         cx.heap.roots().push(Value::object(data_object));
         let job = native_closure(cx, Native::ModuleImportJob, data_object)?;
         cx.heap.jobs.push_back(super::jobs::Job::Call {
@@ -1348,6 +1570,11 @@ pub(crate) fn module_import_job(cx: &mut Cx<'_>, site: CallSite) -> Result<Value
     let specifier = site.data(cx, 1);
     let referrer = site.data(cx, 2);
     let kind = site.data(cx, 3);
+    let phase = match site.data(cx, 4).as_int32() {
+        Some(1) => ImportPhase::Defer,
+        Some(2) => ImportPhase::Source,
+        _ => ImportPhase::Evaluation,
+    };
     let outcome = (|| -> Result<(), Throw> {
         let specifier = cx.heap.string_text(specifier.as_string().unwrap());
         let referrer = cx.heap.string_text(referrer.as_string().unwrap());
@@ -1370,7 +1597,16 @@ pub(crate) fn module_import_job(cx: &mut Cx<'_>, site: CallSite) -> Result<Value
         );
         let name = name.map_err(|failure| compile_error(cx, failure))?;
         let module = load(cx, &name, &attributes)?;
+        if phase == ImportPhase::Source {
+            return Err(syntax(
+                cx,
+                "a source text module has no source phase representation".into(),
+            ));
+        }
         link(cx, module)?;
+        if phase == ImportPhase::Defer {
+            return import_deferred(cx, module, promise);
+        }
         let evaluation = evaluate(cx, module)?;
         cx.heap.roots().push(Value::object(evaluation));
         let data_object = native_data(cx, &[Value::object(module), Value::object(promise)])?;
@@ -1393,6 +1629,59 @@ pub(crate) fn module_import_job(cx: &mut Cx<'_>, site: CallSite) -> Result<Value
             return Err(Throw(thrown));
         }
         super::jobs::reject_promise(cx, promise, thrown);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// The rest of an `import.defer()`: evaluate at once the dependencies with
+/// top-level `await`, and settle the promise with the deferred namespace.
+fn import_deferred(cx: &mut Cx<'_>, module: ObjectId, promise: ObjectId) -> Result<(), Throw> {
+    let mut list = Vec::new();
+    gather_async(cx, module, &mut Vec::new(), &mut list);
+    if list.is_empty() {
+        let namespace = namespace(cx, module, ImportPhase::Defer)?;
+        return super::jobs::resolve_promise(cx, promise, Value::object(namespace));
+    }
+    // The module, the promise and how many evaluations are still to settle.
+    let data_object = native_data(
+        cx,
+        &[
+            Value::object(module),
+            Value::object(promise),
+            Value::int32(list.len() as i32),
+        ],
+    )?;
+    cx.heap.roots().push(Value::object(data_object));
+    let fulfilled = native_closure(cx, Native::ModuleDeferFulfilled, data_object)?;
+    cx.heap.roots().push(Value::object(fulfilled));
+    let rejected = native_closure(cx, Native::ModuleImportRejected, data_object)?;
+    cx.heap.roots().push(Value::object(rejected));
+    for required in list {
+        let evaluation = evaluate(cx, required)?;
+        cx.heap.roots().push(Value::object(evaluation));
+        super::jobs::perform_then(
+            cx,
+            evaluation,
+            Value::object(fulfilled),
+            Value::object(rejected),
+            None,
+            Value::UNDEFINED,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn module_defer_fulfilled(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let left = site.data(cx, 2).as_int32().unwrap_or(1) - 1;
+    site.set_data(cx, 2, Value::int32(left));
+    if left != 0 {
+        return Ok(Value::UNDEFINED);
+    }
+    let module = site.data(cx, 0).as_object().unwrap();
+    let promise = site.data(cx, 1).as_object().unwrap();
+    match namespace(cx, module, ImportPhase::Defer) {
+        Ok(namespace) => super::jobs::resolve_promise(cx, promise, Value::object(namespace))?,
+        Err(Throw(thrown)) => super::jobs::reject_promise(cx, promise, thrown),
     }
     Ok(Value::UNDEFINED)
 }
@@ -1434,7 +1723,7 @@ fn import_attributes(cx: &mut Cx<'_>, options: Value) -> Result<Vec<(String, Str
 pub(crate) fn module_import_fulfilled(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let module = site.data(cx, 0).as_object().unwrap();
     let promise = site.data(cx, 1).as_object().unwrap();
-    match namespace(cx, module) {
+    match namespace(cx, module, ImportPhase::Evaluation) {
         Ok(namespace) => super::jobs::resolve_promise(cx, promise, Value::object(namespace))?,
         Err(Throw(thrown)) => super::jobs::reject_promise(cx, promise, thrown),
     }
@@ -1462,7 +1751,9 @@ impl crate::Runtime {
 
     /// Whether a loaded module record named `name` is cached in the name map.
     pub fn has_module(&self, name: &str) -> bool {
-        self.host.modules.contains_key(name)
+        self.host
+            .modules
+            .contains_key(&(self.heap.realm, name.to_owned()))
     }
 
     /// Loads, links and evaluates the module named `name` (already
@@ -1489,10 +1780,80 @@ impl crate::Runtime {
     }
 }
 
+/// Modules an embedder loads itself: it makes the records, gives each the
+/// ones it requests, then links and evaluates. A record is unrooted, and one
+/// alive keeps those it requested.
 impl crate::NativeCx<'_> {
+    /// The record of `source`, whose code names itself `name`. The caller
+    /// keeps the source's values alive.
+    pub fn new_module(&mut self, name: &str, source: ModuleSource) -> Result<ObjectId, Throw> {
+        record(&mut self.cx(), name, source)
+    }
+
+    /// What `module` imports, in order.
+    pub fn module_requests(&mut self, module: ObjectId) -> Vec<ModuleRequest> {
+        data(&self.cx(), module).tables.requests.clone()
+    }
+
+    /// Gives `module` the records of all its requests, in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless there is one for each request.
+    pub fn set_requested_modules(&mut self, module: ObjectId, requested: &[ObjectId]) {
+        let mut cx = self.cx();
+        let data = data_mut(&mut cx, module);
+        assert_eq!(data.tables.requests.len(), requested.len(), "all requests");
+        if data.status == Status::Loading {
+            data.requested.clear();
+            data.requested.extend_from_slice(requested);
+            data.status = Status::Unlinked;
+        }
+    }
+
+    /// The object `import.meta` gives, when the module uses it.
+    pub fn module_import_meta(&mut self, module: ObjectId) -> Option<ObjectId> {
+        let cx = self.cx();
+        let index = data(&cx, module)
+            .tables
+            .bindings
+            .iter()
+            .position(|binding| *binding == ModuleBinding::ImportMeta)?;
+        let holder = cell(&cx, module, index as u16).as_object()?;
+        cx.heap.scope_get(ScopeId(holder.index()), 0, 0).as_object()
+    }
+
+    /// `Link()`: every module of the graph must have its requests.
+    pub fn link_module(&mut self, module: ObjectId) -> Result<(), Throw> {
+        link(&mut self.cx(), module)
+    }
+
+    /// `Evaluate()`: the promise of the evaluation, unrooted.
+    pub fn evaluate_module(&mut self, module: ObjectId) -> Result<ObjectId, Throw> {
+        evaluate(&mut self.cx(), module)
+    }
+
+    /// `GetModuleNamespace()` of a linked module.
+    pub fn module_namespace(&mut self, module: ObjectId) -> Result<ObjectId, Throw> {
+        namespace(&mut self.cx(), module, ImportPhase::Evaluation)
+    }
+
+    /// The promise resolve function's work, for a promise whose functions
+    /// nothing has.
+    pub fn resolve_promise(&mut self, promise: ObjectId, value: Value) -> Result<(), Throw> {
+        super::jobs::resolve_promise(&mut self.cx(), promise, value)
+    }
+
+    /// `RejectPromise`, unless it is settled.
+    pub fn reject_promise(&mut self, promise: ObjectId, reason: Value) {
+        super::jobs::reject_promise(&mut self.cx(), promise, reason);
+    }
+
     /// [`Runtime::forget_module`](crate::Runtime::forget_module).
     pub fn forget_module(&mut self, name: &str) {
-        self.host.modules.remove(name);
+        self.host
+            .modules
+            .remove(&(self.heap.realm, name.to_owned()));
     }
 
     /// [`Runtime::run_module`](crate::Runtime::run_module).

@@ -13,7 +13,9 @@ pub mod buffer;
 pub mod code;
 pub mod gc;
 pub(crate) mod growth;
+pub mod handle;
 pub(crate) mod hash;
+pub mod host;
 pub mod object;
 pub mod report;
 pub mod string;
@@ -22,14 +24,15 @@ pub mod table;
 pub mod values;
 mod verify;
 
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, string::String, vec, vec::Vec};
 use core::fmt;
 
 use self::arena::Arena;
 use self::atom::{AtomTable, KEY_INDEX_LIMIT, PropertyKey};
 use self::bigint::BigIntRecord;
-use self::gc::{GcState, Handles, HeapLimits, RootStack, Roots};
+use self::gc::{GcState, HeapLimits, RootStack, Roots};
 use self::growth::{Growth, MapGrowth};
+use self::handle::HandleTable;
 use self::hash::FxHashMap;
 use self::object::{
     FunctionBytecode, FunctionRecord, Internal, InternalData, InternalTag, NONE, ObjectHeader,
@@ -127,10 +130,24 @@ pub struct Heap {
     /// Arrays that have had a hole: QuickJS prints them by their index
     /// properties even after the hole is gone. Weak.
     pub(crate) holey: FxHashMap<u32, ()>,
+    /// The running realm's number: what a new function object records.
+    pub(crate) realm: u32,
+    /// The state of every realm, by number; empty while there is only one.
+    /// The running realm's entry is stale: its state is in the
+    /// [`Realm`](crate::Realm).
+    pub(crate) realms: Vec<crate::runtime::RealmState>,
+    /// The frame depth and the caller's realm of the innermost construction
+    /// that crossed realms: a derived constructor's return is checked in the
+    /// caller's realm.
+    pub(crate) foreign_construct: Option<(usize, u32)>,
     /// Every module record: modules live as long as the runtime.
     pub(crate) modules: Vec<Value>,
+    /// The host objects whose data the collector follows ([`host`]). Weak.
+    traced_hosts: Vec<ObjectId>,
     /// Bytes of flattened ropes (the arena counts a rope as empty).
     pub(crate) rope_bytes: core::cell::Cell<usize>,
+    /// Bytes shared between strings ([`string::SliceBase`]).
+    pub(crate) sliced_bytes: Rc<core::cell::Cell<usize>>,
     /// Future flattening costs. A shared subtree can represent many more
     /// bytes than its physical size, even on a 32-bit target.
     deferred_ropes: core::cell::Cell<u64>,
@@ -197,7 +214,12 @@ pub struct Heap {
     /// marked as roots.
     pub(crate) arguments_shapes: [Option<ShapeId>; 2],
     /// The job queue: roots until each runs.
-    pub(crate) jobs: alloc::collections::VecDeque<crate::vm::jobs::Job>,
+    pub(crate) jobs: crate::vm::jobs::JobQueue,
+    /// Pending `Atomics.waitAsync` promises; roots until each settles.
+    pub(crate) async_waits: crate::vm::waiter::AsyncWaits,
+    /// What `HostPromiseRejectionTracker` has to tell the embedder, in
+    /// order; roots until it has heard.
+    pub(crate) rejection_events: Vec<crate::vm::embedder::Rejection>,
 }
 
 /// How long an atom [`Heap::intern`] returns is kept. Atoms are otherwise
@@ -236,8 +258,13 @@ impl Heap {
             kept: Vec::new(),
             rejections: Vec::new(),
             holey: Default::default(),
+            realm: 0,
+            realms: Vec::new(),
+            foreign_construct: None,
             modules: Vec::new(),
+            traced_hosts: Vec::new(),
             rope_bytes: core::cell::Cell::new(0),
+            sliced_bytes: Rc::default(),
             deferred_ropes: core::cell::Cell::new(0),
             ropes: FxHashMap::default(),
             html_dda: false,
@@ -266,7 +293,9 @@ impl Heap {
             closure_shapes: [None; CLOSURE_SHAPES],
             pending_closure_shapes: [None; CLOSURE_SHAPES],
             arguments_shapes: [None; 2],
-            jobs: alloc::collections::VecDeque::new(),
+            jobs: Default::default(),
+            async_waits: Default::default(),
+            rejection_events: Vec::new(),
         };
         let cell = heap
             .cells
@@ -281,11 +310,8 @@ impl Heap {
         &mut self.roots.stack
     }
 
-    pub fn handles(&mut self) -> &mut Handles {
-        &mut self.roots.handles
-    }
-
-    pub fn handles_ref(&self) -> &Handles {
+    /// The values the embedder holds.
+    pub fn handles(&self) -> &Rc<HandleTable> {
         &self.roots.handles
     }
 
@@ -321,6 +347,7 @@ impl Heap {
             + self.shapes.bytes()
             + self.strings.bytes()
             + self.rope_bytes.get()
+            + self.sliced_bytes.get()
             + self.symbols.bytes()
             + self.bigints.bytes()
             + self.cells.bytes()
@@ -367,6 +394,7 @@ impl Heap {
             + self.shapes.used_bytes()
             + self.strings.used_bytes()
             + self.rope_bytes.get()
+            + self.sliced_bytes.get()
             + self.symbols.used_bytes()
             + self.bigints.used_bytes()
             + self.cells.used_bytes()
@@ -825,6 +853,19 @@ impl Heap {
         Ok(())
     }
 
+    /// Makes storage for the elements below `count`; new ones are holes.
+    pub(crate) fn reserve_elements(
+        &mut self,
+        object: ObjectId,
+        count: u32,
+    ) -> Result<(), HeapError> {
+        let elements = self.objects.get(object.0).elements();
+        if count > elements.len {
+            self.prepare_elements(object, elements, count - 1, Value::UNDEFINED, false)?;
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     fn prepare_elements(
         &mut self,
@@ -1022,6 +1063,7 @@ impl Heap {
             native: NONE,
             home_object: NONE,
             fields: NONE,
+            realm: self.realm,
         };
         let payload = self.payloads.functions.alloc(record, &mut self.gc.room);
         self.objects.get_mut(object.0).payload = payload;
@@ -1211,6 +1253,14 @@ impl Heap {
         *self.payloads.functions.get(header.payload)
     }
 
+    /// Whether `function` is a function of the running realm with native
+    /// index `native`: what a builtin's inline shortcut for another requires.
+    #[inline]
+    pub(crate) fn is_current_native(&self, function: ObjectId, native: u32) -> bool {
+        let record = self.function_record(function);
+        record.native == native && record.realm == self.realm
+    }
+
     pub fn function_bytecode(&self, function: ObjectId) -> Option<BytecodeId> {
         let header = self.objects.get(function.0);
         debug_assert_eq!(header.kind, ObjectKind::Function);
@@ -1221,6 +1271,13 @@ impl Heap {
     #[inline]
     pub fn bytecode_unit(&self, bytecode: BytecodeId) -> CodeUnitId {
         CodeUnitId(self.payloads.bytecode.get(bytecode.0).unit)
+    }
+
+    /// Exchanges what two bytecode records hold.
+    pub(crate) fn swap_bytecode(&mut self, a: BytecodeId, b: BytecodeId) {
+        let record = *self.payloads.bytecode.get(a.0);
+        let other = core::mem::replace(self.payloads.bytecode.get_mut(b.0), record);
+        *self.payloads.bytecode.get_mut(a.0) = other;
     }
 
     pub fn bytecode_constants(&self, bytecode: BytecodeId) -> &[Value] {
@@ -1242,6 +1299,22 @@ impl Heap {
         debug_assert!(index < record.child_count);
         let child = self.values.get(record.children, index);
         BytecodeId(child.as_int32().expect("child link") as u32)
+    }
+
+    /// The most units a text built outside the heap may reach: the longest
+    /// string, or what the cap leaves room for.
+    pub(crate) fn text_room(&self) -> usize {
+        let room = self.gc.limits.max_bytes;
+        if room == usize::MAX {
+            return crate::vm::ops::MAX_STRING_LEN;
+        }
+        (room.saturating_sub(self.bytes()) / 2).min(crate::vm::ops::MAX_STRING_LEN)
+    }
+
+    /// The most one backtracking stack of a regular expression may hold: it
+    /// is not charged, so the cap bounds it on its own.
+    pub(crate) fn backtrack_bytes(&self) -> usize {
+        self.gc.limits.max_bytes / 2
     }
 
     pub fn live_bytecodes(&self) -> usize {
@@ -1294,6 +1367,13 @@ impl Heap {
         record
     }
 
+    /// The Latin-1 units of a string, shared: the embedder keeps them without
+    /// a copy per use. `None` for a two-byte string.
+    pub fn share_latin1(&mut self, id: StringId) -> Option<Rc<[u8]>> {
+        self.string(id);
+        self.strings.get_mut(id.0).share_latin1()
+    }
+
     /// The length of `id` without flattening it.
     #[inline]
     pub fn string_len(&self, id: StringId) -> usize {
@@ -1320,7 +1400,7 @@ impl Heap {
                 let part = self.strings.get(id.0);
                 match (part.flat(), halves(id)) {
                     (Some(StringRepr::OneByte(flat)), _) => bytes.extend_from_slice(flat),
-                    (Some(StringRepr::TwoByte(_)), _) => unreachable!("a one-byte rope"),
+                    (Some(_), _) => unreachable!("a one-byte rope"),
                     (None, Some((left, right))) => {
                         stack.push(right);
                         stack.push(left);

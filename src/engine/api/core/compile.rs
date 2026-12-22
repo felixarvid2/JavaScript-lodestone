@@ -7,10 +7,12 @@ use oxide_core::vm::module::ModuleSource;
 
 use crate::engine::api::error::{Error, ErrorKind};
 use crate::engine::code::debug::DebugInfoMode;
-use crate::engine::compiler::register::{LowerError, LoweredScript, lower_owned_script_into};
+use crate::engine::compiler::lazy::{LazyFunction, compile_lazy_function};
+use crate::engine::compiler::register::{
+    LowerError, LoweredScript, eval_environment, lower_lazy_into, lower_script_into,
+};
 use crate::engine::compiler::{
-    EvalCompileContext, compile_unlinked_eval_source_with_filename,
-    compile_unlinked_script_bytes_with_filename, compile_unlinked_script_source_with_filename,
+    EvalCompileContext, compile_eval_source, compile_script_source, validate_source_length,
 };
 use crate::source::SourceText;
 
@@ -49,13 +51,12 @@ pub(crate) fn front_compile_error(error: &Error, source: &[u8], filename: &str) 
 }
 
 /// A lowering failure as the error the core throws.
-fn lower_compile_error(compiler: &Compiler<'_>, error: LowerError) -> CompileError {
+pub(crate) fn lower_compile_error(compiler: &Compiler<'_>, error: LowerError) -> CompileError {
     match error {
         LowerError::Heap(oxide_core::HeapError::OutOfMemory) => {
             let oom = compiler.intrinsic(oxide_core::Intrinsic::OutOfMemoryError);
             CompileError::thrown(oxide_core::Value::object(oom))
         }
-        LowerError::Syntax(message) => CompileError::new(oxide_core::ErrorKind::Syntax, message),
         other => CompileError::new(oxide_core::ErrorKind::Internal, other.to_string()),
     }
 }
@@ -69,16 +70,21 @@ pub(crate) enum ScriptCompileError {
     Lower(LowerError),
 }
 
-/// Compiles and lowers the script `source` into `compiler`.
+/// Compiles and lowers the script `source` into `compiler`. With `lazy`,
+/// functions wait for their first call: the runtime must have this compiler
+/// installed.
 pub(crate) fn compile_script(
     compiler: &mut Compiler<'_>,
     source: &[u8],
     filename: &str,
     debug_info: DebugInfoMode,
+    lazy: bool,
 ) -> Result<LoweredScript, ScriptCompileError> {
-    let script = compile_unlinked_script_bytes_with_filename(source, filename, debug_info)
+    let script = validate_source_length(source.len())
+        .and_then(|()| Ok(SourceText::try_from_raw_bytes(source)?))
+        .and_then(|source| compile_script_source(&source, filename, debug_info, lazy))
         .map_err(ScriptCompileError::Front)?;
-    lower_owned_script_into(compiler, script).map_err(ScriptCompileError::Lower)
+    lower_script_into(compiler, &script).map_err(ScriptCompileError::Lower)
 }
 
 /// The debug-information mode `eval` code compiles with: the running API
@@ -93,23 +99,47 @@ pub(crate) fn compile_for_core(
     compiler: &mut Compiler<'_>,
     request: &CompileRequest<'_>,
 ) -> Result<oxide_core::ObjectId, CompileError> {
-    let source = SourceText::try_from_utf16(request.source.iter().copied())
+    if let CompileKind::Lazy { code, stub } = request.kind {
+        let lazy = code
+            .0
+            .downcast_ref::<LazyFunction>()
+            .ok_or_else(|| CompileError::new(oxide_core::ErrorKind::Internal, "not a stub"))?;
+        let tree = compile_lazy_function(lazy).map_err(|error| {
+            CompileError::new(core_error_kind(&error), error.message().to_owned())
+        })?;
+        return lower_lazy_into(compiler, &tree, stub, lazy.initialized())
+            .map_err(|error| lower_compile_error(compiler, error));
+    }
+    let source = SourceText::try_from_utf16(request.source)
         .map_err(|error| CompileError::new(oxide_core::ErrorKind::Range, error.to_string()))?;
     let debug_info = eval_debug_info();
     let compiled = match request.kind {
-        CompileKind::Script => {
-            compile_unlinked_script_source_with_filename(&source, request.filename, debug_info)
-        }
-        CompileKind::IndirectEval => compile_unlinked_eval_source_with_filename(
+        CompileKind::Script => compile_script_source(&source, request.filename, debug_info, true),
+        CompileKind::IndirectEval => compile_eval_source(
             &source,
             request.filename,
             debug_info,
             EvalCompileContext::indirect(),
+            true,
         ),
+        CompileKind::Function => compile_eval_source(
+            &source,
+            request.filename,
+            debug_info,
+            EvalCompileContext::function_constructor(),
+            true,
+        ),
+        CompileKind::Lazy { .. } => unreachable!("handled above"),
+        CompileKind::DirectEval(descriptor) => {
+            let context = eval_environment::decode(descriptor).ok_or_else(|| {
+                CompileError::new(oxide_core::ErrorKind::Internal, "malformed eval scope")
+            })?;
+            compile_eval_source(&source, request.filename, debug_info, context, true)
+        }
     };
     let script = compiled
         .map_err(|error| front_compile_error(&error, source.raw_bytes(), request.filename))?;
-    let lowered = lower_owned_script_into(compiler, script)
+    let lowered = lower_script_into(compiler, &script)
         .map_err(|error| lower_compile_error(compiler, error))?;
     Ok(lowered.function)
 }
@@ -170,12 +200,9 @@ pub(crate) fn compile_module(
     };
     let module_name = crate::engine::value::JsString::try_from_utf8(name)
         .map_err(|error| failure(oxide_core::ErrorKind::Internal, error.to_string()))?;
-    let module = crate::engine::compiler::compile_unlinked_module_bytes_with_name(
-        source,
-        module_name,
-        debug_info,
-    )
-    .map_err(ModuleCompileError::Front)?;
+    let module =
+        crate::engine::compiler::compile_module_bytes(source, module_name, debug_info, true)
+            .map_err(ModuleCompileError::Front)?;
     crate::engine::compiler::register::lower_module_tree_into(compiler, &module)
         .map_err(|error| ModuleCompileError::Core(lower_compile_error(compiler, error)))
 }
@@ -191,6 +218,7 @@ pub(crate) fn run_agent_script(
         source.as_bytes(),
         "<agent>",
         DebugInfoMode::Full,
+        false,
     )
     .map_err(|error| match error {
         ScriptCompileError::Front(error) => error.to_string(),

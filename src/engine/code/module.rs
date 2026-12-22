@@ -9,6 +9,7 @@
 
 use crate::engine::code::function::UnlinkedFunction;
 use crate::engine::value::JsString;
+use oxide_core::vm::module::ImportPhase;
 
 /// Rust spelling of QuickJS's private `JS_ATOM__default_` module binding.
 /// Source text cannot name this cell.
@@ -75,6 +76,7 @@ impl ModuleImportAttributes {
 pub struct ModuleRequest {
     pub specifier: JsString,
     pub attributes: ModuleImportAttributes,
+    pub phase: ImportPhase,
 }
 
 /// One imported binding linked to a root closure slot.

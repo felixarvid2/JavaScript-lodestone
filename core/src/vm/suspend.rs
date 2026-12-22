@@ -9,8 +9,6 @@
 //! and a [`SavedFrame`] header. While an activation runs, its record is on
 //! `VmStack::active`, where `Yield` and `Await` find it.
 
-use alloc::vec::Vec;
-
 use super::error;
 use super::interp;
 use super::jobs;
@@ -131,6 +129,18 @@ pub(crate) fn resume(
     record: ObjectId,
     resumption: Resumption,
 ) -> Result<Value, Throw> {
+    // The activation runs in its function's realm.
+    let saved = cx.heap.internal(record);
+    let realm = match saved.slots.first().and_then(|slot| slot.as_object()) {
+        Some(function) if matches!(saved.data, InternalData::Frame(_)) => {
+            cx.heap.function_record(function).realm
+        }
+        _ => cx.heap.realm,
+    };
+    cx.in_realm(realm, |cx| resume_frame(cx, record, resumption))
+}
+
+fn resume_frame(cx: &mut Cx<'_>, record: ObjectId, resumption: Resumption) -> Result<Value, Throw> {
     let InternalData::Frame(saved) = cx.heap.internal(record).data else {
         return Err(error::type_error(cx, "not a suspended activation"));
     };
@@ -139,14 +149,16 @@ pub(crate) fn resume(
         .internal_slot(record, 0)
         .as_object()
         .expect("a function");
-    let registers: Vec<Value> = cx.heap.internal(record).slots[FRAME_SLOTS..].to_vec();
     let saved_top = cx.heap.vm.top;
     let base = saved_top as usize;
-    let end = base + registers.len();
+    let end = base + cx.heap.internal(record).slots.len() - FRAME_SLOTS;
     if !cx.heap.vm.reserve(end) {
         return Err(error::stack_overflow(cx));
     }
-    cx.heap.vm.registers[base..end].copy_from_slice(&registers);
+    let heap = &mut *cx.heap;
+    let payload = heap.objects.get(record.index()).payload;
+    let registers = &heap.payloads.internals.get(payload).slots[FRAME_SLOTS..];
+    heap.vm.registers[base..end].copy_from_slice(registers);
     cx.heap.vm.top = end as u32;
     set_state(cx, record, EXECUTING);
     let unit_id = crate::bytecode::CodeUnitId(saved.unit);
@@ -156,7 +168,7 @@ pub(crate) fn resume(
         function,
         bytecode: BytecodeId(saved.bytecode),
         base: base as u32,
-        return_pc: 0,
+        return_pc: cx.site_pc,
         return_dst: 0,
         argc: saved.argc,
         flags: frame_flags::ENTRY,
@@ -189,10 +201,12 @@ pub(crate) fn resume(
         cx.heap.vm.frames.pop();
         Err(error::stack_overflow(cx))
     } else {
+        let caller = core::mem::take(&mut cx.site_pc);
         let result = match thrown {
             None => interp::run_at(cx, pc),
             Some(value) => interp::run_throwing(cx, pc, value),
         };
+        cx.site_pc = caller;
         cx.heap.vm.leave_native();
         result
     };

@@ -156,7 +156,10 @@ impl Heap {
             }
             _ => key.bits(),
         };
-        let mixed = bits.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        // Both halves of the product: a small integer's `f64` has only high
+        // bits set, which the low half shifts out of the bucket's bits.
+        let product = u128::from(bits) * 0x9E37_79B9_7F4A_7C15;
+        let mixed = (product >> 64) as u64 ^ product as u64;
         (mixed >> 32) as u32 ^ mixed as u32
     }
 
@@ -176,11 +179,17 @@ impl Heap {
 
     /// The entry number of `key`, if present.
     pub(crate) fn table_find(&self, object: ObjectId, key: Value) -> Option<usize> {
+        if self.table(object).live == 0 {
+            return None;
+        }
+        self.table_find_hashed(object, key, self.table_hash(key))
+    }
+
+    fn table_find_hashed(&self, object: ObjectId, key: Value, hash: u32) -> Option<usize> {
         let table = self.table(object);
         if table.live == 0 {
             return None;
         }
-        let hash = self.table_hash(key);
         let slots = &self.internal(object).slots;
         let mask = table.index.len() - 1;
         let mut bucket = hash as usize & mask;
@@ -226,13 +235,13 @@ impl Heap {
             key
         };
         let width = self.table(object).width;
-        if let Some(entry) = self.table_find(object, key) {
+        let hash = self.table_hash(key);
+        if let Some(entry) = self.table_find_hashed(object, key, hash) {
             if width == 2 {
                 self.internal_mut(object).slots[entry * 2 + 1] = value;
             }
             return Ok(());
         }
-        let hash = self.table_hash(key);
         self.reserve_table_entry(object, key, value)?;
         let internal = self.internal_mut(object);
         internal.slots.push(key);

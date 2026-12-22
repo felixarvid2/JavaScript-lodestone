@@ -39,6 +39,7 @@ use crate::engine::code::function::metadata::EvalKind;
 use crate::engine::code::function::metadata::EvalScope;
 use crate::engine::code::function::metadata::EvalScopeKind;
 use crate::engine::code::function::metadata::EvalVariableEnvironment;
+use crate::engine::compiler::lazy;
 use crate::engine::compiler::lexer::Span;
 use crate::engine::compiler::pseudo_binding::PseudoBinding;
 use crate::engine::compiler::pseudo_binding::ensure_eval_visible_pseudo_bindings;
@@ -220,6 +221,12 @@ pub(super) fn resolve_identifiers(tree: &mut FunctionTree) -> Result<(), Error> 
                     tree.functions[function_id].ops[operation_index].op = operation;
                 }
                 finalize_eval_closure_suffixes(tree, function_id)?;
+                if tree.functions[function_id].lazy.is_some()
+                    && !lazy::finish_stub(tree, function_id)?
+                {
+                    tree.needs_whole = true;
+                    return Ok(());
+                }
             }
         }
     }
@@ -1190,7 +1197,23 @@ fn install_global_function_hoists(tree: &mut FunctionTree) -> Result<(), Error> 
             pc_site: None,
         });
     }
-    prepend_hoist_prefix(&mut tree.functions[0], prefix)
+    install_root_hoists(&mut tree.functions[0], prefix)
+}
+
+/// Puts the function declarations of a script or of `eval` code first. The
+/// lexical bindings of `eval` code are its own locals, which the functions
+/// may capture: they come after the entry of the scope that makes them.
+fn install_root_hoists(function: &mut FunctionIr, fragment: Vec<SpannedIrOp>) -> Result<(), Error> {
+    if !matches!(function.kind, FunctionKind::Eval(_)) {
+        return prepend_hoist_prefix(function, fragment);
+    }
+    let body = function.body_scope;
+    let entry = function
+        .ops
+        .iter()
+        .position(|operation| matches!(operation.op, IrOp::EnterScope(scope) if scope == body))
+        .ok_or_else(|| Error::internal("eval code has no scope entry"))?;
+    insert_hoist_fragment(function, entry + 1, fragment)
 }
 
 /// QuickJS's module function has two entry modes. Link-time calls it with a
@@ -1363,7 +1386,7 @@ fn install_eval_declaration_hoists(tree: &mut FunctionTree) -> Result<(), Error>
             });
         }
     }
-    prepend_hoist_prefix(function, prefix)?;
+    install_root_hoists(function, prefix)?;
     function.eval_declarations_installed = true;
     Ok(())
 }
@@ -1745,7 +1768,8 @@ fn has_authored_with_scope(
             scope = parent;
         }
         let Some(parent) = tree.functions[owner].parent else {
-            return Ok(false);
+            // A direct `eval` inside the caller's `with`.
+            return Ok(tree.functions[owner].captures_with_object());
         };
         owner = parent.function;
         scope = parent.definition_scope;
@@ -2263,8 +2287,8 @@ fn resolve_eval_external_chain(
     name: NameId,
     sources: &mut Vec<DynamicEnvironmentSource>,
 ) -> Result<Option<ResolvedBinding>, Error> {
-    let external = tree.functions[defining_function].external_bindings.clone();
-    for (index, binding) in external.into_iter().enumerate() {
+    for index in 0..tree.functions[defining_function].external_bindings.len() {
+        let binding = &tree.functions[defining_function].external_bindings[index];
         let index = u16::try_from(index)
             .map_err(|_| Error::new(ErrorKind::JsInternal, "too many closure variables"))?;
         if matches!(
@@ -2301,7 +2325,12 @@ fn resolve_eval_external_chain(
             )?;
             continue;
         }
-        if binding.name.to_utf8_lossy() != tree.names.name(name) {
+        let text = tree.names.name(name);
+        let same = match binding.name.flat_latin1() {
+            Some(bytes) if bytes.is_ascii() => bytes == text.as_bytes(),
+            _ => binding.name.to_utf8_lossy() == text,
+        };
+        if !same {
             continue;
         }
         let kind =
@@ -2979,6 +3008,7 @@ pub(super) fn capture_binding_path(
     for &function_id in &path {
         let function = &mut tree.functions[function_id];
         let descriptor_name = if retain_name
+            || function.lazy.is_some()
             || !function.eval_environments.is_empty()
             || matches!(
                 original_kind,

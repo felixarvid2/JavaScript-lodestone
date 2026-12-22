@@ -8,12 +8,16 @@ quickjs-oxide is a Rust JavaScript engine available through its command-line app
 - The core runs register bytecode in one loop over register windows, with inline caches for property reads and writes, global accesses and construction, a fast path for iterating ordinary arrays, and suspension for generators and async functions. `qjs --disassemble FILE` prints the register code.
 - The heap holds NaN-boxed values, typed arenas, a value heap, shapes with validity cells and a mark-sweep collector that runs on heap growth. `RuntimeOptions` sets the collection threshold, its growth factor, a heap cap and the register file's limit; `MemoryReport` reports what every part of the runtime holds.
 - The core implements objects, strings, numbers, BigInts, regular expressions (through `quickjs-oxide-regexp`), binary data, collections, weak references, Promises, jobs, modules, `SharedArrayBuffer`/`Atomics` and the corresponding builtins.
-- A runtime has one realm. `with` is an early `SyntaxError`, direct `eval` runs as indirect eval, and nothing reads `Symbol.species` or `Symbol.unscopables`; the [deviation ledger](deviations.md) records each.
+- A runtime has any number of realms; a realm lives as long as its runtime.
 - The embedding API (`quickjs_oxide::engine::api::core`) exposes `Runtime`, `Context`, `Value`, the `Host` trait, host functions that receive a `Scope`, host objects, module loaders that receive a `ModuleScope`, `RuntimeOptions` and the collector, memory and inline-cache reports.
 - Host adapters supply environment capabilities: `SystemHost` (`adapters/native`) and `WebHost` (`adapters/web`). Applications own file loading, output, diagnostics and job driving.
 - `qjs` and the WebAssembly build run the engine through the embedding API. Exact source bytes, malformed string data and diagnostic positions travel through the embedding and loader APIs.
 
 ## Test262 baseline
+
+The figures here are upstream's at the import, measured in its own scope. What the engine
+passes today, over the whole suite and with Lodestone's method, is in
+[`lodestone/test262.json`](../lodestone/test262.json); `lodestone/test262.py` measures it.
 
 <!-- current-test262-metrics:start -->
 The authoritative Test262 vector has:

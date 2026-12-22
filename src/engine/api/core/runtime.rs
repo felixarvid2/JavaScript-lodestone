@@ -10,9 +10,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oxide_core::Handle;
+use oxide_core::HandleTable;
 use oxide_core::vm::module::ModuleTables;
-use oxide_core::{MemoryReport, NativeCx, RuntimeConfig, RuntimeOptions};
+use oxide_core::{MemoryReport, RealmId, Rooted, RuntimeConfig, RuntimeOptions};
 
 use super::RuntimeError;
 use super::context::Context;
@@ -22,7 +22,7 @@ use super::ops::View;
 use super::property::{
     CompleteOrdinaryPropertyDescriptor, OrdinaryPropertyDescriptor, PropertyKey, WellKnownSymbol,
 };
-use super::value::{CallableRef, ObjectRef, Slot, SymbolRef, Value};
+use super::value::{CallableRef, ObjectRef, SymbolRef, Value};
 use crate::engine::code::debug::DebugInfoMode;
 use crate::engine::value::JsString;
 
@@ -50,7 +50,8 @@ impl InterruptHandle {
     }
 }
 
-/// A runtime: one heap, one realm, one job queue. Cloning shares it.
+/// A runtime: one heap, one job queue and one or more realms. Cloning shares
+/// it.
 #[derive(Clone)]
 pub struct Runtime {
     pub(crate) shared: Rc<Shared>,
@@ -70,9 +71,10 @@ pub(crate) enum Preloaded {
 
 pub(crate) struct Shared {
     pub(crate) inner: RefCell<Inner>,
-    /// Handles whose last reference dropped while the runtime was borrowed;
-    /// released by the next entry or when the host function running ends.
-    released: RefCell<Vec<Handle>>,
+    /// The core's table of the values the embedder holds.
+    pub(crate) handles: Rc<HandleTable>,
+    /// What the module callbacks handed to the core, which roots it later.
+    pub(crate) temporaries: RefCell<Vec<Rooted>>,
     /// A host function panicked: every later entry fails.
     pub(crate) poisoned: Cell<bool>,
     /// The core's interrupt flag, which `InterruptHandle`s share.
@@ -82,25 +84,6 @@ pub(crate) struct Shared {
     pub(crate) debug_info: Cell<DebugInfoMode>,
     /// Execution turns in progress (`with_execution_turn`).
     turns: Cell<u32>,
-}
-
-impl Shared {
-    /// Releases `handle` now, or at the next entry when the runtime is
-    /// borrowed (a value dropped inside a host callback). Never fails.
-    pub(crate) fn release(&self, handle: Handle) {
-        match self.inner.try_borrow_mut() {
-            Ok(mut inner) => inner.core.release(handle),
-            Err(_) => self.released.borrow_mut().push(handle),
-        }
-    }
-
-    /// Releases the handles dropped while the runtime was borrowed.
-    pub(crate) fn drain_released(&self, core: &mut NativeCx<'_>) {
-        let released = std::mem::take(&mut *self.released.borrow_mut());
-        for handle in released {
-            core.release(handle);
-        }
-    }
 }
 
 pub(crate) struct Inner {
@@ -134,6 +117,8 @@ pub(crate) fn current_debug_info() -> Option<DebugInfoMode> {
 pub(crate) struct Entry<'a> {
     pub(crate) inner: RefMut<'a, Inner>,
     pub(crate) shared: &'a Rc<Shared>,
+    /// The realm running before the entry, which it restores.
+    previous: RealmId,
 }
 
 impl Drop for Entry<'_> {
@@ -143,9 +128,9 @@ impl Drop for Entry<'_> {
             && !modules.is_empty()
         {
             modules.retain(|name, _| !self.inner.core.has_module(name));
-            drop(modules);
-            self.shared.drain_released(&mut self.inner.core.native_cx());
         }
+        let previous = self.previous;
+        self.inner.core.switch_realm(previous);
         CURRENT.with(|current| current.borrow_mut().pop());
     }
 }
@@ -169,15 +154,6 @@ impl std::ops::DerefMut for Entry<'_> {
     fn deref_mut(&mut self) -> &mut Inner {
         &mut self.inner
     }
-}
-
-/// Makes a handle-owning reference from a held handle.
-pub(crate) fn slot(shared: &Rc<Shared>, handle: Handle, value: oxide_core::Value) -> Rc<Slot> {
-    Rc::new(Slot {
-        shared: Rc::downgrade(shared),
-        handle,
-        value,
-    })
 }
 
 /// What `run_pending_job` did.
@@ -286,11 +262,13 @@ impl Runtime {
             load: super::module::load_shim,
         });
         let interrupt = core.native_cx().interrupt_flag();
+        let handles = Rc::clone(core.native_cx().heap().handles());
         Ok(Runtime {
             shared: Rc::new(Shared {
                 interrupt,
                 inner: RefCell::new(Inner { core }),
-                released: RefCell::new(Vec::new()),
+                handles,
+                temporaries: RefCell::default(),
                 poisoned: Cell::new(false),
                 loader: RefCell::new(None),
                 modules: RefCell::new(HashMap::new()),
@@ -316,7 +294,7 @@ impl Runtime {
             .inner
             .try_borrow_mut()
             .map_err(|_| RuntimeError::Reentered)?;
-        self.shared.drain_released(&mut inner.core.native_cx());
+        self.shared.temporaries.borrow_mut().clear();
         if CURRENT.with(|current| current.borrow().is_empty()) {
             inner.core.native_cx().clear_interrupted();
             // The loop's re-entries may use the thread's stack past what this
@@ -324,34 +302,47 @@ impl Runtime {
             // its frames reach at the depths its nesting tests pin, takes
             // larger debug frames here.
             // An undeclared thread keeps the default as a ceiling.
-            let (available, declared) = crate::engine::compiler::stack_guard::available_stack();
-            let budget = available
-                .saturating_sub(available / 8)
-                .saturating_sub(NATIVE_RESERVE)
-                .max(available / 2);
-            let budget = if declared {
-                budget
-            } else {
-                budget.min(oxide_core::vm::NATIVE_STACK_BUDGET)
-            };
-            inner.core.set_native_stack_budget(budget);
+            inner.core.set_native_stack_budget(native_stack_budget());
         }
         CURRENT.with(|current| current.borrow_mut().push(Rc::clone(&self.shared)));
+        let previous = inner.core.current_realm();
         Ok(Entry {
             inner,
             shared: &self.shared,
+            previous,
         })
     }
 
-    /// The runtime's one realm.
+    /// Starts one engine entry with `realm` as the running realm.
+    pub(crate) fn enter_realm(&self, realm: RealmId) -> Result<Entry<'_>, RuntimeError> {
+        let mut entry = self.enter()?;
+        entry.inner.core.switch_realm(realm);
+        Ok(entry)
+    }
+
+    /// The handle of the runtime's first realm.
     pub fn context(&self) -> Context {
         Context {
             runtime: self.clone(),
+            realm: RealmId::MAIN,
         }
     }
 
-    /// The runtime's one realm (the current API's name: a second call
-    /// returns the same realm, never a new one).
+    /// A new realm of this runtime, with its own global object and
+    /// intrinsics: what a same-origin `iframe` is. Values and jobs pass
+    /// freely between a runtime's realms, and a function runs in the realm
+    /// it was made in whoever calls it. A realm lives as long as the
+    /// runtime.
+    pub fn new_realm(&self) -> Result<Context, RuntimeError> {
+        let realm = self.enter()?.core.create_realm()?;
+        Ok(Context {
+            runtime: self.clone(),
+            realm,
+        })
+    }
+
+    /// The runtime's first realm (the current API's name: a second call
+    /// returns the same realm, never a new one; see [`Runtime::new_realm`]).
     pub fn new_context(&self) -> Result<Context, RuntimeError> {
         Ok(self.context())
     }
@@ -426,6 +417,27 @@ impl Runtime {
     /// [`Runtime::run_pending_job`] (the current API's name).
     pub fn execute_pending_job(&self) -> Result<PendingJobOutcome, RuntimeError> {
         self.run_pending_job()
+    }
+
+    /// Whether `Atomics.waitAsync` promises are pending. They settle as jobs
+    /// run, also when notified or timed out meanwhile.
+    pub fn has_async_waits(&self) -> Result<bool, RuntimeError> {
+        Ok(self.enter()?.core.has_async_waits())
+    }
+
+    /// Whether a pending `Atomics.waitAsync` wait has a timeout.
+    pub fn has_timed_async_waits(&self) -> Result<bool, RuntimeError> {
+        Ok(self.enter()?.core.has_timed_async_waits())
+    }
+
+    /// Blocks until a pending `Atomics.waitAsync` wait is notified or times
+    /// out, for `limit` at most, and queues the reactions of what finished.
+    pub fn wait_for_async_waits(
+        &self,
+        limit: Option<std::time::Duration>,
+    ) -> Result<(), RuntimeError> {
+        self.enter()?.inner.core.wait_for_async_waits(limit);
+        Ok(())
     }
 
     /// Runs jobs until the queue is empty or one throws.
@@ -599,7 +611,7 @@ impl Runtime {
         let debug_info = self.shared.debug_info.get();
         let lowered = {
             let mut compiler = entry.inner.core.compiler();
-            super::compile::compile_script(&mut compiler, source, filename, debug_info)
+            super::compile::compile_script(&mut compiler, source, filename, debug_info, false)
         };
         let lowered = match lowered {
             Ok(lowered) => lowered,
@@ -749,5 +761,18 @@ impl Runtime {
     /// (WTF-8) instead of U+FFFD.
     pub fn qjs_print_value_bytes(&self, value: &Value) -> Result<Vec<u8>, RuntimeError> {
         self.enter()?.view().qjs_print_value_bytes(value)
+    }
+}
+/// What the loop's re-entries may use of the calling thread's stack.
+pub(crate) fn native_stack_budget() -> usize {
+    let (available, declared) = crate::engine::compiler::stack_guard::available_stack();
+    let budget = available
+        .saturating_sub(available / 8)
+        .saturating_sub(NATIVE_RESERVE)
+        .max(available / 2);
+    if declared {
+        budget
+    } else {
+        budget.min(oxide_core::vm::NATIVE_STACK_BUDGET)
     }
 }

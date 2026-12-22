@@ -11,9 +11,10 @@ use crate::heap::object::{InternalTag, ObjectKind};
 use crate::runtime::Intrinsic;
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, Value};
+use crate::vm::iter::Stepped;
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
-use crate::vm::{Cx, Throw, error, iter};
+use crate::vm::{Cx, Throw, error};
 
 /// What an array iterator yields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +112,11 @@ fn this_iterator(cx: &mut Cx<'_>, site: &CallSite, tag: InternalTag) -> Result<O
 /// `%ArrayIteratorPrototype%.next`.
 pub(super) fn array_iterator_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let iterator = this_iterator(cx, &site, InternalTag::ArrayIterator)?;
+    step_array(cx, iterator)?.into_result(cx)
+}
+
+/// One step of array iterator `iterator`. The value is unrooted.
+pub(crate) fn step_array(cx: &mut Cx<'_>, iterator: ObjectId) -> Result<Stepped, Throw> {
     let result = array_iterator_step(cx, iterator);
     // CreateArrayIterator's closure: an abrupt completion (an out-of-bounds
     // or detached view, a throwing length or element read) completes the
@@ -121,10 +127,10 @@ pub(super) fn array_iterator_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Val
     result
 }
 
-fn array_iterator_step(cx: &mut Cx<'_>, iterator: ObjectId) -> Result<Value, Throw> {
+fn array_iterator_step(cx: &mut Cx<'_>, iterator: ObjectId) -> Result<Stepped, Throw> {
     let target = cx.heap.internal_slot(iterator, 0);
     let Some(object) = target.as_object() else {
-        return iter::result_object(cx, Value::UNDEFINED, true);
+        return Ok(Stepped::Done(Value::UNDEFINED));
     };
     let index = cx.heap.internal_slot(iterator, 1).as_f64().unwrap_or(0.0);
     let kind = cx.heap.internal_slot(iterator, 2).as_int32().unwrap_or(1);
@@ -135,22 +141,22 @@ fn array_iterator_step(cx: &mut Cx<'_>, iterator: ObjectId) -> Result<Value, Thr
     };
     if index >= length {
         cx.heap.set_internal_slot(iterator, 0, Value::UNDEFINED);
-        return iter::result_object(cx, Value::UNDEFINED, true);
+        return Ok(Stepped::Done(Value::UNDEFINED));
     }
     cx.heap
         .set_internal_slot(iterator, 1, crate::vm::number::number(index + 1.0));
     let index_value = crate::vm::number::number(index);
     if kind == ArrayIterKind::Keys as i32 {
-        return iter::result_object(cx, index_value, false);
+        return Ok(Stepped::Value(index_value));
     }
     let key = internal::number_key(cx, index)?;
     let value = internal::get_property(cx, object, key)?;
     if kind == ArrayIterKind::Values as i32 {
-        return iter::result_object(cx, value, false);
+        return Ok(Stepped::Value(value));
     }
     cx.heap.roots().push(value);
     let entry = internal::array_from_list(cx, &[index_value, value])?;
-    iter::result_object(cx, Value::object(entry), false)
+    Ok(Stepped::Value(Value::object(entry)))
 }
 
 /// The length of a typed array (a `TypeError` once out of bounds), or
@@ -185,14 +191,19 @@ pub(super) fn string_iterator(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, 
 /// `%StringIteratorPrototype%.next`.
 pub(super) fn string_iterator_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let iterator = this_iterator(cx, &site, InternalTag::StringIterator)?;
+    step_string(cx, iterator)?.into_result(cx)
+}
+
+/// One step of string iterator `iterator`. The value is unrooted.
+pub(crate) fn step_string(cx: &mut Cx<'_>, iterator: ObjectId) -> Result<Stepped, Throw> {
     let Some(string) = cx.heap.internal_slot(iterator, 0).as_string() else {
-        return iter::result_object(cx, Value::UNDEFINED, true);
+        return Ok(Stepped::Done(Value::UNDEFINED));
     };
     let index = cx.heap.internal_slot(iterator, 1).as_int32().unwrap_or(0) as usize;
     let repr = &cx.heap.string(string).repr();
     if index >= repr.len() {
         cx.heap.set_internal_slot(iterator, 0, Value::UNDEFINED);
-        return iter::result_object(cx, Value::UNDEFINED, true);
+        return Ok(Stepped::Done(Value::UNDEFINED));
     }
     let first = repr.unit(index);
     let width = if (0xD800..0xDC00).contains(&first)
@@ -207,5 +218,5 @@ pub(super) fn string_iterator_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Va
     cx.heap
         .set_internal_slot(iterator, 1, Value::int32((index + width) as i32));
     let value = super::string_units(cx, &units)?;
-    iter::result_object(cx, value, false)
+    Ok(Stepped::Value(value))
 }

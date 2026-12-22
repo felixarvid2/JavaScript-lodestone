@@ -20,8 +20,17 @@ impl super::Host for Capture {
 /// `source` through the API: `print` captured, the jobs drained, an
 /// uncaught exception reported as `uncaught: <ToString>`.
 fn run_api(source: &str) -> String {
+    run_api_with(source, false)
+}
+
+/// [`run_api`] collecting at every allocation when `stress` and the build
+/// can.
+fn run_api_with(source: &str, stress: bool) -> String {
     let output = Rc::default();
     let runtime = Runtime::with_host(Capture(Rc::clone(&output)), RuntimeOptions::default());
+    if stress && Runtime::GC_STRESS_AVAILABLE {
+        runtime.set_gc_stress(Some(1)).unwrap();
+    }
     let context = runtime.context();
     context.install_qjs_helpers(&QjsHelpers::default()).unwrap();
     let mut result = context.eval(source).map(drop);
@@ -44,7 +53,7 @@ fn run_api(source: &str) -> String {
 #[test]
 fn the_corpus_prints_through_the_api_what_the_driver_prints() {
     let programs = corpus();
-    assert_eq!(programs.len(), 50);
+    assert_eq!(programs.len(), 74);
     let mut failures = Vec::new();
     for (name, source) in programs {
         let expected = run_on_core(&source);
@@ -56,6 +65,20 @@ fn the_corpus_prints_through_the_api_what_the_driver_prints() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The natives that hold values across allocations and calls, collected at
+/// every allocation under `gc-stress`.
+#[test]
+fn the_library_programs_print_the_same_under_gc_stress() {
+    let programs = corpus();
+    for name in ["disposable", "error_stack", "from_async", "using"] {
+        let (_, source) = programs
+            .iter()
+            .find(|(program, _)| program == name)
+            .expect("a corpus program");
+        assert_eq!(run_api_with(source, true), run_api(source), "{name}");
+    }
 }
 
 #[test]
@@ -720,9 +743,10 @@ fn a_host_function_is_listed_in_a_backtrace() {
     };
     let stack = stack.to_utf8_lossy();
     let lines: Vec<&str> = stack.lines().collect();
-    assert!(lines[0].contains("at inner (<input>"), "{stack}");
-    assert_eq!(lines[1].trim(), "at h (native)", "{stack}");
-    assert!(lines[2].contains("at <eval> (<input>"), "{stack}");
+    assert_eq!(lines[0], "Error: x", "{stack}");
+    assert!(lines[1].contains("at inner (<input>"), "{stack}");
+    assert_eq!(lines[2].trim(), "at h (native)", "{stack}");
+    assert!(lines[3].contains("at <eval> (<input>"), "{stack}");
 }
 
 #[test]
@@ -759,7 +783,7 @@ fn handles_a_host_function_drops_are_released_after_each_call() {
     context
         .define_function(&global, "touch", 1, move |scope: &mut Scope<'_>| {
             let argument = scope.arg(0);
-            let live = scope.core.heap().handles_ref().live_count();
+            let live = scope.core.heap().handles().live_count();
             seen.set(seen.get().max(live));
             drop(argument);
             Ok(Value::Undefined)

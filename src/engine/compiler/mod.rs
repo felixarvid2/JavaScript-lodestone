@@ -23,7 +23,7 @@ use model::ir::function::{FunctionIrOptions, FunctionSourceInfo, SuperCapabiliti
 
 mod parser;
 
-use parser::context::Parser;
+use parser::context::{Parser, RootCompileContext};
 #[cfg(test)]
 use pseudo_binding::HOME_OBJECT_LOCAL_NAME;
 #[cfg(test)]
@@ -65,6 +65,7 @@ use crate::engine::code::debug::DebugInfoMode;
 use crate::source::SourceOffset;
 
 use crate::engine::code::function::UnlinkedFunction;
+use crate::engine::code::function::metadata::ClosureVariableKind;
 use crate::engine::code::module::UnlinkedModule;
 
 use crate::engine::compiler::lexer::Span;
@@ -82,9 +83,11 @@ mod class;
 mod destructuring;
 mod function;
 mod generator;
+pub(crate) mod lazy;
 mod module;
 mod object_literal;
 mod optional_chain;
+mod preparse;
 mod private_reference;
 mod pseudo_binding;
 pub(crate) mod stack_guard;
@@ -150,6 +153,7 @@ pub fn validate_source_length(source_len: usize) -> Result<(), Error> {
 
 /// Compile one explicitly sized Script buffer after applying QuickJS's signed
 /// source-length guard, before allocating its byte-exact carrier.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn compile_unlinked_script_bytes_with_filename(
     source: &[u8],
     filename: &str,
@@ -160,18 +164,76 @@ pub fn compile_unlinked_script_bytes_with_filename(
     compile_unlinked_script_source_with_filename(&source, filename, debug_info)
 }
 
+/// Parses `source` and resolves its names: with stubs in place of the
+/// functions that can be compiled later, when `lazy` allows them.
+fn resolved_tree<'source>(
+    source: &'source SourceText,
+    filename: JsString,
+    debug_info: DebugInfoMode,
+    context: RootCompileContext,
+    lazy: bool,
+) -> Result<FunctionTree<'source>, Error> {
+    let function_constructor =
+        matches!(&context, RootCompileContext::Eval(context) if context.function_constructor);
+    // An object in the scope chain makes every name inside dynamic.
+    let plain_scopes = match &context {
+        RootCompileContext::Eval(context) => context.bindings.iter().all(|binding| {
+            !matches!(
+                binding.kind,
+                ClosureVariableKind::EvalVariableObject
+                    | ClosureVariableKind::ArgEvalVariableObject
+                    | ClosureVariableKind::WithObject
+            )
+        }),
+        _ => true,
+    };
+    let shared = (lazy && plain_scopes && debug_info != DebugInfoMode::StripDebug)
+        .then(|| lazy::LazySource::new(source, &filename, debug_info));
+    let parse = |context, shared| {
+        let mut tree = Parser::parse_source(source, filename.clone(), context, shared)?;
+        if function_constructor && let Some(function) = tree.functions.get_mut(1) {
+            function.private_name_binding = false;
+        }
+        resolve_identifiers(&mut tree)?;
+        Ok::<_, Error>(tree)
+    };
+    let mut tree = if shared.is_some() {
+        let tree = parse(context.clone(), shared)?;
+        if tree.needs_whole {
+            parse(context, None)?
+        } else {
+            tree
+        }
+    } else {
+        parse(context, None)?
+    };
+    match tree.pending_unsupported.take() {
+        Some(error) => Err(error),
+        None => Ok(tree),
+    }
+}
+
 /// Compile one byte-exact Script carrier for the public byte-oriented
 /// embedding boundary.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn compile_unlinked_script_source_with_filename(
     source: &SourceText,
     filename: &str,
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedFunction, Error> {
-    let mut tree = Parser::parse_script_source(source, JsString::try_from_utf8(filename)?)?;
-    resolve_identifiers(&mut tree)?;
-    if let Some(error) = tree.pending_unsupported.take() {
-        return Err(error);
-    }
+    compile_script_source(source, filename, debug_info, false)
+}
+
+/// The same, `lazy` allowing functions to be compiled when first called.
+pub(crate) fn compile_script_source(
+    source: &SourceText,
+    filename: &str,
+    debug_info: DebugInfoMode,
+    lazy: bool,
+) -> Result<UnlinkedFunction, Error> {
+    let filename = JsString::try_from_utf8(filename)?;
+    let context = RootCompileContext::Script;
+    let tree = resolved_tree(source, filename, debug_info, context, lazy)?;
     lower_unlinked_tree(tree, debug_info)
 }
 
@@ -192,20 +254,36 @@ pub fn compile_unlinked_module_with_name(
     name: JsString,
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedModule, Error> {
-    let tree = Parser::parse_module(source, name)?;
+    let mut tree = Parser::parse_module(source, name)?;
+    resolve_identifiers(&mut tree)?;
+    if let Some(error) = tree.pending_unsupported.take() {
+        return Err(error);
+    }
     finish_unlinked_module_tree(tree, debug_info)
 }
 
 /// Compile one explicitly sized Module buffer after applying QuickJS's signed
 /// source-length guard, before allocating its byte-exact carrier.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn compile_unlinked_module_bytes_with_name(
     source: &[u8],
     name: JsString,
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedModule, Error> {
+    compile_module_bytes(source, name, debug_info, false)
+}
+
+/// The same, `lazy` allowing functions to be compiled when first called.
+pub(crate) fn compile_module_bytes(
+    source: &[u8],
+    name: JsString,
+    debug_info: DebugInfoMode,
+    lazy: bool,
+) -> Result<UnlinkedModule, Error> {
     validate_source_length(source.len())?;
     let source = SourceText::try_from_raw_bytes(source)?;
-    let tree = Parser::parse_module_source(&source, name)?;
+    let context = RootCompileContext::Module;
+    let tree = resolved_tree(&source, name, debug_info, context, lazy)?;
     finish_unlinked_module_tree(tree, debug_info)
 }
 
@@ -213,10 +291,6 @@ fn finish_unlinked_module_tree(
     mut tree: FunctionTree,
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedModule, Error> {
-    resolve_identifiers(&mut tree)?;
-    if let Some(error) = tree.pending_unsupported.take() {
-        return Err(error);
-    }
     let module = tree
         .module
         .take()
@@ -254,17 +328,17 @@ pub fn compile_unlinked_eval_with_filename(
 /// Compile dynamic eval source whose carrier may represent lone UTF-16
 /// surrogates. Public Rust `&str` compilation remains on the ordinary wrapper
 /// above; only JavaScript String eval uses this reversible internal boundary.
-pub fn compile_unlinked_eval_source_with_filename(
+/// `lazy` allows functions to be compiled when first called.
+pub(crate) fn compile_eval_source(
     source: &SourceText,
     filename: &str,
     debug_info: DebugInfoMode,
     context: EvalCompileContext,
+    lazy: bool,
 ) -> Result<UnlinkedFunction, Error> {
-    let mut tree = Parser::parse_eval_source(source, JsString::try_from_utf8(filename)?, context)?;
-    resolve_identifiers(&mut tree)?;
-    if let Some(error) = tree.pending_unsupported.take() {
-        return Err(error);
-    }
+    let filename = JsString::try_from_utf8(filename)?;
+    let context = RootCompileContext::Eval(context);
+    let tree = resolved_tree(source, filename, debug_info, context, lazy)?;
     lower_unlinked_tree(tree, debug_info)
 }
 
@@ -293,6 +367,11 @@ const WITH_OBJECT_LOCAL_NAME: &str = "<with>";
 // the same explicit metadata domain as `<ret>` rather than letting an unbound
 // ordinary local silently escape the scope-graph trust boundary.
 const FINALLY_EVAL_RET_LOCAL_NAME: &str = "<finally-ret>";
+// The synthetic locals of `using` declarations.
+const DISPOSE_RECORD_LOCAL_NAME: &str = "<using>";
+const DISPOSE_VALUE_LOCAL_NAME: &str = "<using-value>";
+// The thrown value of a `catch` with a pattern parameter.
+const CATCH_VALUE_LOCAL_NAME: &str = "<catch-value>";
 
 #[cfg(test)]
 mod tests;

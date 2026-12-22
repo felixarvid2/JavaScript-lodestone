@@ -136,7 +136,7 @@ tail -n +2 "$registry" | while IFS= read -r line; do
     [[ "$expected_sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid expected hash for $id"
     [[ "$prepared_sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid prepared hash for $id"
     [[ "$label" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || die "invalid label for $id"
-    [[ "$deviation" == - || "$deviation" =~ ^(TARGET-[A-Z-]+|QUICKJS-SPEC)-[0-9]{3}$ ]] \
+    [[ "$deviation" == - || "$deviation" =~ ^([A-Z0-9]+-)+[0-9]{3}$ ]] \
         || die "invalid deviation for $id: $deviation"
     case $mode in
         value)
@@ -281,7 +281,7 @@ run_case() {
     compare_transcript "pinned QuickJS 2026-06-04 ($fixture_case_id)" "$expected_path" "$quickjs_out"
 
     if [[ -n "$oxide" && "$fixture_deviation" != - ]]; then
-        # Attributed to a dropped feature of the deviation ledger:
+        # Attributed to an entry of the deviation ledger or a departure:
         # quickjs-oxide must still differ.
         oxide_out=$tmp_dir/$fixture_case_id.oxide.out
         oxide_err=$tmp_dir/$fixture_case_id.oxide.err

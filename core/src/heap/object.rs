@@ -238,6 +238,9 @@ pub struct FunctionRecord {
     /// A class constructor's instance-field initializer function, or
     /// [`NONE`].
     pub fields: u32,
+    /// The realm the function was made in (`GetFunctionRealm`); the heap
+    /// knows which one is running.
+    pub realm: u32,
 }
 
 impl Record for FunctionRecord {
@@ -248,6 +251,7 @@ impl Record for FunctionRecord {
             native: NONE,
             home_object: NONE,
             fields: NONE,
+            realm: 0,
         }
     }
 }
@@ -333,6 +337,15 @@ pub enum InternalTag {
     Iterator,
     /// An embedder's host object: its datum is `InternalData::HostData`.
     HostData,
+    /// A `DisposableStack`: one slot, its disposal record (`vm::dispose`),
+    /// or `undefined` once disposed.
+    DisposableStack,
+    /// An `AsyncDisposableStack`, laid out as a `DisposableStack`.
+    AsyncDisposableStack,
+    /// The namespace of an `import defer`, laid out as a module namespace.
+    DeferredNamespace,
+    /// The legacy static properties of `%RegExp%`.
+    RegExpLegacy,
 }
 
 /// Non-value state of an internal record.
@@ -362,6 +375,8 @@ pub enum InternalData {
     /// An embedder's value attached to a host object
     /// (`InternalTag::HostData`).
     HostData(alloc::rc::Rc<dyn core::any::Any>),
+    /// The same, with a value whose references the collector follows.
+    Traced(super::host::TracedData),
 }
 
 /// The internal slots of a suspended activation before its registers: the
@@ -404,7 +419,8 @@ impl InternalData {
             | Self::Cursor(_)
             | Self::View(_)
             | Self::HostFn(_)
-            | Self::HostData(_) => 0,
+            | Self::HostData(_)
+            | Self::Traced(_) => 0,
         }
     }
 }

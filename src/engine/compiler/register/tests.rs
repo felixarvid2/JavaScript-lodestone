@@ -134,14 +134,25 @@ fn rule_two_reads_the_old_value_before_a_write() {
 }
 
 #[test]
-fn lexical_reads_check_the_tdz_once_per_block() {
-    let code = function("function f() { let a = 1; let b = a + a; return b; }", "f");
-    let checks = code
-        .iter()
-        .filter(|line| line.starts_with("CheckInit"))
-        .count();
-    assert!(checks <= 2, "{code:#?}");
-    assert!(code[0].starts_with("LoadEmpty"), "{code:#?}");
+fn lexical_reads_check_the_tdz_where_it_can_be_seen() {
+    let checks = |source: &str| {
+        let code = function(source, "f");
+        code.iter()
+            .filter(|line| line.starts_with("CheckInit") || line.starts_with("LoadEmpty"))
+            .count()
+    };
+    assert_eq!(
+        checks(
+            "function f(n) { let s = 0; for (let i = 0; i < n; i++) { const t = i; if (t) s += t; } return s; }"
+        ),
+        0
+    );
+    // A `switch` can enter the scope after the declaration.
+    assert_eq!(
+        checks("function f(n) { switch (n) { case 0: let x = 1; case 1: return x + x; } }"),
+        2
+    );
+    assert_eq!(checks("function f() { x; let x = 1; return x; }"), 2);
 }
 
 #[test]
@@ -150,7 +161,7 @@ fn per_iteration_bindings_get_fresh_cells() {
                   for (let i = 0; i < 3; i++) fns.push(() => i); return fns; }";
     let make = function(source, "make");
     assert!(
-        make.iter().any(|line| line.starts_with("NewCellEmpty")),
+        make.iter().any(|line| line.starts_with("NewCell ")),
         "{make:#?}"
     );
     assert!(
@@ -313,16 +324,16 @@ fn alternating_catch_and_iterator_regions_split_into_runs() {
     assert_eq!(
         handlers,
         [
-            "handler @17..@21 -> @24, t7",
-            "handler @26..@29 -> @32, t7",
-            "handler @12..@14 -> @63, t7",
-            "handler @16..@40 -> @63, t7",
-            "handler @10..@40 -> @43, t3",
-            "handler @45..@48 -> @51, t3",
-            "handler @63..@65 -> @43, t3",
-            "handler @6..@8 -> @61, t3",
-            "handler @9..@59 -> @61, t3",
-            "handler @63..@65 -> @61, t3",
+            "handler @10..@13 -> @16, t7",
+            "handler @18..@21 -> @24, t7",
+            "handler @6..@8 -> @55, t7",
+            "handler @9..@32 -> @55, t7",
+            "handler @5..@32 -> @35, t3",
+            "handler @37..@40 -> @43, t3",
+            "handler @55..@57 -> @35, t3",
+            "handler @1..@3 -> @53, t3",
+            "handler @4..@51 -> @53, t3",
+            "handler @55..@57 -> @53, t3",
         ]
     );
 }
@@ -419,8 +430,7 @@ fn corpus_lowers_or_is_reported_unsupported() {
                     );
                 }
             }
-            // `with` is a dropped feature: an early `SyntaxError`.
-            Err(LowerError::Unsupported(construct) | LowerError::Syntax(construct)) => {
+            Err(LowerError::Unsupported(construct)) => {
                 unsupported += 1;
                 *reasons.entry(construct).or_insert(0) += 1;
             }

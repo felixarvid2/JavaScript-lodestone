@@ -197,19 +197,9 @@ fn class_op_rooted(
             if value.as_object().is_some() {
                 return Ok(());
             }
-            if !value.is_undefined() {
-                return Err(error::type_error(
-                    cx,
-                    "derived class constructor must return an object or undefined",
-                ));
-            }
             let this = reg(cx, frame, insn.b);
-            if this.is_empty() {
-                return Err(error::throw(
-                    cx,
-                    ErrorKind::Reference,
-                    "this is not initialized",
-                ));
+            if !value.is_undefined() || this.is_empty() {
+                return Err(derived_return_error(cx, value.is_undefined()));
             }
             set_reg(cx, frame, insn.a, this);
         }
@@ -290,8 +280,12 @@ fn class_op_rooted(
             let Some(target) = target.as_object() else {
                 return Err(error::type_error(cx, "invalid 'in' operand"));
             };
-            let key = private_name(cx, name)?;
-            let has = cx.heap.lookup_own(target, key).is_some();
+            // A name a computed key reads before its class created it: no
+            // object has it yet.
+            let has = name.as_symbol().is_some_and(|name| {
+                let key = PropertyKey::symbol(name);
+                cx.heap.lookup_own(target, key).is_some()
+            });
             set_reg(cx, frame, insn.a, Value::bool(has));
         }
         Opcode::GetPrivateMethod => {
@@ -319,7 +313,8 @@ fn class_op_rooted(
             let Some(target) = target.as_object() else {
                 return Err(error::type_error(cx, "invalid 'in' operand"));
             };
-            let has = brand_check(cx, Value::object(target), method)?;
+            // Likewise for a method whose class has no brand yet.
+            let has = has_brand(cx, method) && brand_check(cx, Value::object(target), method)?;
             set_reg(cx, frame, insn.a, Value::bool(has));
         }
         Opcode::CopyData => {
@@ -374,6 +369,9 @@ fn class_op_rooted(
                 Some(environment) if property::has(cx, environment, key)? => {
                     property::get(cx, Value::object(environment), key)?
                 }
+                // `GetBindingValue`: a binding deleted since it was found is
+                // an error only in strict code.
+                Some(_) if !unit.has(flags::STRICT) => Value::UNDEFINED,
                 _ if insn.c != 0 => Value::UNDEFINED,
                 _ => {
                     return Err(binding_error(
@@ -392,6 +390,16 @@ fn class_op_rooted(
             let strict = unit.has(flags::STRICT);
             match environment.as_object() {
                 Some(environment) => {
+                    // `SetMutableBinding` looks the binding up again: strict
+                    // code does not create one that is gone.
+                    if !property::has(cx, environment, key)? && strict {
+                        return Err(binding_error(
+                            cx,
+                            ErrorKind::Reference,
+                            key,
+                            " is not defined",
+                        ));
+                    }
                     property::set(cx, Value::object(environment), key, value, strict)?
                 }
                 None if strict => {
@@ -432,7 +440,7 @@ fn private_key(name: Value) -> PropertyKey {
 fn private_name(cx: &mut Cx<'_>, name: Value) -> Result<PropertyKey, Throw> {
     match name.as_symbol() {
         Some(symbol) => Ok(PropertyKey::symbol(symbol)),
-        None => Err(error::type_error(cx, "private class field is not defined")),
+        None => Err(error::type_error(cx, "not a symbol")),
     }
 }
 
@@ -626,9 +634,42 @@ fn brand_check(cx: &mut Cx<'_>, target: Value, method: Value) -> Result<bool, Th
     Ok(cx.heap.lookup_own(target, private_key(brand)).is_some())
 }
 
+/// Whether `method`'s class has made its brand.
+#[cold]
+#[inline(never)]
+fn has_brand(cx: &Cx<'_>, method: Value) -> bool {
+    let key = PropertyKey::symbol(cx.realm.brand);
+    method
+        .as_object()
+        .filter(|&method| cx.heap.object_kind(method) == crate::ObjectKind::Function)
+        .map(|method| cx.heap.function_record(method).home_object)
+        .is_some_and(|home| home != NONE && cx.heap.lookup_own(ObjectId(home), key).is_some())
+}
+
 fn check_brand(cx: &mut Cx<'_>, target: Value, method: Value) -> Result<(), Throw> {
     if !brand_check(cx, target, method)? {
         return Err(error::type_error(cx, "invalid brand on object"));
     }
     Ok(())
+}
+
+/// The errors of `[[Construct]]`'s steps after the constructor's context is
+/// gone, so they belong to the caller's realm.
+#[cold]
+#[inline(never)]
+fn derived_return_error(cx: &mut Cx<'_>, unbound_this: bool) -> Throw {
+    let realm = match cx.heap.foreign_construct {
+        Some((depth, caller)) if depth + 1 == cx.heap.vm.frames.len() => caller,
+        _ => cx.heap.realm,
+    };
+    cx.in_realm(realm, |cx| {
+        if unbound_this {
+            error::throw(cx, ErrorKind::Reference, "this is not initialized")
+        } else {
+            error::type_error(
+                cx,
+                "derived class constructor must return an object or undefined",
+            )
+        }
+    })
 }

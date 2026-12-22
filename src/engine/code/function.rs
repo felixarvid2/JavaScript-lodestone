@@ -2,6 +2,7 @@
 pub mod metadata;
 use crate::engine::code::bytecode::Instruction;
 use crate::engine::code::debug::Pc2LineTable;
+use crate::engine::compiler::lazy::LazyFunction;
 
 use crate::engine::value::{JsString, PrimitiveValue};
 use oxide_regexp::CompiledRegExp;
@@ -194,6 +195,8 @@ pub struct UnlinkedFunction {
     closure_variables: Vec<ClosureVariable>,
     eval_environments: Vec<EvalEnvironment<JsString>>,
     debug: Option<UnlinkedFunctionDebug>,
+    /// The function this is the stub of.
+    lazy: Option<Rc<LazyFunction>>,
 }
 
 /// Runtime-independent form of QuickJS's `JSVarDef`/argument metadata.
@@ -286,7 +289,7 @@ impl UnlinkedVariableDefinition {
 pub struct UnlinkedFunctionDebug {
     pub filename: crate::engine::value::JsString,
     pub pc2line: Option<Pc2LineTable>,
-    pub source: Option<Box<[u8]>>,
+    pub source: Option<oxide_core::bytecode::SourceSlice>,
 }
 
 impl UnlinkedFunction {
@@ -313,7 +316,20 @@ impl UnlinkedFunction {
             closure_variables,
             eval_environments: Vec::new(),
             debug: None,
+            lazy: None,
         }
+    }
+
+    /// Makes this the stub of `lazy`.
+    #[must_use]
+    pub(crate) fn with_lazy(mut self, lazy: Option<Rc<LazyFunction>>) -> Self {
+        self.lazy = lazy;
+        self
+    }
+
+    /// The function this is the stub of.
+    pub(crate) fn lazy(&self) -> Option<&Rc<LazyFunction>> {
+        self.lazy.as_ref()
     }
 
     /// Attach the compiler-produced lexical-environment descriptors used by
@@ -418,17 +434,6 @@ impl UnlinkedFunction {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn eval_environments(&self) -> &[EvalEnvironment<JsString>] {
         &self.eval_environments
-    }
-
-    /// Moves every function's source text out of the tree, children before
-    /// their parent: the order the register lowering publishes units in.
-    pub(crate) fn take_sources(&mut self, sources: &mut Vec<Option<Box<[u8]>>>) {
-        for constant in &mut self.constants {
-            if let UnlinkedConstantKind::Child(child) = &mut constant.0 {
-                child.take_sources(sources);
-            }
-        }
-        sources.push(self.debug.as_mut().and_then(|debug| debug.source.take()));
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

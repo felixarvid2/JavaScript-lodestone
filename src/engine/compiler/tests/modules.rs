@@ -1455,3 +1455,33 @@ fn stripped_module_tree_retains_linker_binding_names() {
                 && matches!(descriptor.name, ClosureVariableName::Constant(_))
     ));
 }
+
+#[test]
+fn module_export_from_takes_string_names() {
+    let module = compile_unlinked_module_with_filename(
+        r#"export { "a b", "c" as "d e", f as "g h" } from "x.js"; export * as "s t" from "x.js";"#,
+        "string-export-names.mjs",
+        DebugInfoMode::StripDebug,
+    )
+    .unwrap();
+    let names: Vec<_> = module
+        .exports()
+        .iter()
+        .map(|export| export.export_name.to_utf8_lossy())
+        .collect();
+    assert_eq!(names, ["a b", "d e", "g h", "s t"]);
+
+    // Without `from` a string cannot name a local binding.
+    for source in [
+        r#"const a = 1; export { "a" };"#,
+        r#"const a = 1; export { "a" as b };"#,
+    ] {
+        let error = compile_unlinked_module_with_filename(
+            source,
+            "string-local-export.mjs",
+            DebugInfoMode::StripDebug,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Syntax, "{source}");
+    }
+}

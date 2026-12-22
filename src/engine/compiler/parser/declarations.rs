@@ -47,22 +47,21 @@ impl<'source> Parser<'source> {
                 .current_ir()
                 .binding_id_from_scope(self.current_ir().context.current_scope, name)
             {
-                let BindingStorage::Module(module_binding) =
-                    self.current_ir().bindings[binding.0].storage
-                else {
-                    return Err(Error::internal(
-                        "module declaration resolved to non-module storage",
-                    ));
+                let found = &self.current_ir().bindings[binding.0];
+                // Outside module storage is a block's or a loop head's
+                // binding, all lexical but a catch parameter (Annex B).
+                let lexical = match found.storage {
+                    BindingStorage::Module(module_binding) => self
+                        .module
+                        .as_ref()
+                        .and_then(|module| module.binding(module_binding).ok())
+                        .and_then(|binding| binding.declaration)
+                        .is_some_and(|declaration| {
+                            matches!(declaration, module::ModuleDeclarationOrigin::Lexical { .. })
+                        }),
+                    _ => !found.is_catch_parameter,
                 };
-                if self
-                    .module
-                    .as_ref()
-                    .and_then(|module| module.binding(module_binding).ok())
-                    .and_then(|binding| binding.declaration)
-                    .is_some_and(|declaration| {
-                        matches!(declaration, module::ModuleDeclarationOrigin::Lexical { .. })
-                    })
-                {
+                if lexical {
                     return Err(Error::syntax(
                         "invalid redefinition of lexical identifier",
                         conflict_span,
@@ -275,13 +274,12 @@ impl<'source> Parser<'source> {
                 }
                 return Ok(EvalDeclarationTarget::Dynamic(object));
             }
-            if binding.name.to_utf8_lossy() != self.names.name(name) {
+            // The declaration makes its own binding past a catch parameter of
+            // the name; only assignments resolve to the parameter.
+            if binding.is_catch_parameter || binding.name.to_utf8_lossy() != self.names.name(name) {
                 continue;
             }
-            if binding.is_lexical
-                && !binding.is_catch_parameter
-                && self.current_ir().eval_redeclaration.is_none()
-            {
+            if binding.is_lexical && self.current_ir().eval_redeclaration.is_none() {
                 self.current_ir_mut().eval_redeclaration = Some(name);
             }
             let kind =
@@ -375,8 +373,11 @@ impl<'source> Parser<'source> {
                 let caller_lexical_conflict = function
                     .external_bindings
                     .iter()
-                    .find(|binding| binding.name.to_utf8_lossy() == self.names.name(name))
-                    .is_some_and(|binding| binding.is_lexical && !binding.is_catch_parameter);
+                    .find(|binding| {
+                        !binding.is_catch_parameter
+                            && binding.name.to_utf8_lossy() == self.names.name(name)
+                    })
+                    .is_some_and(|binding| binding.is_lexical);
                 if caller_lexical_conflict && function.eval_redeclaration.is_none() {
                     function.eval_redeclaration = Some(name);
                 }
@@ -519,8 +520,15 @@ impl<'source> Parser<'source> {
             return Ok(());
         }
 
+        let block_function =
+            (is_global || is_eval_body) && self.block_functions.hoisted.contains(&name);
+        if block_function {
+            let text = self.names.name(name).into();
+            self.block_functions.conflicts.insert(text);
+        }
         let function = &mut self.functions[self.current_function];
         if is_eval_body
+            && !block_function
             && (function
                 .eval_declarations
                 .iter()
@@ -785,8 +793,11 @@ impl<'source> Parser<'source> {
                 let caller_lexical_conflict = function
                     .external_bindings
                     .iter()
-                    .find(|binding| binding.name.to_utf8_lossy() == self.names.name(name))
-                    .is_some_and(|binding| binding.is_lexical && !binding.is_catch_parameter);
+                    .find(|binding| {
+                        !binding.is_catch_parameter
+                            && binding.name.to_utf8_lossy() == self.names.name(name)
+                    })
+                    .is_some_and(|binding| binding.is_lexical);
                 if caller_lexical_conflict && function.eval_redeclaration.is_none() {
                     function.eval_redeclaration = Some(name);
                 }
@@ -1003,6 +1014,9 @@ impl<'source> Parser<'source> {
         }
 
         let annex_binding = if prepared.create_annex_binding {
+            if self.current_function == 0 {
+                self.block_functions.hoisted.insert(name);
+            }
             Some(self.ensure_annex_b_binding(name, declaration_span)?)
         } else {
             None
@@ -1074,12 +1088,24 @@ impl<'source> Parser<'source> {
         if function.strict {
             return false;
         }
+        if self.current_function == 0
+            && !self.block_functions.kept.is_empty()
+            && self.block_functions.kept.contains(self.names.name(name))
+        {
+            return false;
+        }
         if (matches!(function.kind, FunctionKind::Ordinary | FunctionKind::Method)
             && self.names.lookup("arguments") == Some(name))
             || (matches!(
                 function.kind,
                 FunctionKind::Ordinary | FunctionKind::Method | FunctionKind::Arrow
             ) && function.parameter_names.contains(&name))
+        {
+            return false;
+        }
+
+        if matches!(function.kind, FunctionKind::Eval(_))
+            && self.eval_caller_lexical_blocks_annex_b(name)
         {
             return false;
         }
@@ -1124,6 +1150,29 @@ impl<'source> Parser<'source> {
             scope = parent;
         }
         true
+    }
+
+    /// Whether a lexical binding of the direct `eval`'s caller, between the
+    /// `eval` and its variable scope, has the name: a function in a block of
+    /// the `eval` code then gets no `var` binding (B.3.3.3), and there is no
+    /// error. The caller's bindings are listed innermost first.
+    fn eval_caller_lexical_blocks_annex_b(&self, name: NameId) -> bool {
+        let object = match self.current_eval_declaration_mode() {
+            Ok(EvalDeclarationMode::Dynamic(EvalVariableSource::Closure(index))) => {
+                usize::from(index)
+            }
+            Ok(EvalDeclarationMode::Global) => usize::MAX,
+            _ => return false,
+        };
+        self.current_ir()
+            .external_bindings
+            .iter()
+            .take(object)
+            .any(|binding| {
+                binding.is_lexical
+                    && !binding.is_catch_parameter
+                    && binding.name.to_utf8_lossy() == self.names.name(name)
+            })
     }
 
     pub(in crate::engine::compiler) fn register_scoped_function_binding(
@@ -1225,8 +1274,11 @@ impl<'source> Parser<'source> {
             && function
                 .external_bindings
                 .iter()
-                .find(|binding| binding.name.to_utf8_lossy() == self.names.name(name))
-                .is_some_and(|binding| binding.is_lexical && !binding.is_catch_parameter)
+                .find(|binding| {
+                    !binding.is_catch_parameter
+                        && binding.name.to_utf8_lossy() == self.names.name(name)
+                })
+                .is_some_and(|binding| binding.is_lexical)
             && function.eval_redeclaration.is_none()
         {
             function.eval_redeclaration = Some(name);

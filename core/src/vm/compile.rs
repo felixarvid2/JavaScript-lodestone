@@ -22,13 +22,15 @@ use crate::bytecode::{CodeStore, CodeUnit, CodeUnitId, Units, ValidateError, val
 use crate::heap::hash::FxHashMap;
 use crate::heap::{AtomMode, BytecodeTemplate, Heap, HeapError};
 use crate::runtime::{Intrinsic, Realm};
-use crate::value::{ObjectId, Value};
+use crate::value::{BytecodeId, ObjectId, Value};
 
-/// The code store a compilation publishes into: owned before the program
-/// runs (units go in the static store), shared while it runs (units go in
-/// the heap).
+/// The code store and where a compilation publishes.
 enum Store<'a> {
+    /// Into the store, which no loop borrows.
     Owned(&'a mut CodeStore),
+    /// Into the store, which the running loop borrows.
+    Late(&'a CodeStore),
+    /// Into the heap, which frees the units nothing reaches.
     Shared(&'a CodeStore),
 }
 
@@ -83,10 +85,17 @@ impl<'a> Compiler<'a> {
         Compiler::with(heap, Store::Owned(code), realm, AtomMode::Pin)
     }
 
+    /// [`Compiler::owned`] while the loop runs: the units live as long as
+    /// the runtime, their constants as long as something reaches them.
+    pub(crate) fn late(heap: &'a mut Heap, code: &'a CodeStore, realm: &'a Realm) -> Self {
+        Compiler::with(heap, Store::Late(code), realm, AtomMode::Hold)
+    }
+
     /// The same parts for a shorter borrow (a host callback's view).
     pub fn reborrow(&mut self) -> Compiler<'_> {
         let code = match &mut self.code {
             Store::Owned(code) => Store::Owned(code),
+            Store::Late(code) => Store::Late(code),
             Store::Shared(code) => Store::Shared(code),
         };
         Compiler {
@@ -121,18 +130,31 @@ impl<'a> Compiler<'a> {
         crate::embed::host_object(self.heap, prototype, data)
     }
 
-    /// Holds `value` for the embedder until released (the heap's handle
-    /// table).
-    pub fn hold(&mut self, value: Value) -> crate::Handle {
-        self.heap.handles().create(value)
+    /// Holds `value` as long as the result lives.
+    pub fn root(&self, value: Value) -> crate::Rooted {
+        self.heap.handles().root(value)
     }
 
     /// A new error object of `kind` with `message` and an empty `stack`: an
     /// error a host callback raises, with no JavaScript frame, as QuickJS's.
     pub fn new_error(&mut self, kind: ErrorKind, message: &str) -> Result<Value, HeapError> {
+        let empty = Value::string(self.realm.names.empty);
+        self.new_error_with_stack(kind, message, empty)
+    }
+
+    /// An error object of `kind` with `message`, whose backtrace is `stack`,
+    /// which needs no rooting.
+    fn new_error_with_stack(
+        &mut self,
+        kind: ErrorKind,
+        message: &str,
+        stack: Value,
+    ) -> Result<Value, HeapError> {
         let prototype = self.realm.intrinsic(kind.prototype());
-        let message = self.heap.alloc_string(message)?;
         let mark = self.heap.roots().mark();
+        self.heap.roots().push(stack);
+        let message_text = message;
+        let message = self.heap.alloc_string(message)?;
         self.heap.roots().push(Value::string(message));
         let result = (|| {
             let object = self
@@ -140,6 +162,7 @@ impl<'a> Compiler<'a> {
                 .alloc_object(crate::ObjectKind::Ordinary, Some(prototype), 1)?;
             self.heap
                 .set_object_flag(object, crate::heap::object::flags::ERROR);
+            self.heap.roots().push(Value::object(object));
             let key = crate::runtime::Names::key(self.realm.names.message);
             self.heap.add_property(
                 object,
@@ -147,13 +170,26 @@ impl<'a> Compiler<'a> {
                 crate::PropertyFlags::data(true, false, true),
                 Value::string(message),
             )?;
-            let empty = self.heap.intern("")?;
-            let stack = crate::runtime::Names::key(self.realm.names.stack);
+            let key = crate::heap::atom::PropertyKey::symbol(self.realm.error_stack);
             self.heap.add_property(
                 object,
-                stack,
+                key,
                 crate::PropertyFlags::data(true, false, true),
-                Value::string(empty),
+                stack,
+            )?;
+            let name = kind.name();
+            let separator = if message_text.is_empty() { "" } else { ": " };
+            let header: alloc::vec::Vec<u16> = [name, separator, message_text]
+                .iter()
+                .flat_map(|part| part.encode_utf16())
+                .collect();
+            let header = self.heap.alloc_string_units(&header)?;
+            let key = crate::heap::atom::PropertyKey::symbol(self.realm.error_header);
+            self.heap.add_property(
+                object,
+                key,
+                crate::PropertyFlags::data(true, false, true),
+                Value::string(header),
             )?;
             Ok(Value::object(object))
         })();
@@ -172,18 +208,16 @@ impl<'a> Compiler<'a> {
         line: u32,
         column: u32,
     ) -> Result<Value, HeapError> {
-        let error = self.new_error(kind, message)?;
+        let stack = self
+            .heap
+            .alloc_string(&format!("    at {file}:{line}:{column}\n"))?;
+        let error = self.new_error_with_stack(kind, message, Value::string(stack))?;
         let object = error.as_object().expect("an error object");
         let names = self.realm.names;
         let mark = self.heap.roots().mark();
         self.heap.roots().push(error);
         let result = (|| {
             let flags = crate::PropertyFlags::data(true, false, true);
-            let stack_key = crate::runtime::Names::key(names.stack);
-            // `fileName`, `lineNumber` and `columnNumber` precede `stack`,
-            // as QuickJS's `build_backtrace` defines them: the stack is
-            // re-added after them.
-            self.heap.delete_property(object, stack_key)?;
             let file_text = self.heap.alloc_string(file)?;
             self.heap.add_property(
                 object,
@@ -203,11 +237,6 @@ impl<'a> Compiler<'a> {
                 flags,
                 Value::int32(column as i32),
             )?;
-            let stack = self
-                .heap
-                .alloc_string(&format!("    at {file}:{line}:{column}\n"))?;
-            self.heap
-                .add_property(object, stack_key, flags, Value::string(stack))?;
             Ok(error)
         })();
         self.heap.roots().truncate(mark);
@@ -226,7 +255,7 @@ impl<'a> Compiler<'a> {
     pub fn units(&self) -> Units<'_> {
         let code = match &self.code {
             Store::Owned(code) => &**code,
-            Store::Shared(code) => *code,
+            Store::Late(code) | Store::Shared(code) => *code,
         };
         Units {
             code,
@@ -239,10 +268,10 @@ impl<'a> Compiler<'a> {
     }
 
     /// Validates `unit`, reserves its cache entries and publishes it: into
-    /// the code store before the program runs (its key atoms pinned), into
-    /// the heap (pinned until the compilation ends, its bytes charged to the
-    /// collection trigger) while it runs. Its children must be published
-    /// first. A cap check may collect before the unit is installed.
+    /// the code store (its key atoms pinned), or into the heap (pinned until
+    /// the compilation ends, its bytes charged to the collection trigger).
+    /// Its children must be published first. A cap check may collect before
+    /// the unit is installed.
     pub fn publish(&mut self, mut unit: CodeUnit) -> Result<CodeUnitId, ValidateError> {
         validate::validate(&unit, &|id| self.units().lookup(id))?;
         let dynamic = matches!(self.code, Store::Shared(_));
@@ -262,16 +291,17 @@ impl<'a> Compiler<'a> {
                 at: None,
                 kind: validate::ValidateErrorKind::OutOfMemory,
             })?;
-        match &mut self.code {
+        if !dynamic {
             // A static unit lives as long as the runtime, and so do its keys,
-            // wherever they were interned.
-            Store::Owned(code) => {
-                // Pinning is idempotent, so a key used twice needs no dedup.
-                for atom in unit.key_atom_uses() {
-                    self.heap.pin_atom(atom);
-                }
-                Ok(code.push(unit))
+            // wherever they were interned. Pinning is idempotent, so a key
+            // used twice needs no dedup.
+            for atom in unit.key_atom_uses() {
+                self.heap.pin_atom(atom);
             }
+        }
+        match &mut self.code {
+            Store::Owned(code) => Ok(code.push(unit)),
+            Store::Late(code) => Ok(code.push_late(unit)),
             Store::Shared(_) => {
                 self.heap.gc.allocated = self.heap.gc.allocated.saturating_add(unit.bytes());
                 Ok(self.heap.code.publish(unit, &mut self.heap.gc.room))
@@ -289,7 +319,7 @@ impl<'a> Compiler<'a> {
     ) -> Result<ObjectId, HeapError> {
         let code = match &self.code {
             Store::Owned(code) => &**code,
-            Store::Shared(code) => *code,
+            Store::Late(code) | Store::Shared(code) => *code,
         };
         let code = Units {
             code,
@@ -386,19 +416,33 @@ impl Compiler<'_> {
 
 /// What to compile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CompileKind {
+pub enum CompileKind<'s> {
     /// A script (`$262.evalScript`): its declarations are global.
     Script,
-    /// Indirect eval code (`eval`, and the `Function` constructors' source):
-    /// the root returns the completion value.
+    /// Indirect eval code: the root returns the completion value.
     IndirectEval,
+    /// A `Function` constructor's source, a function expression in
+    /// parentheses: as indirect eval code, but the function's name is not a
+    /// binding of its own.
+    Function,
+    /// Direct eval code, with the calling scope's
+    /// [`descriptor`](crate::bytecode::EvalEnvironment): the root's first
+    /// captures are that environment's.
+    DirectEval(&'s [u8]),
+    /// The function `code` describes, whose captures, name and length are
+    /// those of its stub: the result is a function over its unit. The
+    /// request has no source.
+    Lazy {
+        code: &'s crate::bytecode::LazyCode,
+        stub: &'s CodeUnit,
+    },
 }
 
 /// A compilation request.
 #[derive(Clone, Copy, Debug)]
 pub struct CompileRequest<'s> {
     pub source: &'s [u16],
-    pub kind: CompileKind,
+    pub kind: CompileKind<'s>,
     pub filename: &'s str,
 }
 
@@ -463,21 +507,29 @@ pub type CompileFn = fn(&mut Compiler<'_>, &CompileRequest<'_>) -> Result<Object
 pub(crate) fn compile(
     cx: &mut Cx<'_>,
     source: &[u16],
-    kind: CompileKind,
+    kind: CompileKind<'_>,
 ) -> Result<ObjectId, Throw> {
     compile_named(cx, source, kind, "<input>")
 }
+
+/// What compiling may take per unit of source.
+const SOURCE_BYTES: usize = 32;
 
 /// [`compile`] with the filename the code's positions name.
 pub(crate) fn compile_named(
     cx: &mut Cx<'_>,
     source: &[u16],
-    kind: CompileKind,
+    kind: CompileKind<'_>,
     filename: &str,
 ) -> Result<ObjectId, Throw> {
     let Some(compile) = cx.host.compile else {
         return Err(super::object::unsupported(cx, "eval"));
     };
+    // The front end's trees are not charged while they are built: a source
+    // the cap could not hold is refused before it starts.
+    let bytes = source.len().saturating_mul(SOURCE_BYTES);
+    error::scratch(cx, bytes, &[])?;
+    cx.heap.vm.work(bytes);
     let request = CompileRequest {
         source,
         kind,
@@ -493,9 +545,51 @@ pub(crate) fn compile_named(
     }
 }
 
+/// Compiles the function `bytecode` is the stub of, and puts its code in the
+/// record's place: every closure over the record then runs it. The code goes
+/// where the stub is.
+pub(crate) fn compile_stub(
+    cx: &mut Cx<'_>,
+    bytecode: BytecodeId,
+    stub: &CodeUnit,
+    dynamic: bool,
+) -> Result<(), Throw> {
+    let compile = cx.host.compile.expect("the compiler that made the stub");
+    let code = stub.metadata().and_then(|metadata| metadata.lazy.as_ref());
+    let code = code.expect("a stub's function");
+    let bytes = stub.source().map_or(0, <[u8]>::len) * SOURCE_BYTES;
+    error::scratch(cx, bytes, &[])?;
+    cx.heap.vm.work(bytes);
+    let request = CompileRequest {
+        source: &[],
+        kind: CompileKind::Lazy { code, stub },
+        filename: "",
+    };
+    let mut compiler = if dynamic {
+        Compiler::new(cx.heap, cx.static_code, cx.realm)
+    } else {
+        Compiler::late(cx.heap, cx.static_code, cx.realm)
+    };
+    let result = compile(&mut compiler, &request);
+    drop(compiler);
+    match result {
+        Ok(function) => {
+            let compiled = cx.heap.function_bytecode(function);
+            cx.heap
+                .swap_bytecode(bytecode, compiled.expect("a bytecode function"));
+            Ok(())
+        }
+        Err(failure) => Err(throw_failure(cx, failure)),
+    }
+}
+
 /// Compiles and runs `source` on the global object.
-fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind) -> Result<Value, Throw> {
+fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind<'_>) -> Result<Value, Throw> {
     let function = compile(cx, source, kind)?;
+    run_function(cx, function)
+}
+
+fn run_function(cx: &mut Cx<'_>, function: ObjectId) -> Result<Value, Throw> {
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(function));
     let global = Value::object(cx.realm.global());
@@ -504,13 +598,30 @@ fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind) -> Result<Value, Thro
     result
 }
 
-/// `%eval%(x)`: a direct eval runs as an indirect one.
+/// `HostEnsureCanCompileStrings`. The caller keeps the strings alive.
+#[inline]
+pub(crate) fn may_compile(
+    cx: &mut Cx<'_>,
+    parameters: &[Value],
+    body: Value,
+    direct: bool,
+) -> Result<(), Throw> {
+    let Some(embedder) = &cx.host.embedder else {
+        return Ok(());
+    };
+    let embedder = alloc::rc::Rc::clone(embedder);
+    embedder.may_compile_strings(&mut crate::NativeCx::from_cx(cx), parameters, body, direct)
+}
+
+/// `%eval%(x)` called as a function: indirect eval. A call written as a
+/// direct `eval` runs in [`environment`](super::environment) instead.
 pub(crate) fn eval(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let source = site.arg(cx, 0);
     let Some(string) = source.as_string() else {
         return Ok(source);
     };
-    let units = ops::units(cx.heap, string);
+    may_compile(cx, &[], source, false)?;
+    let units = ops::try_units(cx, string)?;
     run(cx, &units, CompileKind::IndirectEval)
 }
 
@@ -523,13 +634,60 @@ pub(crate) enum FunctionKind {
     AsyncGenerator,
 }
 
-/// `CreateDynamicFunction`, as QuickJS does it: the parameters and body in
+/// Compiles `source`, a function expression in parentheses put together from
+/// strings: a string that ends the expression early is an error.
+fn compile_whole_function(cx: &mut Cx<'_>, source: &[u16]) -> Result<ObjectId, Throw> {
+    let function = compile(cx, source, CompileKind::Function)?;
+    let whole = inner_source(cx, function)
+        .is_none_or(|inner| inner.as_slice() == &source[1..source.len() - 1]);
+    if whole {
+        Ok(function)
+    } else {
+        Err(error::throw(
+            cx,
+            ErrorKind::Syntax,
+            "invalid parameters or body",
+        ))
+    }
+}
+
+/// The source text of the first function inside `function`, if it was
+/// recorded.
+pub(crate) fn inner_source(cx: &Cx<'_>, function: ObjectId) -> Option<Vec<u16>> {
+    let bytecode = cx.heap.function_bytecode(function)?;
+    let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
+    let inner = cx.unit(*unit.children.first()?);
+    Some(wtf8_units(inner.source()?))
+}
+
+/// Whether parameters are only names and commas, which cannot end the
+/// parameter list.
+fn plain_parameters(units: &[u16]) -> bool {
+    units.iter().all(|&unit| {
+        u8::try_from(unit).is_ok_and(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b' ' | b',' | b'\n')
+        })
+    })
+}
+
+/// `CreateDynamicFunction`: the parameters and body in
 /// `(function anonymous(…\n) {\n…\n})`, evaluated as indirect eval code.
+/// Each must be complete on its own.
 pub(crate) fn function_constructor(
     cx: &mut Cx<'_>,
     site: CallSite,
     kind: FunctionKind,
 ) -> Result<Value, Throw> {
+    let mark = cx.heap.roots().mark();
+    let mut strings = Vec::with_capacity(site.argc.max(1));
+    for index in 0..site.argc {
+        let string = site.arg(cx, index);
+        let string = ops::to_string(cx, string)?;
+        cx.heap.roots().push(string);
+        strings.push(string);
+    }
+    let body = strings.pop().unwrap_or(Value::string(cx.realm.names.empty));
+    may_compile(cx, &strings, body, false)?;
     let mut source: Vec<u16> = Vec::new();
     let text = |source: &mut Vec<u16>, text: &str| source.extend(text.encode_utf16());
     text(&mut source, "(");
@@ -541,23 +699,24 @@ pub(crate) fn function_constructor(
         text(&mut source, "*");
     }
     text(&mut source, " anonymous(");
-    let parameters = site.argc.saturating_sub(1);
-    for index in 0..parameters {
+    let head = source.len();
+    for (index, parameter) in strings.iter().enumerate() {
         if index > 0 {
             text(&mut source, ",");
         }
-        let parameter = site.arg(cx, index);
-        let parameter = ops::to_string(cx, parameter)?;
         source.extend(ops::units(cx.heap, parameter.as_string().unwrap()));
     }
-    text(&mut source, "\n) {\n");
-    if site.argc > 0 {
-        let body = site.arg(cx, site.argc - 1);
-        let body = ops::to_string(cx, body)?;
-        source.extend(ops::units(cx.heap, body.as_string().unwrap()));
+    if !plain_parameters(&source[head..]) {
+        let mut parameters = source.clone();
+        text(&mut parameters, "\n) {\n})");
+        compile_whole_function(cx, &parameters)?;
     }
+    text(&mut source, "\n) {\n");
+    source.extend(ops::units(cx.heap, body.as_string().unwrap()));
+    cx.heap.roots().truncate(mark);
     text(&mut source, "\n})");
-    let function = run(cx, &source, CompileKind::IndirectEval)?;
+    let function = compile_whole_function(cx, &source)?;
+    let function = run_function(cx, function)?;
     let Some(object) = function.as_object() else {
         return Err(error::type_error(cx, "not an object"));
     };
@@ -608,6 +767,9 @@ pub(crate) fn function_source(cx: &Cx<'_>, function: ObjectId) -> Option<Vec<u16
 /// sequence gives one U+FFFD, skipping its continuation bytes, the next
 /// byte and that byte's continuation bytes.
 fn wtf8_units(bytes: &[u8]) -> Vec<u16> {
+    if bytes.is_ascii() {
+        return bytes.iter().map(|&byte| u16::from(byte)).collect();
+    }
     let continuation = |byte: u8| (0x80..0xc0).contains(&byte);
     let mut units = Vec::with_capacity(bytes.len());
     let mut index = 0;

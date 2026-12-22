@@ -116,6 +116,10 @@ fn run_agent(
         if runtime.run_jobs().is_err() {
             return;
         }
+        if runtime.has_async_waits() {
+            runtime.wait_for_async_waits(None);
+            continue;
+        }
         let Some((index, callback)) = runtime.take_agent_callback() else {
             return;
         };

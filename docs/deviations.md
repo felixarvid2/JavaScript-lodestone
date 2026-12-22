@@ -7,8 +7,8 @@ specification leaves a behavior to the implementation or the host. A
 departure is therefore one of two kinds:
 
 - an **approved target deviation** below: a behavior that differs from both
-  QuickJS and, for the `TARGET-*` entries, the specification, by the
-  maintainer's decision, or that follows the specification where pinned
+  QuickJS by the maintainer's decision, or that follows the specification
+  where pinned
   QuickJS fails a Test262 variant;
 - a **specification departure of QuickJS**, registered in
   [`quickjs-spec-departures.tsv`](../dev-support/quickjs-spec-departures.tsv)
@@ -21,132 +21,35 @@ open, and any mismatch with the specification, is a defect.
 
 ## Approved target deviations
 
-The five entries `TARGET-*` record features the maintainer decided on
-2026-10-16 the engine does not implement. Their Test262 evidence is
-[`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv):
-the 1,897 variants (D) that pass with the five features and fail without
-them, each with its reason. Of these, 27 pass anyway (negative `with` tests
-whose expected early error the front end gives either way) and are not
-deviations; the other 1,870 fail by decision.
+Upstream decided on 2026-10-16 to leave out `with`, direct `eval`,
+`Symbol.unscopables` and realms (its `TARGET-*` entries). This fork implements
+all four and `Symbol.species`, so those entries are gone.
+[`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv) keeps
+upstream's list of the Test262 variants that need the features; they are
+expected to pass here.
 
-### TARGET-WITH-001
+### EVAL-ASSIGNMENT-ORDER-001
 
-- Status: approved target deviation (2026-10-17).
-- Surface: the `with` statement in sloppy code.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: `with` is an early `SyntaxError` (`with statements are not
-  supported`) in sloppy code, as it is in strict code. Every identifier resolves
-  at compile time to a register, a scope slot or a global; no object environment
-  enters the scope chain.
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 311 variants of reason `with`.
-- Acceptance: `with ({}) {}` throws `SyntaxError` before any statement of the
-  script runs. The variants of reason `with` fail by decision and are excluded
-  from the Test262 metric's difference list; any other variant that fails is a
-  defect.
-- Specification: [The with
-  statement](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-with-statement).
+- Status: known defect, as in QuickJS.
+- Surface: `x = (eval("var x = 2"), 1)` in a sloppy function whose own `x`
+  comes only from that `eval`.
+- Behavior: the assignment writes the new local `x`. ECMA-262 resolves the
+  left side before the right side runs, so it should write the outer `x`.
+  Assignments inside an authored `with` do resolve first.
+- Evidence: Test262 `language/expressions/{assignment,compound-assignment}`,
+  the 13 files `S11.13.*_A6*`.
 
-Minimal probe:
+### POW-ROUNDING-001
 
-```js
-with ({ x: 1 }) { print(x); }
-```
-
-### TARGET-UNSCOPABLES-001
-
-- Status: approved target deviation (2026-10-17).
-- Surface: `Symbol.unscopables`.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: `Symbol.unscopables` and
-  `Array.prototype[Symbol.unscopables]` exist with their specified values;
-  nothing reads them, since no object environment exists to consult them
-  (`TARGET-WITH-001`).
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 53 variants of reason `unscopables`.
-- Acceptance: `typeof Symbol.unscopables` is `"symbol"`; the variants that
-  observe a lookup through `with` fail with `TARGET-WITH-001`'s `SyntaxError`.
-  The variants of reason `unscopables` fail by decision and are excluded from
-  the Test262 metric's difference list; any other variant that fails is a
-  defect.
-- Specification:
-  [Symbol.unscopables](https://tc39.es/ecma262/multipage/fundamental-objects.html#sec-symbol.unscopables).
-
-Minimal probe:
-
-```js
-print(typeof Symbol.unscopables, Array.prototype[Symbol.unscopables].flat);
-```
-
-### TARGET-DIRECT-EVAL-001
-
-- Status: approved target deviation (2026-10-17).
-- Surface: direct `eval`.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: `eval(src)` at a direct-eval call site runs as indirect
-  eval: in the global scope, sloppy unless `src` is strict, with no access to
-  the caller's bindings, `this`, `arguments` or `new.target`, and no `var`
-  injection into the caller. `new Function` and indirect eval are unchanged.
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 517 variants of reason `direct-eval`.
-- Acceptance: inside `function f() { var x = 2; return eval("x"); }` with a
-  global `var x = 1`, `f()` returns `1`. The variants of reason `direct-eval`
-  fail by decision and are excluded from the Test262 metric's difference list;
-  any other variant that fails is a defect.
-- Specification:
-  [PerformEval](https://tc39.es/ecma262/multipage/global-object.html#sec-performeval).
-
-Minimal probe:
-
-```js
-var x = 1; function f() { var x = 2; return eval('x'); } print(f());
-```
-
-### TARGET-REALMS-001
-
-- Status: approved target deviation (2026-10-17).
-- Surface: realms.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: one realm per runtime. No API creates a second context on a
-  runtime (`Context::new` returns the runtime's one realm, and a request for
-  another is `RuntimeError::Unsupported`); `$262.createRealm` throws `TypeError:
-  realms are not supported`. Isolation uses separate runtimes.
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 488 variants of reason `realm`.
-- Acceptance: `$262.createRealm()` under the Test262 host throws a `TypeError`
-  with that message. The variants of reason `realm` fail by decision and are
-  excluded from the Test262 metric's difference list; any other variant that
-  fails is a defect.
-- Specification:
-  [Realms](https://tc39.es/ecma262/multipage/executable-code-and-execution-contexts.html#sec-code-realms).
-
-### TARGET-SPECIES-001
-
-- Status: approved target deviation (2026-10-17).
-- Surface: `Symbol.species`.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: methods of `Array`, `%TypedArray%`, `Promise`, `RegExp`,
-  `ArrayBuffer` and `SharedArrayBuffer` that the specification routes through
-  `ArraySpeciesCreate`, `SpeciesConstructor` or `TypedArraySpeciesCreate`
-  construct the intrinsic constructor without reading `constructor` or
-  `@@species`. `Symbol.species` and the `get [Symbol.species]` accessors exist;
-  nothing reads them. A subclass instance's `map`, `filter`, `slice`, `then` and
-  the like return a base-class instance.
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 528 variants of reason `species`.
-- Acceptance: `class A extends Array {}; new A(1, 2).map(x => x) instanceof A`
-  is `false`. The variants of reason `species` fail by decision and are excluded
-  from the Test262 metric's difference list; any other variant that fails is a
-  defect.
-- Specification:
-  [SpeciesConstructor](https://tc39.es/ecma262/multipage/abstract-operations.html#sec-speciesconstructor),
-  [ArraySpeciesCreate](https://tc39.es/ecma262/multipage/indexed-collections.html#sec-arrayspeciescreate).
-
-Minimal probe:
-
-```js
-class A extends Array {} print(new A(1, 2).map(x => x) instanceof A);
-```
+- Status: approved target; `**` and `Math.pow` use the pinned `libm` on every
+  platform, where QuickJS uses the platform's `pow`.
+- Behavior: in 20 of the oracle's 1,421 power cases the two give neighbouring
+  doubles, never more. Neither is always the correctly rounded one:
+  with x = 1 - 2^-53, `x ** -1` (`1.0000000000000002`, glibc `1`) and
+  `x ** 0.5` are correct here, `x ** 1.5` and `2 ** 1.5`
+  (`2.82842712474619`, glibc `2.8284271247461903`) are not. ECMA-262 leaves the
+  precision of Number::exponentiate to the implementation.
+- Evidence: `number_power_matrix_matches_pinned_quickjs`.
 
 ### ECMASCRIPT-WEAKREF-LIFETIME-001
 
@@ -226,20 +129,37 @@ cargo run --quiet --locked --bin qjs -- -e 'try{Function("for (x => 0 in 1;;) br
 
 Pinned QuickJS prints `accepted`; Rust prints `SyntaxError`.
 
+## Extensions
+
+Explicit resource management (`using`, `Symbol.dispose`,
+`Symbol.asyncDispose`, `DisposableStack`) is beyond QuickJS 2026-06-04. The
+oracle probe of `Symbol` leaves the two symbols out of the keys it compares.
+
 ## QuickJS specification departures
 
 Where pinned QuickJS departs from a clause of ECMA-262, quickjs-oxide follows
 the clause. Each such behavior is registered in
 [`quickjs-spec-departures.tsv`](../dev-support/quickjs-spec-departures.tsv)
 with an identifier `QUICKJS-SPEC-NNN`, the clause, a summary and, where one
-exists, the Test262 test that reaches it. The 44 entries cover, among others,
+exists, the Test262 test that reaches it. The 75 entries cover, among others,
 BigInt decrement outside `int64`, a bound function's prototype and
 `toString`, the order of `Object.defineProperties`, the Proxy invariants and
 traps, the Promise combinators, the Atomics, `ArrayBuffer`, `DataView` and
 typed-array check orders, spread and `for await` iterator handling, the
-iterator helpers, the async generator driver, for-in over keys added during
+iterator helpers, the async generator driver, `await` in the parameters of
+nested arrows, `Error.prototype.stack` as an
+accessor, for-in over keys added during
 the loop, global declaration instantiation, `Math.sumPrecise`,
 `BigInt.asIntN`/`asUintN`, and the RegExp and String protocols.
+
+Entries 090 to 099 add what QuickJS does not have, from proposals where
+ECMA-262 has no clause yet: `import defer` and `import source`,
+`Atomics.waitAsync`, `Promise.allKeyed` and `allSettledKeyed`, `Iterator.zip`,
+`zipKeyed`, `chunks`, `windows`, `includes` and `join`, and the legacy
+`RegExp` static properties; and they correct `Promise.try`, two sloppy `if`
+function declarations of one name, colonless keys in object patterns, `source`
+of an escaped line terminator and the `this` of a call to a function declared
+by `eval`.
 
 Every oracle case or fixture whose QuickJS output differs for one of these
 reasons is attributed to its entry, in
@@ -248,13 +168,50 @@ reasons is attributed to its entry, in
 [`quickjs-fixture-gates.tsv`](../dev-support/quickjs-fixture-gates.tsv), and
 the oracle runner requires such a case to still differ from QuickJS.
 `check-oracle-registry.py` requires every registry entry to be attributed and
-every attribution to name a registry entry or a `TARGET-*` ledger entry.
+every attribution to name a registry entry or a ledger entry.
 
 What the specification leaves open follows QuickJS and is not a departure:
 error message text and `stack`, the printer, the creation order of the
 intrinsics' properties, the sort comparator's call sequence, for-in order
 within its constraints, NaN bit patterns and resource limits (argument
 counts, string length, nesting and recursion depths).
+
+Two parser rules that are not departures: in sloppy code a call as the target
+of `=`, `op=`, `++`, `--` or `for`-`in`/`of` (Annex B's web-compatible rule)
+throws a `ReferenceError` when it runs; with `&&=`, `||=`, `??=`, in patterns
+and in strict code it stays an early `SyntaxError`, as QuickJS has it
+everywhere.
+
+## Error stacks
+
+An error keeps the text of the backtrace it was made with out of reach of
+scripts, and reads it through the `Error.prototype.stack` accessor
+(QUICKJS-SPEC-070): errors have no own `stack` property, the getter gives
+`undefined` on an object that is not an error, and the setter takes strings
+only and defines an ordinary own property. Deleting `err.stack` therefore
+leaves the backtrace readable.
+
+As pages expect of a browser, and unlike QuickJS:
+
+- `Error.captureStackTrace(object, constructorOpt)` gives `object` an own,
+  writable, non-enumerable `stack` of the running frames, without those from
+  the innermost activation of `constructorOpt` inwards.
+- `Error.stackTraceLimit` bounds the lines. It starts at 64, not V8's 10, and
+  a value that is not a number counts as 64; above 10,000 counts as 10,000.
+- The text starts with a `Name: message` line, as in V8: what
+  `Error.prototype.toString` would give when the error is made (or
+  `captureStackTrace` is called), read from data properties alone, without
+  running code. A name set after construction does not change it. The lines
+  below it are QuickJS's, each ending in a newline. The printer leaves the
+  line out, since it prints `name` and `message` itself.
+
+A frame that called into Rust, which ran JavaScript again, has its line and
+column for calls, `new`, spread, property reads (dotted or computed), dotted
+property writes, `+`, `instanceof`, iteration, destructuring, `super`
+properties and suspension. Elsewhere (the other operators and computed
+writes) the line has the file alone, unless the error is thrown through the
+frame, which places it: recording the instruction there would grow the
+interpreter loop.
 
 ## Open specification departures
 
@@ -264,12 +221,12 @@ clause.
 
 | Area | Behavior shared with QuickJS |
 | --- | --- |
-| scoping | per-iteration `for` bindings, `catch` and parameter scopes, binding patterns |
+| scoping | `catch` and parameter scopes, binding patterns |
 | Annex B | block-level functions; a global `var` beside a masked global lexical |
 | syntax | early errors and accepted forms around `async` methods, class bodies and directives |
 | TDZ | the error kind a function-body lexical write throws |
 | early errors | a top-level lexical beside a function of the same name (16.1.1); `delete a?.#x` |
-| templates | a template calls the patchable `String.prototype.concat` and converts after every substitution is evaluated (13.2.8.6) |
+| templates | a template calls the patchable `String.prototype.concat` (13.2.8.6) |
 | references | `(a?.#m)()` loses its receiver; `null[k] = v` converts `k` before `ToObject`; a strict write to a sloppy function's name binding |
 | lexer | `08.1_2`; `for (async <!-- …` |
 | `%ThrowTypeError%` | it returns `undefined` when its receiver is a sloppy ordinary function, so `(function () {}).caller` is `undefined` (10.2.4.1, 17.1) |
@@ -303,3 +260,5 @@ clause.
   6,850 and 2,280. Far beyond the budget, QuickJS reports the overflow one
   token earlier. Parsing also samples the host stack, so a thread too small
   for the budget throws earlier rather than overflowing.
+- `JSON.stringify` throws the stack overflow error past 100,000 open
+  containers, so that a `toJSON` that nests a new object for ever ends.

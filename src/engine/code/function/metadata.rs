@@ -213,8 +213,7 @@ pub enum ClosureSource {
     ParentGlobal(u16),
     /// Attach the synthetic direct-eval root to the exact live caller binding
     /// at this flattened environment index. This source is valid only on a
-    /// direct-eval root, which the register lowering declines (a direct `eval`
-    /// runs as indirect eval).
+    /// direct-eval root.
     EvalEnvironment(u16),
     /// Root VarRef owned by an ECMAScript Module Environment Record.
     ModuleDeclaration,

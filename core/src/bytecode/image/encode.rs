@@ -2,7 +2,7 @@ use alloc::{vec, vec::Vec};
 
 use super::{ENGINE_FINGERPRINT, HEADER_SIZE, ImageError, MAGIC, NONE, VERSION, Writer, wire};
 use crate::bytecode::{Capture, CodeUnit, Insn, flags};
-use crate::heap::string::StringRepr;
+use crate::heap::string::UnitSlice;
 use crate::{FxHashMap, Heap, KeyKind, Kind, ObjectId, ObjectKind, Runtime, StringId, Value};
 
 /// Exports a freshly compiled classic script before it has executed.
@@ -96,12 +96,12 @@ fn encode(
     body.count(key_count)?;
     body.count(encoder.text.len())?;
     for id in encoder.text {
-        match heap.string(id).repr() {
-            StringRepr::OneByte(bytes) => {
+        match heap.string(id).repr().view() {
+            UnitSlice::OneByte(bytes) => {
                 body.u8(0);
                 body.blob(bytes)?;
             }
-            StringRepr::TwoByte(units) => {
+            UnitSlice::TwoByte(units) => {
                 body.u8(1);
                 body.count(units.len())?;
                 for &unit in units {
@@ -201,17 +201,7 @@ impl Encoder<'_> {
         for child in children {
             self.units.u32(child);
         }
-        self.units.count(unit.captures.len())?;
-        for capture in &unit.captures {
-            let (tag, index) = match *capture {
-                Capture::None => (0, 0),
-                Capture::Register(index) => (1, index),
-                Capture::Outer(index) => (2, index),
-                Capture::Slot(index) => (3, index),
-            };
-            self.units.u8(tag);
-            self.units.u16(index);
-        }
+        self.captures(&unit.captures)?;
         self.units.count(unit.positions().len())?;
         let (mut pc, mut line, mut column) = (0, line, column);
         for position in unit.positions() {
@@ -221,13 +211,29 @@ impl Encoder<'_> {
                 .signed_delta(position.column.wrapping_sub(column));
             (pc, line, column) = (position.pc, position.line, position.column);
         }
-        self.units.count(unit.direct_eval_sites().len())?;
-        for &site in unit.direct_eval_sites() {
-            self.units.u32(site);
+        self.units.count(unit.eval_environments().len())?;
+        for environment in unit.eval_environments() {
+            self.captures(&environment.captures)?;
+            self.units.blob(&environment.descriptor)?;
         }
         self.units.count(constants.len())?;
         for &value in constants {
             self.constant(value)?;
+        }
+        Ok(())
+    }
+
+    fn captures(&mut self, captures: &[Capture]) -> Result<(), ImageError> {
+        self.units.count(captures.len())?;
+        for capture in captures {
+            let (tag, index) = match *capture {
+                Capture::None => (0, 0),
+                Capture::Register(index) => (1, index),
+                Capture::Outer(index) => (2, index),
+                Capture::Slot(index) => (3, index),
+            };
+            self.units.u8(tag);
+            self.units.u16(index);
         }
         Ok(())
     }

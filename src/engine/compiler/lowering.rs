@@ -1,4 +1,8 @@
 //! Lower resolved IR to verified bytecode and source debug information.
+
+use std::rc::Rc;
+
+use crate::engine::compiler::lazy;
 use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
 use crate::engine::compiler::model::ir::function::FunctionIr;
 use crate::engine::compiler::model::ir::function::FunctionKind;
@@ -42,7 +46,6 @@ use crate::engine::compiler::optimize::{
 };
 use crate::engine::compiler::relocation::relocate_lowered_instruction;
 use crate::engine::value::JsString;
-use crate::engine::value::JsStringError;
 use crate::engine::value::PrimitiveValue as Value;
 use crate::source::QuickJsSourceLocator;
 use crate::source::SourceOffset;
@@ -176,6 +179,10 @@ fn build_scope_lifecycles(
                             constant,
                             local: index,
                         });
+                        // A closure of the last round may hold its cell.
+                        if captured_locals[usize::from(index)] {
+                            lifecycle.tdz_locals.push(index);
+                        }
                     } else if function.synthetic_parameter_arguments_local != Some(index) {
                         lifecycle.tdz_locals.push(index);
                     }
@@ -269,16 +276,30 @@ pub(super) fn lower_unlinked_tree(
         module: _,
         pending_unsupported: _,
         path_scratch: _,
+        lazy,
+        needs_whole: _,
+        part,
     } = tree;
     let source_index = if debug_info == DebugInfoMode::StripDebug {
         None
     } else {
-        Some(
-            QuickJsSourceLocator::from_bytes(source.raw_bytes())
-                .index()
-                .map_err(|error| Error::internal(error.to_string()))?,
-        )
+        let locator = QuickJsSourceLocator::from_bytes(source.raw_bytes());
+        // The lazy functions of the source share the index.
+        let known = lazy.as_ref().and_then(|lazy| lazy.checkpoints.get());
+        Some(match known {
+            Some(checkpoints) => locator.with_checkpoints(Rc::clone(checkpoints)),
+            None => {
+                let index = locator
+                    .index()
+                    .map_err(|error| Error::internal(error.to_string()))?;
+                if let Some(lazy) = &lazy {
+                    let _ = lazy.checkpoints.set(Rc::clone(index.checkpoints()));
+                }
+                index
+            }
+        })
     };
+    let part = part.unwrap_or(0..source.raw_bytes().len());
     // Every function's definition and source sites, located together.
     let located = source_index.as_ref().map(|index| {
         let sites = tree_functions.iter().flat_map(|function| {
@@ -289,7 +310,7 @@ pub(super) fn lower_unlinked_tree(
                     .filter_map(|operation| operation.pc_site),
             )
         });
-        index.locate_all(sites)
+        index.locate_all(part, sites)
     });
     let function_count = tree_functions.len();
     let captured_locals = captured_locals_by_function(&tree_functions)?;
@@ -348,6 +369,16 @@ pub(super) fn lower_unlinked_tree(
                 }
             }
         }
+        let lazy_function = match (function.lazy.take(), &lazy) {
+            (Some(stub), Some(shared)) => Some(lazy::lazy_function(
+                shared,
+                *stub,
+                &function.closure_variables,
+                &function.constants,
+            )?),
+            (None, _) => None,
+            _ => return Err(Error::internal("a stub in a tree without lazy functions")),
+        };
         let argument_definitions = function
             .parameters
             .iter()
@@ -650,7 +681,8 @@ pub(super) fn lower_unlinked_tree(
         )
         .with_parameter_environment(parameter_environment)
         .with_eval_environments(function.eval_environments)
-        .with_name(func_name);
+        .with_name(func_name)
+        .with_lazy(lazy_function);
         lowered[function_id] = Some(match debug {
             Some(debug) => unlinked.with_debug(debug),
             None => unlinked,
@@ -740,6 +772,17 @@ fn dynamic_identifier_reference_len(
         IdentifierReferenceAccess::Get | IdentifierReferenceAccess::Call => sources
             .len()
             .checked_mul(5)
+            .and_then(|length| {
+                // A call through an `eval`'s vars drops the object.
+                let dropping = sources
+                    .iter()
+                    .filter(|source| {
+                        access == IdentifierReferenceAccess::Call
+                            && matches!(source, DynamicEnvironmentSource::Eval(_))
+                    })
+                    .count();
+                length.checked_add(dropping.checked_mul(3)?)
+            })
             .and_then(|length| length.checked_add(1))
             .and_then(|length| length.checked_add(fallback_len))
             .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow")),
@@ -947,6 +990,12 @@ fn emit_dynamic_identifier_reference(
                 3
             };
             for &source in sources {
+                // Only a `with` object is the `this` of a call through it
+                // (9.1.1.2.10 WithBaseObject); the object holding an `eval`'s
+                // vars is not.
+                let drop_this = access == IdentifierReferenceAccess::Call
+                    && matches!(source, DynamicEnvironmentSource::Eval(_));
+                let action_len = action_len + if drop_this { 3 } else { 0 };
                 let next = code
                     .len()
                     .checked_add(action_len.saturating_add(2))
@@ -969,6 +1018,10 @@ fn emit_dynamic_identifier_reference(
                         Instruction::GetRefValue(name)
                     });
                     pc_sites.push(None);
+                }
+                if drop_this {
+                    code.extend([Instruction::Nip, Instruction::Undefined, Instruction::Swap]);
+                    pc_sites.extend([None, None, None]);
                 }
                 code.push(Instruction::Goto(end));
                 pc_sites.push(None);
@@ -1234,6 +1287,7 @@ fn lower_ops(
                     .tdz_locals
                     .len()
                     .checked_mul(2)
+                    .and_then(|length| length.checked_add(lifecycle.close_locals.len()))
                     .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?
             }
             IrOp::LeaveScope(scope) => scopes
@@ -1310,6 +1364,11 @@ fn lower_ops(
                     return Err(Error::internal(
                         "catch parameter scope contains a function entry",
                     ));
+                }
+                // A closure of an earlier catch may hold the cell.
+                for &index in &lifecycle.close_locals {
+                    code.push(Instruction::SetLocalUninitialized(index));
+                    pc_sites.push(None);
                 }
                 for &index in &lifecycle.tdz_locals {
                     code.push(Instruction::Undefined);
@@ -1505,10 +1564,7 @@ fn build_unlinked_debug(
             {
                 return Err(Error::internal("function source range is invalid"));
             }
-            source
-                .try_range_to_raw_bytes(start..end)
-                .map_err(|_| Error::from(JsStringError::OutOfMemory))?
-                .map(Vec::into_boxed_slice)
+            oxide_core::bytecode::SourceSlice::new(source.shared_raw_bytes(), start, end)
                 .ok_or_else(|| Error::internal("function source range is invalid"))
         })
         .transpose()?;
@@ -1591,7 +1647,7 @@ mod tests {
             let offsets = std::iter::once(definition).chain(sites.iter().flatten().copied());
             build_unlinked_debug(
                 source,
-                &index.locate_all(offsets),
+                &index.locate_all(0..usize::MAX, offsets),
                 JsString::from_static("cache.js"),
                 definition,
                 range,
@@ -1656,7 +1712,7 @@ mod tests {
         let error = build(&source, &locator, offset(9), None, &[Some(offset(1))]).unwrap_err();
         assert_eq!(error.message(), "source offset is out of bounds");
         // An offset the table does not hold is located through the index.
-        let located = locator.locate_all(Vec::new());
+        let located = locator.locate_all(0..usize::MAX, Vec::new());
         assert_eq!(located.locate(offset(3)), Ok(LineColumn::new(0, 2)));
         assert_eq!(
             located.locate(offset(1)),

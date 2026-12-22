@@ -3448,7 +3448,7 @@ mod tests {
 
     #[test]
     fn reversible_source_text_restores_string_template_and_regexp_values() {
-        let string_source = SourceText::try_from_utf16([
+        let string_source = SourceText::try_from_utf16(&[
             u16::from(b'\''),
             0xd800,
             0xe000,
@@ -3470,7 +3470,7 @@ mod tests {
             [0xd800, 0xe000, 0xdfff]
         );
 
-        let template_source = SourceText::try_from_utf16([
+        let template_source = SourceText::try_from_utf16(&[
             u16::from(b'`'),
             0xd800,
             u16::from(b'\\'),
@@ -3498,7 +3498,7 @@ mod tests {
             [0xd800, 0xdfff]
         );
 
-        let regexp_source = SourceText::try_from_utf16([
+        let regexp_source = SourceText::try_from_utf16(&[
             u16::from(b'/'),
             0xd800,
             0xe000,

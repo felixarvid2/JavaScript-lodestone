@@ -9,6 +9,8 @@ Uppströms README finns i [docs/upstream/README.md](docs/upstream/README.md) och
 licenserna i [LICENSE](LICENSE), [NOTICE](NOTICE) och [LICENSES](LICENSES).
 
 - Plan och faser: [docs/PLAN.md](docs/PLAN.md)
+- Läget och mätningarna: [docs/PHASE0.md](docs/PHASE0.md)
+- Lodestone på motorn: [lodestone/port](lodestone/port/README.md) och [lodestone/boa](lodestone/boa/README.md)
 - Så är motorn uppbyggd: [docs/architecture.md](docs/architecture.md) och [core/README.md](core/README.md)
 
 ## Bygg och testa

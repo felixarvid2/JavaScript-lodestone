@@ -97,7 +97,7 @@ Validity cells guard prototype chains:
 - Any change to a prototype object (a property added, deleted or reflagged, its `[[Prototype]]` changed) clears its own cell and, through the dependents lists, every cell downstream. The next request for the chain's cell allocates a fresh one.
 - A shape caches its prototype's cell. Shapes without a prototype use the always-valid static cell 0.
 
-The inline caches (`vm/ic.rs`, the `IcStore` inside the heap) use these as their guards. A `GetField` entry records the receiver's shape, the holder, the slot and the cell: an own hit is one shape compare and a load; a prototype hit adds the test of one boolean, with no chain walk. A `SetField` transition hit requires the shape, a valid cell, room in the slot range, and an extensible object that is not a prototype. A dictionary-mode receiver is never cached (its shape does not change with its properties); a dictionary-mode prototype is, because any change to it clears its cell. Global accesses are guarded instead by the heap's `global_generation`, bumped by every insert, remove and reflag of a global property.
+The inline caches (`vm/ic.rs`, the `IcStore` inside the heap) use these as their guards. A `GetField` entry records the receiver's shape, the holder, the slot and the cell: an own hit is one shape compare and a load; a prototype hit adds the test of one boolean, with no chain walk. A `SetField` transition hit requires the shape, a valid cell, room in the slot range, and an extensible object that is not a prototype. A dictionary-mode receiver changes its shape before an edit that an entry would not survive; a dictionary-mode prototype needs no such care, because any change to it clears its cell. Global accesses are guarded instead by the heap's `global_generation`, bumped by every insert, remove and reflag of a global property.
 
 Indices are recycled, so a cache entry that names a dead shape, object or cell would hit on a recycled record. Cache entries are therefore weak: every collection prunes the entries whose records were not marked before it sweeps.
 
@@ -123,7 +123,7 @@ Non-moving mark-sweep (`heap/gc.rs`). Marking uses an explicit stack, never recu
 | Root | Content |
 | --- | --- |
 | the root stack | `RootStack`: values Rust code holds across an allocation; `mark()`, `push()`, `truncate(mark)` |
-| handles | `Handles`: values held by the embedder, released explicitly; the embedding API's object and symbol values each own one |
+| handles | `HandleTable`: values the embedder holds, shared with it by `Rc`; a `Handle` is released explicitly, a `Rooted` counts its clones (the embedding API's object and symbol values) |
 | fixed roots | the realm's global object and intrinsics |
 | the register file | `registers[..top]`: the running frame's window and every frame below it |
 | the frame table | each frame's function object |
@@ -212,8 +212,13 @@ holds the free list link. Collection releases dead dictionaries.
 Compact growth also releases spare temporary root and GC worklist
 capacity when realm or image installation finishes. Later collections
 may grow those buffers again. When sizing a device, measure the allocator peak through the application's first calls as well as the
-initial heap report. A dictionary receiver also gives up the own-property
-inline cache used by transition shapes.
+initial heap report.
+
+An inline cache may hold a slot of a dictionary receiver, or a property of
+its prototypes. The dictionary notes it, and an edit that would make the
+entry wrong (a removal or new attributes for the first, an addition or a new
+prototype for the second) first moves the dictionary to a shape of a new id.
+After 200 such moves its object goes uncached.
 
 ### The memory cap
 
@@ -273,6 +278,10 @@ cargo test -p quickjs-oxide-core --features gc-stress
 cargo build -p quickjs-oxide-cli --features gc-stress --bin qjs
 python3 scripts/checks/check-gc-stress.py --qjs target/debug/qjs
 ```
+
+### Host data
+
+A host object made by `NativeCx::new_traced_object` holds a Rust value and a function that names the handles, and the other such values, that it owns. Each collection first counts those owners (`core/src/heap/host.rs`). A handle whose every owner is a traced value is an edge from them; any other handle is a root, and a traced value with an owner outside the heap keeps its object. The marker then follows the edges of each marked host object. Before the sweep, dead values that own each other drop what they own, since an `Rc` ring never empties itself. A runtime without traced objects skips all of it.
 
 ## Statistics and the memory report
 

@@ -13,7 +13,7 @@ for(var value of)value
 // case: async cannot be the bare for-of left expression
 for(async of 'a')async
 // case: call expression is not a for-of assignment target
-for(f() of []) {}
+(function(){'use strict';for(f() of []) {}})()
 // ARRAY_BINDING_SYNTAX_CASES
 // case: let array binding requires a top-level initializer
 let [value];

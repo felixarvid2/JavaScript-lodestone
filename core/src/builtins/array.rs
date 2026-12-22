@@ -2,8 +2,8 @@
 //! `Array.prototype` method, in the specification's step order over generic
 //! array-likes, with direct element access for a plain array (an `Array` whose
 //! elements are dense and whose prototypes have no index properties).
-//! `Symbol.species` is dropped: the methods that would create a species
-//! instance create a plain array. `sort` is QuickJS's `rqsort` with its
+//! The methods that create an array go through `ArraySpeciesCreate`
+//! ([`species`]). `sort` is QuickJS's `rqsort` with its
 //! comparison and write-back shortcuts.
 
 use alloc::format;
@@ -12,15 +12,17 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 use super::{
-    Native, accessor, install_constructor, link_constructor, methods, plain_object, string_units,
-    this_object,
+    Native, accessor, install_constructor, link_constructor, methods, plain_object, species,
+    string_repr, string_units, this_object,
 };
 use crate::heap::HeapError;
 use crate::heap::atom::PropertyKey;
 use crate::heap::object::{ObjectKind, flags};
+use crate::heap::string::{StringRepr, UnitSlice};
+use crate::heap::values::Range;
 use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
-use crate::value::{ObjectId, Value};
+use crate::value::{ObjectId, StringId, Value};
 use crate::vm::native::CallSite;
 use crate::vm::object::{self as internal};
 use crate::vm::{Cx, Throw, error, iter, number, ops};
@@ -30,7 +32,7 @@ use crate::vm::{Cx, Throw, error, iter, number, ops};
 const EAGER_ELEMENTS: u32 = 1 << 20;
 
 /// 2^53 − 1, the largest array-like length.
-const MAX_LENGTH: u64 = 9_007_199_254_740_991;
+pub(super) const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 
 pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     let prototype = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
@@ -40,7 +42,12 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     methods(
         cx,
         array,
-        &[Native::ArrayIsArray, Native::ArrayFrom, Native::ArrayOf],
+        &[
+            Native::ArrayIsArray,
+            Native::ArrayFrom,
+            Native::ArrayFromAsync,
+            Native::ArrayOf,
+        ],
     )?;
     let species = WellKnown::key(cx.realm.symbols.species);
     accessor(
@@ -110,8 +117,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
         Value::object(values),
         PropertyFlags::data(true, false, true),
     )?;
-    // `Array.prototype[Symbol.unscopables]`: unscopables are dropped, the
-    // object is still there.
+    // `Array.prototype[Symbol.unscopables]`.
     let unscopables = plain_object(cx, None, 16)?;
     for name in [
         "at",
@@ -167,12 +173,116 @@ fn plain_writable(cx: &Cx<'_>, object: ObjectId) -> bool {
     }
 }
 
+/// The elements a search may read in place: those of `from..length` that
+/// have storage (the rest are holes). `None` when a read could be observed.
+fn stored(cx: &Cx<'_>, object: ObjectId, from: u64, length: u64) -> Option<(Range, usize, usize)> {
+    if !plain(cx, object) || length != u64::from(cx.heap.array_length(object)) {
+        return None;
+    }
+    let elements = cx.heap.header(object).elements();
+    let end = (length as u32).min(elements.len) as usize;
+    Some((elements, (from as usize).min(end), end))
+}
+
+/// The index of the first (or `last`) of `search` in the stored elements
+/// `from..to`; a hole matches nothing.
+fn position(
+    cx: &mut Cx<'_>,
+    (elements, from, to): (Range, usize, usize),
+    search: Value,
+    last: bool,
+) -> Result<Option<usize>, Throw> {
+    error::tick_n(cx, to - from)?;
+    let values = &cx.heap.values.slice(elements)[from..to];
+    let heap = &*cx.heap;
+    // Only these have equals with other bits.
+    let by_content =
+        search.is_number() || search.as_string().is_some() || search.as_bigint().is_some();
+    let equal = |value: &Value| {
+        *value == search && !search.is_number()
+            || by_content && !value.is_empty() && ops::strict_eq(heap, *value, search)
+    };
+    let found = if last {
+        values.iter().rposition(equal)
+    } else {
+        values.iter().position(equal)
+    };
+    Ok(found.map(|index| index + from))
+}
+
+/// Replaces `delete` elements at `start` of a plain, writable array by room
+/// for `insert` new ones, for the caller to fill at once.
+fn resize_gap(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    start: u32,
+    delete: u32,
+    insert: u32,
+) -> Result<(), Throw> {
+    let length = cx.heap.array_length(object);
+    let new_length = length - delete + insert;
+    let stored = length.min(cx.heap.header(object).elements().len);
+    error::tick_n(cx, stored.saturating_sub(start) as usize)?;
+    // What moves: the stored elements after the gap.
+    let tail = stored.saturating_sub(start + delete);
+    let needed = if insert == 0 && tail == 0 {
+        0
+    } else {
+        start + insert + tail
+    };
+    cx.heap
+        .reserve_elements(object, needed)
+        .map_err(|error| error::heap_error(cx, error))?;
+    let elements = cx.heap.header(object).elements();
+    let slice = cx.heap.values.slice_mut(elements);
+    let from = (start + delete) as usize;
+    if tail != 0 {
+        slice.copy_within(from..from + tail as usize, (start + insert) as usize);
+    }
+    let end = (start + insert + tail) as usize;
+    if end < stored as usize {
+        slice[end..stored as usize].fill(Value::EMPTY);
+    }
+    if insert != 0 {
+        slice[start as usize..(start + insert) as usize].fill(Value::EMPTY);
+        cx.heap.note_prototype_index(object);
+    }
+    cx.heap.set_array_length(object, new_length);
+    Ok(())
+}
+
+/// A new array of the elements `start..start + count` of a plain array:
+/// everything past its stored elements is a hole, and stays one. Rooted.
+fn copy_range(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    start: u32,
+    count: u32,
+) -> Result<ObjectId, Throw> {
+    let stored = cx.heap.header(object).elements().len.min(start + count);
+    let copied = stored.saturating_sub(start);
+    error::tick_n(cx, copied as usize)?;
+    // Storage for exactly those (`array_create` reserves only
+    // `ARRAY_CREATE_RESERVE` slots).
+    let result = internal::array_create_with_capacity(cx, u64::from(count), copied)?;
+    root(cx, Value::object(result));
+    let source = cx.heap.header(object).elements();
+    let target = cx.heap.header(result).elements();
+    debug_assert!(start + copied <= source.len && copied <= target.len);
+    for offset in 0..copied {
+        let value = cx.heap.values.get(source, start + offset);
+        cx.heap.values.set(target, offset, value);
+    }
+    Ok(result)
+}
+
 fn key_at(cx: &mut Cx<'_>, index: u64) -> Result<PropertyKey, Throw> {
     internal::number_key(cx, index as f64)
 }
 
 /// `Get(O, ToString(index))`.
 fn get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw> {
+    error::tick(cx)?;
     if index < u64::from(u32::MAX) {
         let value = cx.heap.get_element(object, index as u32);
         if !value.is_empty() {
@@ -188,6 +298,7 @@ fn get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw>
 
 /// `HasProperty(O, ToString(index))`.
 fn has_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<bool, Throw> {
+    error::tick(cx)?;
     if index < u64::from(u32::MAX) {
         if !cx.heap.get_element(object, index as u32).is_empty() {
             return Ok(true);
@@ -200,8 +311,31 @@ fn has_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<bool, Throw> 
     internal::has_property(cx, object, key)
 }
 
+/// The element at `index` if there is one: `HasProperty`, then `Get`.
+#[inline]
+fn present_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Option<Value>, Throw> {
+    if index < u64::from(u32::MAX) {
+        let value = cx.heap.get_element(object, index as u32);
+        if !value.is_empty() {
+            error::tick(cx)?;
+            return Ok(Some(value));
+        }
+    }
+    if has_at(cx, object, index)? {
+        get_at(cx, object, index).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 /// `Set(O, ToString(index), value, true)`.
 fn set_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result<(), Throw> {
+    error::tick(cx)?;
+    store_at(cx, object, index, value)
+}
+
+/// [`set_at`] without a poll, for writing back what was already gathered.
+fn store_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result<(), Throw> {
     if index < u64::from(u32::MAX)
         && plain_writable(cx, object)
         && (index as u32) < cx.heap.array_length(object)
@@ -217,29 +351,35 @@ fn set_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result
 }
 
 /// `CreateDataPropertyOrThrow(O, ToString(index), value)`.
-fn create_at(cx: &mut Cx<'_>, object: ObjectId, index: u64, value: Value) -> Result<(), Throw> {
+pub(super) fn create_at(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    index: u64,
+    value: Value,
+) -> Result<(), Throw> {
+    error::tick(cx)?;
+    if index < u64::from(u32::MAX)
+        && plain_writable(cx, object)
+        && index as u32 <= cx.heap.array_length(object)
+    {
+        return cx
+            .heap
+            .set_element(object, index as u32, value)
+            .map_err(|error| error::heap_error(cx, error));
+    }
     let key = key_at(cx, index)?;
     internal::create_data_property_or_throw(cx, object, key, value)
 }
 
-/// QuickJS's `JS_TryGetPropertyInt64`: `HasProperty`, then `Get` when
-/// present, else `undefined`.
-fn try_get_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<Value, Throw> {
-    if has_at(cx, object, index)? {
-        get_at(cx, object, index)
-    } else {
-        Ok(Value::UNDEFINED)
-    }
-}
-
 /// `DeletePropertyOrThrow(O, ToString(index))`.
 fn delete_at(cx: &mut Cx<'_>, object: ObjectId, index: u64) -> Result<(), Throw> {
+    error::tick(cx)?;
     let key = key_at(cx, index)?;
     internal::delete_or_throw(cx, object, key)
 }
 
 /// `Set(O, "length", length, true)`.
-fn set_length(cx: &mut Cx<'_>, object: ObjectId, length: u64) -> Result<(), Throw> {
+pub(super) fn set_length(cx: &mut Cx<'_>, object: ObjectId, length: u64) -> Result<(), Throw> {
     if plain_writable(cx, object) && length <= u64::from(cx.heap.array_length(object)) {
         cx.heap.set_array_length(object, length as u32);
         return Ok(());
@@ -248,7 +388,7 @@ fn set_length(cx: &mut Cx<'_>, object: ObjectId, length: u64) -> Result<(), Thro
     internal::put(cx, object, key, number::number(length as f64), true)
 }
 
-fn length_of(cx: &mut Cx<'_>, object: ObjectId) -> Result<u64, Throw> {
+pub(super) fn length_of(cx: &mut Cx<'_>, object: ObjectId) -> Result<u64, Throw> {
     internal::length_of_array_like(cx, object)
 }
 
@@ -275,11 +415,19 @@ fn callback(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
     Ok(function)
 }
 
-fn index_value(index: u64) -> Value {
+pub(super) fn index_value(index: u64) -> Value {
     number::number(index as f64)
 }
 
-/// `ArrayCreate(length)` (the species constructor is dropped).
+/// `ArraySpeciesCreate(originalArray, length)`, rooted.
+fn species_create(cx: &mut Cx<'_>, original: ObjectId, length: u64) -> Result<ObjectId, Throw> {
+    match species::array_create(cx, original, length)? {
+        Some(object) => Ok(object),
+        None => array_create(cx, length),
+    }
+}
+
+/// `ArrayCreate(length)`, rooted.
 fn array_create(cx: &mut Cx<'_>, length: u64) -> Result<ObjectId, Throw> {
     let array = internal::array_create(cx, length)?;
     root(cx, Value::object(array));
@@ -367,6 +515,7 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
                 let error = error::type_error(cx, "array too long");
                 return Err(close_with(cx, &record, error));
             }
+            let mark = cx.heap.roots().mark();
             let Some(value) = iter::step(cx, &mut record)? else {
                 break;
             };
@@ -382,6 +531,7 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             if let Err(throw) = step {
                 return Err(close_with(cx, &record, throw));
             }
+            cx.heap.roots().truncate(mark);
             index += 1;
         }
         set_length(cx, target, index)?;
@@ -513,8 +663,9 @@ pub(super) fn shift(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         let elements = cx.heap.header(object).elements();
         let count = length.min(elements.len) as usize;
         let slice = cx.heap.values.slice_mut(elements);
-        slice.copy_within(1..count, 0);
+        // An array lengthened past its storage may store nothing.
         if count > 0 {
+            slice.copy_within(1..count, 0);
             slice[count - 1] = Value::EMPTY;
         }
         cx.heap.set_array_length(object, length - 1);
@@ -533,6 +684,17 @@ pub(super) fn shift(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     Ok(first)
 }
 
+/// Writes the arguments from `first` on at `start`, where [`resize_gap`]
+/// made room.
+fn fill_gap(cx: &mut Cx<'_>, object: ObjectId, start: u32, site: &CallSite, first: usize) {
+    let elements = cx.heap.header(object).elements();
+    for index in first..site.argc {
+        let value = site.arg(cx, index);
+        let at = start + (index - first) as u32;
+        cx.heap.values.set(elements, at, value);
+    }
+}
+
 pub(super) fn unshift(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_object(cx, &site)?;
     let length = length_of(cx, object)?;
@@ -540,6 +702,14 @@ pub(super) fn unshift(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if count > 0 {
         if length + count > MAX_LENGTH {
             return Err(error::type_error(cx, "Array loo long"));
+        }
+        if plain_writable(cx, object)
+            && length == u64::from(cx.heap.array_length(object))
+            && length + count < u64::from(u32::MAX)
+        {
+            resize_gap(cx, object, 0, 0, count as u32)?;
+            fill_gap(cx, object, 0, &site, 0);
+            return Ok(index_value(length + count));
         }
         let mut index = length;
         while index > 0 {
@@ -630,7 +800,24 @@ pub(super) fn splice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if length + insert - delete > MAX_LENGTH {
         return Err(error::type_error(cx, "Array loo long"));
     }
-    let removed = array_create(cx, delete)?;
+    let species = species::array_create(cx, object, delete)?;
+    if species.is_none()
+        && plain_writable(cx, object)
+        && length == u64::from(cx.heap.array_length(object))
+        && length + insert - delete < u64::from(u32::MAX)
+        // Past the stored elements the array may be better off sparse.
+        && start <= u64::from(cx.heap.header(object).elements().len)
+    {
+        let (start, delete) = (start as u32, delete as u32);
+        let removed = copy_range(cx, object, start, delete)?;
+        resize_gap(cx, object, start, delete, insert as u32)?;
+        fill_gap(cx, object, start, &site, 2);
+        return Ok(Value::object(removed));
+    }
+    let removed = match species {
+        Some(removed) => removed,
+        None => array_create(cx, delete)?,
+    };
     for offset in 0..delete {
         let from = start + offset;
         if has_at(cx, object, from)? {
@@ -742,7 +929,7 @@ pub(super) fn join(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         vec![u16::from(b',')]
     } else {
         let separator = super::to_string_id(cx, separator)?;
-        cx.heap.string(separator).repr().units().collect()
+        ops::try_units(cx, separator)?
     };
     join_with(cx, object, length, &separator)
 }
@@ -759,27 +946,88 @@ pub(crate) fn join_with(
         return Err(error::stack_overflow(cx));
     }
     let result = (|| {
+        let narrow_separator: Option<Vec<u8>> = separator
+            .iter()
+            .map(|&unit| u8::try_from(unit).ok())
+            .collect();
+        // One byte a unit until something wide comes.
+        let mut narrow = narrow_separator.is_some().then(Vec::new);
         let mut joined: Vec<u16> = Vec::new();
         for index in 0..length {
             if index > 0 {
-                joined.extend_from_slice(separator);
+                match (&mut narrow, &narrow_separator) {
+                    (Some(narrow), Some(separator)) => {
+                        joined_room(cx, narrow, separator.len(), &[])?;
+                        narrow.extend_from_slice(separator);
+                    }
+                    _ => append_units(cx, &mut joined, separator, &[])?,
+                }
             }
             let value = get_at(cx, object, index)?;
             if value.is_undefined() || value.is_null() {
                 continue;
             }
-            if let Some(string) = value.as_string() {
-                joined.extend(cx.heap.string(string).repr().units());
-                continue;
-            }
             // The text is copied out before anything else allocates.
-            let text = ops::to_string(cx, value)?;
-            joined.extend(cx.heap.string(text.as_string().unwrap()).repr().units());
+            let string = match value.as_string() {
+                Some(string) => string,
+                None => ops::to_string(cx, value)?.as_string().unwrap(),
+            };
+            if let Some(bytes) = &mut narrow {
+                let length = cx.heap.string_len(string);
+                joined_room(cx, bytes, length, &[Value::string(string)])?;
+                if let UnitSlice::OneByte(more) = cx.heap.string(string).repr().view() {
+                    bytes.extend_from_slice(more);
+                    continue;
+                }
+                joined_room(cx, &mut joined, bytes.len(), &[Value::string(string)])?;
+                joined.extend(bytes.iter().map(|&byte| u16::from(byte)));
+                narrow = None;
+            }
+            append_string(cx, &mut joined, string)?;
         }
-        string_units(cx, &joined)
+        match narrow {
+            Some(bytes) => string_repr(cx, StringRepr::OneByte(bytes.into())),
+            None => string_units(cx, &joined),
+        }
     })();
     cx.heap.vm.leave_native();
     result
+}
+
+/// Room for `more` units of a joined text, which is a string at most.
+fn joined_room<T>(
+    cx: &mut Cx<'_>,
+    joined: &mut Vec<T>,
+    more: usize,
+    keep: &[Value],
+) -> Result<(), Throw> {
+    if joined.len() + more > ops::MAX_STRING_LEN {
+        return Err(error::string_too_long(cx));
+    }
+    error::reserve(cx, joined, more, keep)?;
+    error::tick_n(cx, more >> 8)
+}
+
+pub(crate) fn append_units(
+    cx: &mut Cx<'_>,
+    joined: &mut Vec<u16>,
+    units: &[u16],
+    keep: &[Value],
+) -> Result<(), Throw> {
+    joined_room(cx, joined, units.len(), keep)?;
+    joined.extend_from_slice(units);
+    Ok(())
+}
+
+pub(crate) fn append_string(
+    cx: &mut Cx<'_>,
+    joined: &mut Vec<u16>,
+    string: StringId,
+) -> Result<(), Throw> {
+    let length = cx.heap.string_len(string);
+    joined_room(cx, joined, length, &[Value::string(string)])?;
+    joined.extend(cx.heap.string(string).repr().units());
+    Ok(())
 }
 
 /// `toString`: `this.join()` when callable, else `Object.prototype.toString`.
@@ -790,7 +1038,9 @@ pub(super) fn to_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
         // The intrinsic join on the receiver itself needs no call.
         let intrinsic = join.as_object().is_some_and(|function| {
             cx.heap.object_kind(function) == ObjectKind::Function
-                && cx.heap.function_record(function).native == Native::ArrayJoin.index()
+                && cx
+                    .heap
+                    .is_current_native(function, Native::ArrayJoin.index())
         });
         if intrinsic {
             let length = length_of(cx, object)?;
@@ -825,7 +1075,7 @@ pub(super) fn to_locale_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
             root(cx, value);
             let text = internal::invoke(cx, value, key, &[])?;
             let text = super::to_string_id(cx, text)?;
-            joined.extend(cx.heap.string(text).repr().units());
+            append_string(cx, &mut joined, text)?;
         }
         string_units(cx, &joined)
     })();
@@ -840,28 +1090,16 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let start = relative_index(cx, start, length, 0)?;
     let end = relative_index(cx, end, length, length)?;
     let count = end.saturating_sub(start);
-    if plain(cx, object) && end <= u64::from(cx.heap.array_length(object)) {
-        // Only the source's stored elements are copied: everything past its
-        // element range is a hole, and stays one in the result. The result
-        // gets storage for exactly those, so each write below is in range
-        // (`array_create` reserves only `ARRAY_CREATE_RESERVE` slots).
-        let (start, end) = (start as u32, end as u32);
-        let stored = cx.heap.header(object).elements().len.min(end);
-        let copied = stored.saturating_sub(start);
-        let result = internal::array_create_with_capacity(cx, count, copied)?;
-        root(cx, Value::object(result));
-        let source = cx.heap.header(object).elements();
-        let target = cx.heap.header(result).elements();
-        debug_assert!(start + copied <= source.len && copied <= target.len);
-        for offset in 0..copied {
-            let value = cx.heap.values.get(source, start + offset);
-            if !value.is_empty() {
-                cx.heap.values.set(target, offset, value);
-            }
-        }
+    // The lookups may have changed the source, so it is examined after them.
+    let species = species::array_create(cx, object, count)?;
+    if species.is_none() && plain(cx, object) && end <= u64::from(cx.heap.array_length(object)) {
+        let result = copy_range(cx, object, start as u32, count as u32)?;
         return Ok(Value::object(result));
     }
-    let result = array_create(cx, count)?;
+    let result = match species {
+        Some(result) => result,
+        None => array_create(cx, count)?,
+    };
     for offset in 0..count {
         let from = start + offset;
         if has_at(cx, object, from)? {
@@ -886,9 +1124,36 @@ fn is_concat_spreadable(cx: &mut Cx<'_>, value: Value) -> Result<bool, Throw> {
     internal::is_array(cx, value)
 }
 
+/// Appends the first `count` stored elements of a plain array to `result`.
+fn append_range(
+    cx: &mut Cx<'_>,
+    result: ObjectId,
+    source: ObjectId,
+    count: u32,
+) -> Result<(), Throw> {
+    error::tick_n(cx, count as usize)?;
+    let length = cx.heap.array_length(result);
+    cx.heap
+        .reserve_elements(result, length + count)
+        .map_err(|error| error::heap_error(cx, error))?;
+    let from = cx.heap.header(source).elements();
+    let to = cx.heap.header(result).elements();
+    for index in 0..count {
+        let value = cx.heap.values.get(from, index);
+        cx.heap.values.set(to, length + index, value);
+    }
+    Ok(())
+}
+
 pub(super) fn concat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = this_object(cx, &site)?;
-    let result = array_create(cx, 0)?;
+    let species = species::array_create(cx, this, 0)?;
+    // A new array no script has seen.
+    let fresh = species.is_none();
+    let result = match species {
+        Some(result) => result,
+        None => array_create(cx, 0)?,
+    };
     let mut next = 0u64;
     for index in 0..=site.argc {
         let item = if index == 0 {
@@ -902,9 +1167,17 @@ pub(super) fn concat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             if next + length > MAX_LENGTH {
                 return Err(error::type_error(cx, "Array loo long"));
             }
+            if fresh
+                && let Some((_, _, stored)) = stored(cx, source, 0, length)
+                && next + length < u64::from(u32::MAX)
+            {
+                append_range(cx, result, source, stored as u32)?;
+                next += length;
+                cx.heap.set_array_length(result, next as u32);
+                continue;
+            }
             for at in 0..length {
-                if has_at(cx, source, at)? {
-                    let value = get_at(cx, source, at)?;
+                if let Some(value) = present_at(cx, source, at)? {
                     create_at(cx, result, next, value)?;
                 }
                 next += 1;
@@ -930,6 +1203,10 @@ pub(super) fn index_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let search = site.arg(cx, 0);
     let from = site.arg(cx, 1);
     let from = relative_index(cx, from, length, 0)?;
+    if let Some(range) = stored(cx, object, from, length) {
+        let found = position(cx, range, search, false)?;
+        return Ok(found.map_or(Value::int32(-1), |index| index_value(index as u64)));
+    }
     for index in from..length {
         if has_at(cx, object, index)? {
             let value = get_at(cx, object, index)?;
@@ -959,6 +1236,13 @@ pub(super) fn last_index_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Th
     } else {
         length as f64 + from
     };
+    if index >= 0.0
+        && let Some((elements, _, end)) = stored(cx, object, 0, length)
+    {
+        let end = end.min(index as usize + 1);
+        let found = position(cx, (elements, 0, end), search, true)?;
+        return Ok(found.map_or(Value::int32(-1), |index| index_value(index as u64)));
+    }
     while index >= 0.0 {
         let at = index as u64;
         if has_at(cx, object, at)? {
@@ -981,6 +1265,13 @@ pub(super) fn includes(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let search = site.arg(cx, 0);
     let from = site.arg(cx, 1);
     let from = relative_index(cx, from, length, 0)?;
+    // `undefined` is found in a hole, and NaN is found here.
+    if !search.is_undefined()
+        && !search.as_f64().is_some_and(f64::is_nan)
+        && let Some(range) = stored(cx, object, from, length)
+    {
+        return Ok(Value::bool(position(cx, range, search, false)?.is_some()));
+    }
     for index in from..length {
         let value = get_at(cx, object, index)?;
         if internal::same_value_zero(cx, value, search) {
@@ -1007,16 +1298,15 @@ fn each(cx: &mut Cx<'_>, site: CallSite, kind: Walk) -> Result<Value, Throw> {
     let function = callback(cx, &site)?;
     let this_arg = site.arg(cx, 1);
     let result = match kind {
-        Walk::Map => Some(array_create(cx, length)?),
-        Walk::Filter => Some(array_create(cx, 0)?),
+        Walk::Map => Some(species_create(cx, object, length)?),
+        Walk::Filter => Some(species_create(cx, object, 0)?),
         _ => None,
     };
     let mut kept = 0u64;
     for index in 0..length {
-        if !has_at(cx, object, index)? {
+        let Some(value) = present_at(cx, object, index)? else {
             continue;
-        }
-        let value = get_at(cx, object, index)?;
+        };
         let mark = cx.heap.roots().mark();
         root(cx, value);
         let selected = crate::vm::call(
@@ -1150,12 +1440,12 @@ fn reduce_impl(cx: &mut Cx<'_>, site: CallSite, right: bool) -> Result<Value, Th
     while step < length {
         let index = order(step);
         step += 1;
-        if !has_at(cx, object, index)? {
-            continue;
-        }
         let mark = cx.heap.roots().mark();
         root(cx, accumulator);
-        let value = get_at(cx, object, index)?;
+        let Some(value) = present_at(cx, object, index)? else {
+            cx.heap.roots().truncate(mark);
+            continue;
+        };
         root(cx, value);
         accumulator = crate::vm::call(
             cx,
@@ -1239,7 +1529,7 @@ pub(super) fn flat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     } else {
         internal::to_integer_or_infinity(cx, depth)?.max(0.0)
     };
-    let target = array_create(cx, 0)?;
+    let target = species_create(cx, object, 0)?;
     flatten(cx, target, object, length, 0, depth, None)?;
     Ok(Value::object(target))
 }
@@ -1249,7 +1539,7 @@ pub(super) fn flat_map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let length = length_of(cx, object)?;
     let function = callback(cx, &site)?;
     let this_arg = site.arg(cx, 1);
-    let target = array_create(cx, 0)?;
+    let target = species_create(cx, object, 0)?;
     flatten(
         cx,
         target,
@@ -1341,6 +1631,7 @@ fn compare_slots(
         return 0;
     }
     let result = (|| -> Result<i32, Throw> {
+        error::tick(cx)?;
         if !comparator.is_undefined() {
             let (x, y) = (slots[a].value, slots[b].value);
             if x == y {
@@ -1361,6 +1652,12 @@ fn compare_slots(
             }
         }
         let (x, y) = (slots[a].text.unwrap(), slots[b].text.unwrap());
+        if x == y {
+            return Ok(0);
+        }
+        let (long, short) = (x.as_string().unwrap(), y.as_string().unwrap());
+        let compared = cx.heap.string_len(long).min(cx.heap.string_len(short));
+        error::tick_n(cx, compared >> 6)?;
         let x = cx.heap.string(x.as_string().unwrap()).repr().units();
         let y = cx.heap.string(y.as_string().unwrap()).repr().units();
         Ok(match x.cmp(y) {
@@ -1556,6 +1853,7 @@ fn sort_slots(
             continue;
         }
         root(cx, value);
+        error::reserve(cx, &mut slots, 1, &[])?;
         slots.push(Slot {
             value,
             text: None,
@@ -1587,8 +1885,9 @@ pub(super) fn sort(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (slots, undefined) = sort_slots(cx, object, length, comparator)?;
     // 23.1.3.30 step 7: `Set` of every sorted index.
     let count = slots.len() as u64;
+    // Not polled: a write-back cut short would duplicate and lose elements.
     for (index, slot) in slots.iter().enumerate() {
-        set_at(cx, object, index as u64, slot.value)?;
+        store_at(cx, object, index as u64, slot.value)?;
     }
     for index in count..count + undefined {
         set_at(cx, object, index, Value::UNDEFINED)?;
@@ -1611,12 +1910,13 @@ pub(super) fn to_sorted(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     let mut slots = Vec::new();
     let mut undefined = 0u64;
     for index in 0..length {
-        let value = try_get_at(cx, object, index)?;
+        let value = get_at(cx, object, index)?;
         if value.is_undefined() {
             undefined += 1;
             continue;
         }
         root(cx, value);
+        error::reserve(cx, &mut slots, 1, &[])?;
         slots.push(Slot {
             value,
             text: None,
@@ -1644,7 +1944,7 @@ pub(super) fn to_reversed(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
     let length = length_of(cx, object)?;
     let target = fast_array_create(cx, length)?;
     for index in 0..length {
-        let value = try_get_at(cx, object, length - 1 - index)?;
+        let value = get_at(cx, object, length - 1 - index)?;
         create_at(cx, target, index, value)?;
     }
     Ok(Value::object(target))
@@ -1672,7 +1972,7 @@ pub(super) fn to_spliced(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
     let target = fast_array_create(cx, new_length)?;
     let mut to = 0u64;
     for index in 0..start {
-        let value = try_get_at(cx, object, index)?;
+        let value = get_at(cx, object, index)?;
         create_at(cx, target, to, value)?;
         to += 1;
     }
@@ -1682,7 +1982,7 @@ pub(super) fn to_spliced(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
         to += 1;
     }
     for index in start + skip..length {
-        let value = try_get_at(cx, object, index)?;
+        let value = get_at(cx, object, index)?;
         create_at(cx, target, to, value)?;
         to += 1;
     }
@@ -1721,7 +2021,7 @@ pub(super) fn with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         let value = if index == actual as u64 {
             replacement
         } else {
-            try_get_at(cx, object, index)?
+            get_at(cx, object, index)?
         };
         create_at(cx, target, index, value)?;
     }

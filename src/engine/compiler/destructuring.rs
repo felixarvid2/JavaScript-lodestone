@@ -541,8 +541,87 @@ impl<'source> Parser<'source> {
         .is_some_and(|token| matches!(token.kind, TokenKind::Punctuator(Punctuator::Equal)))
     }
 
+    /// Whether the literal or pattern at the current token has, before any
+    /// `=`, a token that hardly any pattern has: a call, a function, an
+    /// operator, or a string or number that is no key. A pattern with one
+    /// (`[f().x] = y`) is misjudged; as a literal cannot be followed by `=`
+    /// the parse then fails, and is repeated with `thorough` set. Finding
+    /// that out by reading to the closing bracket would read most object
+    /// literals of a program one more time for each level they are nested.
+    fn looks_like_a_literal(&self) -> bool {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Inside {
+            Object,
+            Array,
+            /// The brackets of a computed key or of an element access.
+            Key,
+        }
+        /// Deeper ones are read to their end.
+        const DEPTH: usize = 16;
+
+        if self.lookahead.borrow().thorough {
+            return false;
+        }
+        let mut lexer = self.lexer.clone();
+        lexer.seek(self.current().span.start);
+        let mut open = [Inside::Key; DEPTH];
+        let mut depth = 0usize;
+        // Whether a key, an element or a target can start here.
+        let (mut key, mut value) = (false, true);
+        loop {
+            let Ok(token) = self.probe_token(&mut lexer, LexicalGoal::Div) else {
+                return false;
+            };
+            let inside = depth.checked_sub(1).map(|last| open[last]);
+            let (was_key, was_value) = (key, value);
+            (key, value) = (false, false);
+            match token.kind {
+                TokenKind::Punctuator(punctuator) => match punctuator {
+                    Punctuator::LeftBrace | Punctuator::LeftBracket => {
+                        let kind = match punctuator {
+                            Punctuator::LeftBrace => Inside::Object,
+                            _ if was_value => Inside::Array,
+                            _ => Inside::Key,
+                        };
+                        if depth == DEPTH || inside == Some(Inside::Key) {
+                            return false;
+                        }
+                        open[depth] = kind;
+                        depth += 1;
+                        key = kind == Inside::Object;
+                        value = kind == Inside::Array;
+                    }
+                    Punctuator::RightBrace | Punctuator::RightBracket => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return false;
+                        }
+                    }
+                    Punctuator::Comma => {
+                        key = inside == Some(Inside::Object);
+                        value = inside == Some(Inside::Array);
+                    }
+                    Punctuator::Colon | Punctuator::Ellipsis => value = true,
+                    Punctuator::Dot => key = true,
+                    Punctuator::Equal => return false,
+                    _ if inside == Some(Inside::Key) => return false,
+                    _ => break,
+                },
+                TokenKind::Identifier(_) | TokenKind::PrivateIdentifier(_) => {}
+                TokenKind::Keyword(Keyword::This | Keyword::Super) => {}
+                TokenKind::Keyword(_) | TokenKind::String(_) | TokenKind::Number(_)
+                    if was_key || inside == Some(Inside::Key) => {}
+                TokenKind::Eof => return false,
+                _ => break,
+            }
+        }
+        self.lookahead.borrow().guessed.set(true);
+        true
+    }
+
     pub(super) fn array_assignment_pattern_ahead(&self) -> bool {
         self.is_punctuator(Punctuator::LeftBracket)
+            && !self.looks_like_a_literal()
             && self
                 .array_binding_following_token()
                 .is_some_and(|token| matches!(token.kind, TokenKind::Punctuator(Punctuator::Equal)))
@@ -550,6 +629,7 @@ impl<'source> Parser<'source> {
 
     pub(super) fn object_assignment_pattern_ahead(&self) -> bool {
         self.is_punctuator(Punctuator::LeftBrace)
+            && !self.looks_like_a_literal()
             && self
                 .object_binding_following_token()
                 .is_some_and(|token| matches!(token.kind, TokenKind::Punctuator(Punctuator::Equal)))
@@ -1178,9 +1258,7 @@ impl<'source> Parser<'source> {
                 // QuickJS leaves an elision unmarked: a leading hole inherits
                 // the pattern opener, while a later hole retains the most
                 // recent target/default site.
-                self.emit_instruction(Instruction::ForOfNext(0))?;
-                self.emit_instruction(Instruction::Drop)?;
-                self.emit_instruction(Instruction::Drop)?;
+                self.emit_instruction(Instruction::IteratorSkip)?;
                 continue;
             } else {
                 self.parse_array_assignment_leaf(is_rest)?;
@@ -1401,7 +1479,7 @@ impl<'source> Parser<'source> {
             if !shorthand {
                 // Keep the same malformed-pattern error priority as object
                 // binding lowering and pinned QuickJS.
-                self.advance()?;
+                self.expect_property_colon()?;
             }
 
             let computed_key_is_canonical =
@@ -1713,9 +1791,7 @@ impl<'source> Parser<'source> {
             }
 
             if !is_rest && self.consume_punctuator(Punctuator::Comma)? {
-                self.emit_instruction(Instruction::ForOfNext(0))?;
-                self.emit_instruction(Instruction::Drop)?;
-                self.emit_instruction(Instruction::Drop)?;
+                self.emit_instruction(Instruction::IteratorSkip)?;
                 continue;
             }
 
@@ -1906,7 +1982,7 @@ impl<'source> Parser<'source> {
                 // Pinned QuickJS advances over the expected colon here rather
                 // than validating it in `js_parse_property_name`. Preserve its
                 // malformed-pattern error priority as well as the valid path.
-                self.advance()?;
+                self.expect_property_colon()?;
             }
 
             let computed_key_is_canonical =
@@ -1983,6 +2059,18 @@ impl<'source> Parser<'source> {
                 self.emit_instruction(Instruction::Perm3)?;
                 Ok(true)
             }
+        }
+    }
+
+    /// The `:` of a property that is not a shorthand. Without one, the
+    /// error is at the token after, as QuickJS reports it.
+    fn expect_property_colon(&mut self) -> Result<(), Error> {
+        let colon = self.is_punctuator(Punctuator::Colon);
+        self.advance()?;
+        if colon {
+            Ok(())
+        } else {
+            Err(self.syntax_here("invalid destructuring target"))
         }
     }
 

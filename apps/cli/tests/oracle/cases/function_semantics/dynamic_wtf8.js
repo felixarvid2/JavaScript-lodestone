@@ -9,7 +9,9 @@ function unitHex(value) {
     return output;
 }
 function diagnostic(error) {
-    var frames = String(error.stack).split("\n").slice(0, 2).join("/");
+    var frames = String(error.stack).split("\n").filter(function (line) {
+        return /^    at /.test(line);
+    }).slice(0, 2).join("/");
     return [error.name, error.message, error.fileName,
             error.lineNumber, error.columnNumber, frames].join("|");
 }

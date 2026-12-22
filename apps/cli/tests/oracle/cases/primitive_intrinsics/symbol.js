@@ -13,8 +13,15 @@ function accessorFlags(object, key) {
            (descriptor.set ? descriptor.set.name + "/" + descriptor.set.length : "-");
 }
 function keyName(key) { return typeof key === "symbol" ? String(key) : key; }
+// `dispose` and `asyncDispose` are of explicit resource management, which
+// QuickJS does not have.
+function quickjsKeys(object) {
+    return Reflect.ownKeys(object).map(keyName).filter(function (name) {
+        return name !== "dispose" && name !== "asyncDispose";
+    });
+}
 function signature(fn) {
-    return fn.name + ":" + fn.length + ":" + Reflect.ownKeys(fn).map(keyName).join(",");
+    return fn.name + ":" + fn.length + ":" + quickjsKeys(fn).join(",");
 }
 function isConstructor(fn) {
     try { Reflect.construct(function () {}, [], fn); return true; }
@@ -62,7 +69,7 @@ var implementedGlobals = [
 print("global-order=" + Reflect.ownKeys(globalThis).filter(function (key) {
     return typeof key === "string" && implementedGlobals.indexOf(key) >= 0;
 }).join(","));
-print("keys=" + Reflect.ownKeys(Symbol).map(keyName).join(",") + "|" +
+print("keys=" + quickjsKeys(Symbol).join(",") + "|" +
       Reflect.ownKeys(Symbol.prototype).map(keyName).join(","));
 var wellKnownNames = [
     "toPrimitive", "iterator", "match", "matchAll", "replace", "search", "split",

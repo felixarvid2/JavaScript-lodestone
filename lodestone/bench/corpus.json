@@ -1,0 +1,463 @@
+[
+ {
+  "package": "react",
+  "version": "18.3.1",
+  "url": "https://registry.npmjs.org/react/-/react-18.3.1.tgz",
+  "sha256": "8d9bed01a672e7eaf387942d781ad47c6a43089a30a0306060f9fd5ac7870347",
+  "files": [
+   "umd/react.development.js",
+   "umd/react.production.min.js"
+  ]
+ },
+ {
+  "package": "react-dom",
+  "version": "18.3.1",
+  "url": "https://registry.npmjs.org/react-dom/-/react-dom-18.3.1.tgz",
+  "sha256": "031d4427a99f2f3f6cac18bbbf308594a67e4f47d10f4896fdec446505b040e0",
+  "files": [
+   "umd/react-dom.development.js",
+   "umd/react-dom.production.min.js",
+   "umd/react-dom-server.browser.development.js"
+  ]
+ },
+ {
+  "package": "vue",
+  "version": "3.5.13",
+  "url": "https://registry.npmjs.org/vue/-/vue-3.5.13.tgz",
+  "sha256": "d28cf28245139a84ab37fa3aee023be0857d235ad5887af5d856ccbe57a0e1df",
+  "files": [
+   "dist/vue.global.js",
+   "dist/vue.global.prod.js"
+  ]
+ },
+ {
+  "package": "jquery",
+  "version": "3.7.1",
+  "url": "https://registry.npmjs.org/jquery/-/jquery-3.7.1.tgz",
+  "sha256": "68a9f787516da47c680e09c187bcbac4536b6f85d90eb882844e12919e583f53",
+  "files": [
+   "dist/jquery.js",
+   "dist/jquery.min.js"
+  ]
+ },
+ {
+  "package": "jquery-ui-dist",
+  "version": "1.13.3",
+  "url": "https://registry.npmjs.org/jquery-ui-dist/-/jquery-ui-dist-1.13.3.tgz",
+  "sha256": "8b41fb4fc5bc8ebace9a353f917bebccf307cd16f67e3d771441b03d29ef7b52",
+  "files": [
+   "jquery-ui.js",
+   "jquery-ui.min.js"
+  ]
+ },
+ {
+  "package": "lodash",
+  "version": "4.17.21",
+  "url": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz",
+  "sha256": "6a087ac9e5702a0c9d60fbcd48696012646ec8df1491dea472b150e79fcaf804",
+  "files": [
+   "lodash.js",
+   "lodash.min.js"
+  ]
+ },
+ {
+  "package": "underscore",
+  "version": "1.13.7",
+  "url": "https://registry.npmjs.org/underscore/-/underscore-1.13.7.tgz",
+  "sha256": "a252090ea284c52edc7c8a90e05cf97fb56e2d151a1e70c203e8ec27eb50cd66",
+  "files": [
+   "underscore-umd.js"
+  ]
+ },
+ {
+  "package": "d3",
+  "version": "7.9.0",
+  "url": "https://registry.npmjs.org/d3/-/d3-7.9.0.tgz",
+  "sha256": "7e36605710a2ba54846797c8c6d888911341b215ae53257dc32a49a0b824355e",
+  "files": [
+   "dist/d3.js",
+   "dist/d3.min.js"
+  ]
+ },
+ {
+  "package": "three",
+  "version": "0.149.0",
+  "url": "https://registry.npmjs.org/three/-/three-0.149.0.tgz",
+  "sha256": "ab8b7c131f6ce72e05081dff4882046584e4a4ce5ad864f9f2a0e3146cc3997c",
+  "files": [
+   "build/three.js",
+   "build/three.min.js"
+  ]
+ },
+ {
+  "package": "moment",
+  "version": "2.30.1",
+  "url": "https://registry.npmjs.org/moment/-/moment-2.30.1.tgz",
+  "sha256": "52219a9fee5e1faade4c72536c173c54cedd5e2619272dd0c251a30aeafcde8c",
+  "files": [
+   "moment.js",
+   "min/moment-with-locales.min.js"
+  ]
+ },
+ {
+  "package": "chart.js",
+  "version": "4.4.7",
+  "url": "https://registry.npmjs.org/chart.js/-/chart.js-4.4.7.tgz",
+  "sha256": "af01b7afdbb70017c079b0dc78ef883f860d28fa2644ed78906a39090d07134f",
+  "files": [
+   "dist/chart.umd.js"
+  ]
+ },
+ {
+  "package": "echarts",
+  "version": "5.5.1",
+  "url": "https://registry.npmjs.org/echarts/-/echarts-5.5.1.tgz",
+  "sha256": "1f0eae29c406496a77789a7d7f56b811cae034ac95c0b3808215998f4ba0fbf3",
+  "files": [
+   "dist/echarts.min.js"
+  ]
+ },
+ {
+  "package": "angular",
+  "version": "1.8.3",
+  "url": "https://registry.npmjs.org/angular/-/angular-1.8.3.tgz",
+  "sha256": "005824934b8145261b6ab131070ad7edaa50056cfacad5f86748fbcff9e26cdf",
+  "files": [
+   "angular.js",
+   "angular.min.js"
+  ]
+ },
+ {
+  "package": "bootstrap",
+  "version": "5.3.3",
+  "url": "https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.3.tgz",
+  "sha256": "38cee936dbd80138de6775683149f22e9226fc2d654392337a921f53000c789e",
+  "files": [
+   "dist/js/bootstrap.bundle.js",
+   "dist/js/bootstrap.bundle.min.js"
+  ]
+ },
+ {
+  "package": "swiper",
+  "version": "11.1.15",
+  "url": "https://registry.npmjs.org/swiper/-/swiper-11.1.15.tgz",
+  "sha256": "da47815eb405c65d155103a1dc115ad57c1f2522f54753d7307bb40443925ad5",
+  "files": [
+   "swiper-bundle.min.js"
+  ]
+ },
+ {
+  "package": "video.js",
+  "version": "8.21.0",
+  "url": "https://registry.npmjs.org/video.js/-/video.js-8.21.0.tgz",
+  "sha256": "ff2258c58761cbd8c4c92cf8c65dba4978ba10401fcf05178fd1441fb700ce5a",
+  "files": [
+   "dist/video.min.js"
+  ]
+ },
+ {
+  "package": "hls.js",
+  "version": "1.5.17",
+  "url": "https://registry.npmjs.org/hls.js/-/hls.js-1.5.17.tgz",
+  "sha256": "8f9e60001992f59dbfb1dbc397e145743c41bb6dde233ec8a7974013c8a031fe",
+  "files": [
+   "dist/hls.min.js"
+  ]
+ },
+ {
+  "package": "core-js-bundle",
+  "version": "3.39.0",
+  "url": "https://registry.npmjs.org/core-js-bundle/-/core-js-bundle-3.39.0.tgz",
+  "sha256": "1bd08880c99976a79a2c1ac9211fc3040b35019e798683ef2f8c4b15f888c5f0",
+  "files": [
+   "index.js",
+   "minified.js"
+  ]
+ },
+ {
+  "package": "rxjs",
+  "version": "7.8.1",
+  "url": "https://registry.npmjs.org/rxjs/-/rxjs-7.8.1.tgz",
+  "sha256": "c532167725ab7d085123209156c93cef22f2479cb9c8527060f1cd903aa9d149",
+  "files": [
+   "dist/bundles/rxjs.umd.js",
+   "dist/bundles/rxjs.umd.min.js"
+  ]
+ },
+ {
+  "package": "typescript",
+  "version": "5.6.3",
+  "url": "https://registry.npmjs.org/typescript/-/typescript-5.6.3.tgz",
+  "sha256": "ef67f8d8ad895858024b7339d3e34bf112cae3c5db1f538c3079038b17ae30fa",
+  "files": [
+   "lib/typescript.js"
+  ]
+ },
+ {
+  "package": "prettier",
+  "version": "3.4.2",
+  "url": "https://registry.npmjs.org/prettier/-/prettier-3.4.2.tgz",
+  "sha256": "dbf7e35264a81347c9aa91989042201dd6371fb20465bcc7d138de635a828403",
+  "files": [
+   "standalone.js",
+   "plugins/babel.js"
+  ]
+ },
+ {
+  "package": "maplibre-gl",
+  "version": "4.7.1",
+  "url": "https://registry.npmjs.org/maplibre-gl/-/maplibre-gl-4.7.1.tgz",
+  "sha256": "7e8a778cff03abad64ae19674977058616e1cf7c3712cabd1c35461ae465f923",
+  "files": [
+   "dist/maplibre-gl.js"
+  ]
+ },
+ {
+  "package": "leaflet",
+  "version": "1.9.4",
+  "url": "https://registry.npmjs.org/leaflet/-/leaflet-1.9.4.tgz",
+  "sha256": "84c65a256e50657896f54c33bd857b6849ebe94c817803be818bf32a3dde0b77",
+  "files": [
+   "dist/leaflet-src.js",
+   "dist/leaflet.js"
+  ]
+ },
+ {
+  "package": "@highlightjs/cdn-assets",
+  "version": "11.11.0",
+  "url": "https://registry.npmjs.org/@highlightjs/cdn-assets/-/cdn-assets-11.11.0.tgz",
+  "sha256": "9ae078f88ae958360d8ecd9e7a83b18059aef555b81b658b9d84de751cb30e0f",
+  "files": [
+   "highlight.js",
+   "highlight.min.js"
+  ]
+ },
+ {
+  "package": "katex",
+  "version": "0.16.11",
+  "url": "https://registry.npmjs.org/katex/-/katex-0.16.11.tgz",
+  "sha256": "8c5494c5f7d8e8bf73ff3fe64d4bd09a340e4878b7eec9bbd9ef8d8f3e24193f",
+  "files": [
+   "dist/katex.js",
+   "dist/katex.min.js"
+  ]
+ },
+ {
+  "package": "pdfjs-dist",
+  "version": "3.11.174",
+  "url": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-3.11.174.tgz",
+  "sha256": "11402926f38e7d5c71e63f4c3fdcfcb9172afd5bd202900994cecfa8ee7a98c4",
+  "files": [
+   "build/pdf.js",
+   "build/pdf.min.js"
+  ]
+ },
+ {
+  "package": "codemirror",
+  "version": "5.65.18",
+  "url": "https://registry.npmjs.org/codemirror/-/codemirror-5.65.18.tgz",
+  "sha256": "775b7a711166c3f39899e56179a7fc8b5b755c3a043ee973c54ae5838023400f",
+  "files": [
+   "lib/codemirror.js"
+  ]
+ },
+ {
+  "package": "quill",
+  "version": "2.0.3",
+  "url": "https://registry.npmjs.org/quill/-/quill-2.0.3.tgz",
+  "sha256": "3a8a6cb4383b65e93552ea3da79a796eb0be5d2ca08390f1add0208fb23e6f42",
+  "files": [
+   "dist/quill.js"
+  ]
+ },
+ {
+  "package": "marked",
+  "version": "15.0.4",
+  "url": "https://registry.npmjs.org/marked/-/marked-15.0.4.tgz",
+  "sha256": "bb835befb5ecdfefb38fea62818a89148b6821b88df149b21ae4ed07858a9ed6",
+  "files": [
+   "marked.min.js"
+  ]
+ },
+ {
+  "package": "axios",
+  "version": "1.7.9",
+  "url": "https://registry.npmjs.org/axios/-/axios-1.7.9.tgz",
+  "sha256": "634e3ed585d7c8857f00cb7556f79422614e8defd008f8bb34b6018c1faefa0f",
+  "files": [
+   "dist/axios.js"
+  ]
+ },
+ {
+  "package": "gsap",
+  "version": "3.12.5",
+  "url": "https://registry.npmjs.org/gsap/-/gsap-3.12.5.tgz",
+  "sha256": "134ab4f04f6d98d5fd55f89b6f07726a3b9660c483d4ca31acc0efec62fd5236",
+  "files": [
+   "dist/gsap.js",
+   "dist/gsap.min.js"
+  ]
+ },
+ {
+  "package": "socket.io-client",
+  "version": "4.8.1",
+  "url": "https://registry.npmjs.org/socket.io-client/-/socket.io-client-4.8.1.tgz",
+  "sha256": "e39a4baa07488a5cfe10de424bc8646ed897f5dbd318312a852ff74570e47e01",
+  "files": [
+   "dist/socket.io.js"
+  ]
+ },
+ {
+  "package": "alpinejs",
+  "version": "3.14.7",
+  "url": "https://registry.npmjs.org/alpinejs/-/alpinejs-3.14.7.tgz",
+  "sha256": "e0f4d6861248cc0e449f59c5500a433a0fbdb61054d1dba4b7c84faccd764dfa",
+  "files": [
+   "dist/cdn.js"
+  ]
+ },
+ {
+  "package": "htmx.org",
+  "version": "2.0.4",
+  "url": "https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.4.tgz",
+  "sha256": "a34988d1b9f005a458d593aa8d7486537cb878b8ac3b82703db1268983123ecc",
+  "files": [
+   "dist/htmx.js"
+  ]
+ },
+ {
+  "package": "preact",
+  "version": "10.25.4",
+  "url": "https://registry.npmjs.org/preact/-/preact-10.25.4.tgz",
+  "sha256": "93d4a374795c9b15b8b5edad9294a24cf210e99f3f0fb2b98d00bdb401e7c892",
+  "files": [
+   "dist/preact.umd.js"
+  ]
+ },
+ {
+  "package": "redux",
+  "version": "5.0.1",
+  "url": "https://registry.npmjs.org/redux/-/redux-5.0.1.tgz",
+  "sha256": "adacd4f8a377e638a3feb568e45e8b8ff22c926516941db25b1acfc34d94398b",
+  "files": [
+   "dist/cjs/redux.cjs"
+  ]
+ },
+ {
+  "package": "dayjs",
+  "version": "1.11.13",
+  "url": "https://registry.npmjs.org/dayjs/-/dayjs-1.11.13.tgz",
+  "sha256": "be0396c0f91583421b68f9a034227fb552eb87d93e59add775d533a65f70e47e",
+  "files": [
+   "dayjs.min.js"
+  ]
+ },
+ {
+  "package": "handlebars",
+  "version": "4.7.8",
+  "url": "https://registry.npmjs.org/handlebars/-/handlebars-4.7.8.tgz",
+  "sha256": "2dadfd6743a1e0d876e55d5c5622450a99c1316848048bc6c131a5fc42e776a6",
+  "files": [
+   "dist/handlebars.js"
+  ]
+ },
+ {
+  "package": "knockout",
+  "version": "3.5.1",
+  "url": "https://registry.npmjs.org/knockout/-/knockout-3.5.1.tgz",
+  "sha256": "76434d50e6148777466428a952f668f399fbf05fb85c1c0978ba10d4b4e565fe",
+  "files": [
+   "build/output/knockout-latest.js"
+  ]
+ },
+ {
+  "package": "backbone",
+  "version": "1.6.0",
+  "url": "https://registry.npmjs.org/backbone/-/backbone-1.6.0.tgz",
+  "sha256": "6e0001cd0ee3ec26622497333c7ca03fb7217241f0dffbc2eea7f3ee33aa7d3c",
+  "files": [
+   "backbone.js"
+  ]
+ },
+ {
+  "package": "@popperjs/core",
+  "version": "2.11.8",
+  "url": "https://registry.npmjs.org/@popperjs/core/-/core-2.11.8.tgz",
+  "sha256": "8e09bdfa912035668e62cea61321bce27cbd011b85672055db25d271bd63af49",
+  "files": [
+   "dist/umd/popper.js"
+  ]
+ },
+ {
+  "package": "dompurify",
+  "version": "3.2.3",
+  "url": "https://registry.npmjs.org/dompurify/-/dompurify-3.2.3.tgz",
+  "sha256": "21ecfd7081552998d4bb04b264fc53a1e19bb7dc92fb00eb9d0c672cec1e5a1b",
+  "files": [
+   "dist/purify.js"
+  ]
+ },
+ {
+  "package": "sortablejs",
+  "version": "1.15.6",
+  "url": "https://registry.npmjs.org/sortablejs/-/sortablejs-1.15.6.tgz",
+  "sha256": "7a5de41e4a184f43178f3b7cfd4e22f9ac2945a4b7c715ddc3e1c752b5a631dd",
+  "files": [
+   "Sortable.min.js"
+  ]
+ },
+ {
+  "package": "luxon",
+  "version": "3.5.0",
+  "url": "https://registry.npmjs.org/luxon/-/luxon-3.5.0.tgz",
+  "sha256": "7bf387a9c8621eef0a8b89c35a4120a61360d8d14f95a2ddbcbdc04df3387c47",
+  "files": [
+   "build/global/luxon.js"
+  ]
+ },
+ {
+  "package": "ramda",
+  "version": "0.30.1",
+  "url": "https://registry.npmjs.org/ramda/-/ramda-0.30.1.tgz",
+  "sha256": "76a1e5c64d5e46c58067f90fb556f7e803bcc741228312ce8bb88035a2157d9a",
+  "files": [
+   "dist/ramda.js"
+  ]
+ },
+ {
+  "package": "mobx",
+  "version": "6.13.5",
+  "url": "https://registry.npmjs.org/mobx/-/mobx-6.13.5.tgz",
+  "sha256": "b85a7f765065c081724a7c49e91f59950151607b2f1c5a77c8ec4231f7129a1b",
+  "files": [
+   "dist/mobx.umd.development.js"
+  ]
+ },
+ {
+  "package": "animejs",
+  "version": "3.2.2",
+  "url": "https://registry.npmjs.org/animejs/-/animejs-3.2.2.tgz",
+  "sha256": "a1a952d2265ff27a500945443a0752157d021c193b47ca2e5bf4ada61a6ff8b6",
+  "files": [
+   "lib/anime.js"
+  ]
+ },
+ {
+  "package": "select2",
+  "version": "4.0.13",
+  "url": "https://registry.npmjs.org/select2/-/select2-4.0.13.tgz",
+  "sha256": "67459c722d5344be69560fd29a4e34b676142305e568479d29d58f7568005587",
+  "files": [
+   "dist/js/select2.full.js"
+  ]
+ },
+ {
+  "package": "immutable",
+  "version": "5.0.3",
+  "url": "https://registry.npmjs.org/immutable/-/immutable-5.0.3.tgz",
+  "sha256": "7657ee6941bb42e7bc06ed8dba9ae94a8b0fe5497b641917c9002369c0246711",
+  "files": [
+   "dist/immutable.js"
+  ]
+ }
+]

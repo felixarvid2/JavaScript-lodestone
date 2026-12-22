@@ -1,5 +1,7 @@
 //! Rust embedding boundary: the API over `quickjs-oxide-core` lives in [`core`].
 pub mod core;
+#[cfg(feature = "embedder")]
+pub mod embedder;
 pub mod error;
 pub mod image;
 

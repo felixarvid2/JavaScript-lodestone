@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 pub mod agent;
 mod array;
+mod array_from_async;
 mod atomics;
 mod base64;
 mod bigint;
@@ -22,12 +23,14 @@ mod buffer;
 mod case;
 mod collection;
 mod date;
+mod disposable;
 mod error;
 mod function;
 mod generator;
 mod global;
 mod iterator;
 mod iterator_helpers;
+mod iterator_zip;
 mod json;
 mod math;
 mod number;
@@ -36,6 +39,8 @@ mod promise;
 mod proxy;
 mod reflect;
 mod regexp;
+mod regexp_legacy;
+mod species;
 mod string;
 mod symbol;
 pub(crate) mod test262;
@@ -43,6 +48,7 @@ mod typed_array;
 mod uri;
 
 use crate::heap::HeapError;
+use crate::heap::atom::PropertyKey;
 use crate::heap::object::ObjectKind;
 use crate::heap::string::StringRepr;
 use crate::runtime::{Intrinsic, Names};
@@ -74,10 +80,16 @@ impl Native {
                 | Native::PromiseAllSettledRejectElement
                 | Native::PromiseAnyRejectElement
                 | Native::ProxyRevoke
+                | Native::ArrayFromAsyncFulfilled
+                | Native::ArrayFromAsyncRejected
+                | Native::AsyncDisposeFulfilled
+                | Native::AsyncDisposeRejected
+                | Native::AsyncIteratorDisposed
                 | Native::AsyncFromSyncUnwrap
                 | Native::AsyncFromSyncCloseRejected
                 | Native::ModuleAsyncRejected
                 | Native::ModuleImportRejected
+                | Native::ModuleDeferFulfilled
         )
     }
 }
@@ -219,6 +231,9 @@ natives! {
 
     ArrayConstructor => array::constructor, "Array", 1, constructor;
     ArrayFrom => array::from, "from", 1;
+    ArrayFromAsync => array_from_async::from_async, "fromAsync", 1;
+    ArrayFromAsyncFulfilled => array_from_async::on_fulfilled, "", 1;
+    ArrayFromAsyncRejected => array_from_async::on_rejected, "", 1;
     ArrayIsArray => array::is_array, "isArray", 1;
     ArrayOf => array::of, "of", 0;
     ArrayAt => array::at, "at", 1;
@@ -387,6 +402,13 @@ natives! {
 
     RegExpConstructor => regexp::constructor, "RegExp", 2, constructor;
     RegExpEscape => regexp::escape, "escape", 1;
+    RegExpLegacyInput => regexp_legacy::input, "input", 0;
+    RegExpLegacySetInput => regexp_legacy::set_input, "input", 1;
+    RegExpLegacyLastMatch => regexp_legacy::last_match_text, "lastMatch", 0;
+    RegExpLegacyLastParen => regexp_legacy::last_paren, "lastParen", 0;
+    RegExpLegacyLeftContext => regexp_legacy::left_context, "leftContext", 0;
+    RegExpLegacyRightContext => regexp_legacy::right_context, "rightContext", 0;
+    RegExpLegacyParen => regexp_legacy::paren, "paren", 0;
     RegExpCompile => regexp::compile, "compile", 2;
     RegExpExec => regexp::exec, "exec", 1;
     RegExpTest => regexp::test, "test", 1;
@@ -417,8 +439,12 @@ natives! {
     InternalErrorConstructor => error::internal_error, "InternalError", 1, constructor;
     UriErrorConstructor => error::uri_error, "URIError", 1, constructor;
     AggregateErrorConstructor => error::aggregate_error, "AggregateError", 2, constructor;
+    SuppressedErrorConstructor => error::suppressed_error, "SuppressedError", 3, constructor;
     ErrorToString => error::to_string, "toString", 0;
     ErrorIsError => error::is_error, "isError", 1;
+    ErrorStackGet => error::stack_get, "stack", 0;
+    ErrorStackSet => error::stack_set, "stack", 1;
+    ErrorCaptureStackTrace => error::capture_stack_trace, "captureStackTrace", 2;
 
     PromiseConstructor => promise::constructor, "Promise", 1, constructor;
     PromiseResolveFunction => promise::resolve_function, "", 1;
@@ -437,6 +463,8 @@ natives! {
     PromiseTry => promise::try_, "try", 1;
     PromiseAll => promise::all, "all", 1;
     PromiseAllSettled => promise::all_settled, "allSettled", 1;
+    PromiseAllKeyed => promise::all_keyed, "allKeyed", 1;
+    PromiseAllSettledKeyed => promise::all_settled_keyed, "allSettledKeyed", 1;
     PromiseAny => promise::any, "any", 1;
     PromiseRace => promise::race, "race", 1;
     PromiseAllResolveElement => promise::all_resolve_element, "", 1;
@@ -460,6 +488,26 @@ natives! {
     AsyncGeneratorNext => crate::vm::async_generator::next, "next", 1;
     AsyncGeneratorReturn => crate::vm::async_generator::return_, "return", 1;
     AsyncGeneratorThrow => crate::vm::async_generator::throw, "throw", 1;
+
+    DisposableStackConstructor => disposable::constructor, "DisposableStack", 0, constructor;
+    DisposableStackAdopt => disposable::adopt, "adopt", 2;
+    DisposableStackDefer => disposable::defer, "defer", 1;
+    DisposableStackDispose => disposable::dispose, "dispose", 0;
+    DisposableStackDisposed => disposable::disposed, "disposed", 0;
+    DisposableStackMove => disposable::move_, "move", 0;
+    DisposableStackUse => disposable::use_, "use", 1;
+    AsyncDisposableStackConstructor => disposable::async_constructor, "AsyncDisposableStack", 0, constructor;
+    AsyncDisposableStackAdopt => disposable::async_adopt, "adopt", 2;
+    AsyncDisposableStackDefer => disposable::async_defer, "defer", 1;
+    AsyncDisposableStackDisposeAsync => disposable::dispose_async, "disposeAsync", 0;
+    AsyncDisposableStackDisposed => disposable::async_disposed, "disposed", 0;
+    AsyncDisposableStackMove => disposable::async_move, "move", 0;
+    AsyncDisposableStackUse => disposable::async_use, "use", 1;
+    AsyncDisposeFulfilled => disposable::on_fulfilled, "", 1;
+    AsyncDisposeRejected => disposable::on_rejected, "", 1;
+    IteratorDispose => disposable::iterator_dispose, "[Symbol.dispose]", 0;
+    AsyncIteratorDispose => disposable::async_iterator_dispose, "[Symbol.asyncDispose]", 0;
+    AsyncIteratorDisposed => disposable::async_iterator_disposed, "", 1;
 
     DateConstructor => date::constructor, "Date", 7, constructor;
     DateNow => date::now_, "now", 0;
@@ -586,6 +634,12 @@ natives! {
     IteratorSome => iterator_helpers::some, "some", 1;
     IteratorReduce => iterator_helpers::reduce, "reduce", 1;
     IteratorToArray => iterator_helpers::to_array, "toArray", 0;
+    IteratorIncludes => iterator_helpers::includes, "includes", 1;
+    IteratorJoin => iterator_helpers::join, "join", 1;
+    IteratorChunks => iterator_helpers::chunks, "chunks", 1;
+    IteratorWindows => iterator_helpers::windows, "windows", 1;
+    IteratorZip => iterator_zip::zip, "zip", 1;
+    IteratorZipKeyed => iterator_zip::zip_keyed, "zipKeyed", 1;
     IteratorHelperNext => iterator_helpers::helper_next, "next", 0;
     IteratorHelperReturn => iterator_helpers::helper_return, "return", 0;
 
@@ -700,6 +754,7 @@ natives! {
     AtomicsWait => atomics::wait, "wait", 4;
     AtomicsXor => atomics::xor, "xor", 3;
     AtomicsPause => atomics::pause, "pause", 0;
+    AtomicsWaitAsync => atomics::wait_async, "waitAsync", 4;
 
     AgentStart => agent::start, "start", 1;
     AgentBroadcast => agent::broadcast, "broadcast", 2;
@@ -715,6 +770,7 @@ natives! {
     ModuleImportFulfilled => crate::vm::module::module_import_fulfilled, "", 1;
     ModuleImportJob => crate::vm::module::module_import_job, "", 0;
     ModuleImportRejected => crate::vm::module::module_import_rejected, "", 1;
+    ModuleDeferFulfilled => crate::vm::module::module_defer_fulfilled, "", 1;
 
     Test262CreateRealm => test262::create_realm, "createRealm", 0;
     Test262Gc => test262::gc, "gc", 0;
@@ -758,6 +814,7 @@ impl Native {
             ErrorKind::Internal => Native::InternalErrorConstructor,
             ErrorKind::Uri => Native::UriErrorConstructor,
             ErrorKind::Aggregate => Native::AggregateErrorConstructor,
+            ErrorKind::Suppressed => Native::SuppressedErrorConstructor,
         }
     }
 }
@@ -981,6 +1038,7 @@ pub(crate) fn native_data(cx: &mut Cx<'_>, slots: &[Value]) -> Result<ObjectId, 
 /// Global functions also have dedicated lookup paths and eager aliases.
 fn methods(cx: &mut Cx<'_>, object: ObjectId, list: &[Native]) -> Result<(), HeapError> {
     let defer = cx.realm.lazy_builtins
+        && cx.heap.realm == 0
         && object != cx.realm.global()
         && (list.len() >= 2 || cx.heap.is_dictionary(object));
     if defer {
@@ -1033,13 +1091,16 @@ pub(crate) fn materialize_method(
     };
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(object));
-    let result = native_function(cx, native).and_then(|function| {
-        cx.heap.reshape_property(
-            object,
-            key,
-            hidden(),
-            [Value::object(function), Value::UNDEFINED],
-        )
+    // Only the first realm defers methods, whichever one reads them.
+    let result = cx.in_realm(0, |cx| {
+        native_function(cx, native).and_then(|function| {
+            cx.heap.reshape_property(
+                object,
+                key,
+                hidden(),
+                [Value::object(function), Value::UNDEFINED],
+            )
+        })
     });
     cx.heap.roots().truncate(mark);
     result.map_err(|error| vm_error::heap_error(cx, error))
@@ -1229,12 +1290,36 @@ fn install_rooted(cx: &mut Cx<'_>) -> Result<ObjectId, HeapError> {
     typed_array::install(cx)?;
     atomics::install(cx)?;
     error::install(cx)?;
+    disposable::install(cx)?;
     regexp::record_flag_cache(cx)?;
     to_string_tag(cx, global, "global")?;
     order_globals(cx, global)?;
+    out_of_memory_error(cx)
+}
+
+/// The error an exhausted heap throws, made while the heap has room. Its
+/// strings are atoms: the pinned atoms stay a prefix that the keys of a
+/// loaded image extend.
+fn out_of_memory_error(cx: &mut Cx<'_>) -> Result<ObjectId, HeapError> {
     let message = cx.heap.intern("out of memory")?;
-    let error = vm_error::new_error(cx, ErrorKind::Internal, Value::string(message))?;
-    Ok(error.as_object().unwrap())
+    let header = cx.heap.intern("InternalError: out of memory")?;
+    let error = vm_error::new_bare_error(cx, ErrorKind::Internal)?;
+    let object = error.as_object().unwrap();
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(error);
+    let stack = PropertyKey::symbol(cx.realm.error_stack);
+    let properties = [
+        (Names::key(cx.realm.names.message), message),
+        (stack, cx.realm.names.empty),
+        (PropertyKey::symbol(cx.realm.error_header), header),
+    ];
+    for (key, value) in properties {
+        let flags = PropertyFlags::data(true, false, true);
+        cx.heap
+            .add_property(object, key, flags, Value::string(value))?;
+    }
+    cx.heap.roots().truncate(mark);
+    Ok(object)
 }
 
 /// The global object's properties in QuickJS's order: its
@@ -1251,6 +1336,7 @@ const GLOBAL_ORDER: &[&str] = &[
     "URIError",
     "InternalError",
     "AggregateError",
+    "SuppressedError",
     "Array",
     "Object",
     "Function",
@@ -1304,6 +1390,8 @@ const GLOBAL_ORDER: &[&str] = &[
     "Promise",
     "WeakRef",
     "FinalizationRegistry",
+    "DisposableStack",
+    "AsyncDisposableStack",
 ];
 
 /// Puts the global object's properties in [`GLOBAL_ORDER`].
@@ -1444,11 +1532,14 @@ pub(crate) fn detach_array_buffer(cx: &mut Cx<'_>, site: CallSite) -> Result<Val
     Ok(Value::UNDEFINED)
 }
 
+pub(crate) use atomics::settle_async_waits;
 pub(crate) use bigint::to_bigint;
 pub(crate) use buffer::detach as detach_buffer;
 pub(crate) use buffer::{new_array_buffer, new_static_array_buffer};
+pub(crate) use collection::step_collection;
 pub(crate) use date::iso_string as date_iso_string;
-pub(crate) use generator::async_from_sync_iterator;
+pub(crate) use generator::{async_from_sync_iterator, step_generator};
+pub(crate) use iterator::{step_array, step_string};
 pub(crate) use json::json_module_text;
 pub(crate) use regexp::RegExpFlagCache;
 

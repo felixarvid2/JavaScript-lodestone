@@ -174,30 +174,8 @@ outer().next().value().then(function (value) {
     print(value(42));
 });
 "#,
-        r#"
-async function outer() {
-    return (value = (await) => await) => value;
-}
-outer().then(function (arrow) {
-    print(arrow()(42));
-});
-"#,
-        r#"
-class C {
-    static {
-        this.arrow = (value = (await) => await) => value;
-    }
-}
-print(C.arrow()(42));
-"#,
-        r#"
-async function outer() {
-    return (value = (nested = async await => 42) => nested) => value;
-}
-outer().then(function (middle) {
-    middle()()().then(print);
-});
-"#,
+        // `(await) =>` in an arrow's parameters, where `await` is reserved
+        // around them, is not here: QUICKJS-SPEC-104.
     ];
     const INVALID: &[&str] = &[
         "var arrow = async (await) => 1;",

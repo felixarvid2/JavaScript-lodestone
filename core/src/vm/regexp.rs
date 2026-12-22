@@ -198,6 +198,9 @@ pub(crate) fn regexp_object(
     regexp_object_with(cx, source, flags, prototype)
 }
 
+/// What compiling a pattern may take per unit of its source.
+const PATTERN_BYTES: usize = 128;
+
 /// Gives `object` the program for `(source, flags)`: a `SyntaxError` when
 /// invalid. Keep the old program installed until the replacement fits.
 pub(crate) fn set_program(
@@ -209,6 +212,19 @@ pub(crate) fn set_program(
     let index = if let Some(&index) = cx.heap.regexps.index.get(&(source, flags)) {
         index
     } else {
+        // The compiler's own tables are not charged while it runs: a pattern
+        // the cap could not hold is refused before it starts.
+        let pattern = cx.heap.string_len(source);
+        error::scratch(
+            cx,
+            pattern.saturating_mul(PATTERN_BYTES),
+            &[
+                Value::object(object),
+                Value::string(source),
+                Value::string(flags),
+            ],
+        )?;
+        cx.heap.vm.work(pattern.saturating_mul(PATTERN_BYTES));
         let units = |id: StringId| -> Vec<u16> {
             cx.heap
                 .strings

@@ -12,6 +12,9 @@ pub(in crate::engine::compiler) struct FunctionParseContext {
     /// `last_opcode_pos` for the same rewrite, but an explicit index prevents
     /// comma/conditional values from accidentally retaining a method receiver.
     pub(in crate::engine::compiler) last_member_reference: Option<usize>,
+    /// The last call emitted: the number of ops after it, and where the
+    /// expression it ends starts.
+    pub(in crate::engine::compiler) last_call: Option<(usize, usize)>,
     /// Parser-only Reference marker for a final identifier read. This lets
     /// parenthesized IdentifierReferences remain assignment targets while
     /// composed values (comma, conditional, logical and binary forms) do not.
@@ -20,23 +23,44 @@ pub(in crate::engine::compiler) struct FunctionParseContext {
     /// an outer operation. Parentheses deliberately preserve this marker.
     pub(in crate::engine::compiler) last_optional_chain: Option<FinalizedOptionalChain>,
     pub(in crate::engine::compiler) break_controls: Vec<BreakControlContext>,
+    /// Labels of a chain such as `a: b:` that wait for their statement.
+    pub(in crate::engine::compiler) pending_labels: Vec<String>,
     pub(in crate::engine::compiler) stack_depth: usize,
     pub(in crate::engine::compiler) current_scope: ScopeId,
     /// YieldExpression is disabled while generator formal initializers parse
     /// and becomes active only after the InitialYield boundary is installed.
     pub(in crate::engine::compiler) in_function_body: bool,
+    /// The scopes with a `using` region open, innermost last.
+    pub(in crate::engine::compiler) using_scopes: Vec<UsingScope>,
+    /// The record and hint of a `for (using …)` head, for the body to take.
+    pub(in crate::engine::compiler) for_using: Option<(u16, bool)>,
+}
+
+/// A scope's disposal region: see `parser/using.rs`.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine::compiler) struct UsingScope {
+    pub(in crate::engine::compiler) scope: ScopeId,
+    /// The synthetic local holding the disposal record.
+    pub(in crate::engine::compiler) record: u16,
+    /// Whether an `await using` added to it.
+    pub(in crate::engine::compiler) is_async: bool,
+    pub(in crate::engine::compiler) catch_jump: usize,
 }
 
 impl FunctionParseContext {
     pub(super) fn new(body_scope: ScopeId) -> Self {
         Self {
             last_member_reference: None,
+            last_call: None,
             last_identifier_reference: None,
             last_optional_chain: None,
             break_controls: Vec::new(),
+            pending_labels: Vec::new(),
             stack_depth: 0,
             current_scope: body_scope,
             in_function_body: false,
+            using_scopes: Vec::new(),
+            for_using: None,
         }
     }
 }
@@ -54,6 +78,7 @@ use crate::engine::compiler::names::NameId;
 use crate::engine::compiler::names::NameTable;
 use crate::engine::compiler::parser::builder::FunctionBuilder;
 use crate::source::SourceOffset;
+use oxide_core::FxHashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine::compiler) enum StatementCompletion {
@@ -223,13 +248,16 @@ pub(in crate::engine::compiler) enum BreakControlKind {
 #[derive(Debug)]
 pub(in crate::engine::compiler) struct BreakControlContext {
     pub(in crate::engine::compiler) kind: BreakControlKind,
-    pub(in crate::engine::compiler) label_name: Option<String>,
+    /// Every label of the statement's label set (`a: b: for`).
+    pub(in crate::engine::compiler) labels: Vec<String>,
     /// Parser scope active when QuickJS pushes this `BlockEnv`. Abrupt jumps
     /// leave descendant lexical scopes, but keep the matched control's own
     /// scope active until its shared tail runs.
     pub(in crate::engine::compiler) scope: ScopeId,
     pub(in crate::engine::compiler) entry_depth: usize,
     pub(in crate::engine::compiler) drop_count: usize,
+    /// The iterator record of a `for await`, closed with AsyncIteratorClose.
+    pub(in crate::engine::compiler) is_for_await: bool,
     pub(in crate::engine::compiler) break_jumps: Vec<usize>,
     pub(in crate::engine::compiler) continue_jumps: Vec<usize>,
     /// Parser-IR Gosub sites whose common target is known only after the catch
@@ -294,8 +322,30 @@ pub(in crate::engine::compiler) struct Parser<'source> {
     /// Shared logical and physical recursion guard for this parse.
     pub(in crate::engine::compiler) stack_guard:
         crate::engine::compiler::stack_guard::ParserStackGuard,
+    /// What this source's lazy functions share, when functions may be lazy.
+    pub(in crate::engine::compiler) lazy:
+        Option<std::rc::Rc<crate::engine::compiler::lazy::LazySource>>,
+    /// Whether the root's own functions are compiled at once: the one of a
+    /// `Function` constructor, and one that was a stub.
+    pub(in crate::engine::compiler) whole_first: bool,
+    pub(in crate::engine::compiler) block_functions: BlockFunctions,
 }
 
+/// Functions declared in blocks of a sloppy script or of `eval` code. Annex B
+/// gives each a `var` of its name too, unless that would conflict with a
+/// lexical declaration, which may come later (B.3.3.2, B.3.3.3). A name that
+/// turns out to is noted, and the source is parsed again.
+#[derive(Default)]
+pub(in crate::engine::compiler) struct BlockFunctions {
+    /// The names that got a `var`.
+    pub(in crate::engine::compiler) hoisted: FxHashSet<NameId>,
+    /// Those of them that a lexical declaration has too.
+    pub(in crate::engine::compiler) conflicts: FxHashSet<String>,
+    /// The names that get none, from the parses before this one.
+    pub(in crate::engine::compiler) kept: FxHashSet<String>,
+}
+
+#[derive(Clone)]
 pub(in crate::engine::compiler) enum RootCompileContext {
     Script,
     Module,

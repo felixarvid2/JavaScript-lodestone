@@ -8,14 +8,17 @@
 //! `await` resumes. Nothing drains the queue implicitly: the host calls
 //! [`run_jobs`] at its boundary.
 
+use alloc::collections::VecDeque;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::any::Any;
 
 use super::error;
 use super::object;
 use super::ops;
 use super::{Cx, Throw};
 use crate::builtins::{Native, native_closure, native_data};
-use crate::heap::object::{InternalTag, ObjectKind};
+use crate::heap::object::{InternalData, InternalTag, ObjectKind};
 use crate::runtime::{Intrinsic, Names};
 use crate::value::{ObjectId, Value};
 
@@ -33,6 +36,8 @@ pub(crate) enum Job {
         promise: ObjectId,
         thenable: Value,
         then: Value,
+        /// What the embedder noted when the job was made.
+        registered: Option<Rc<dyn Any>>,
     },
     /// A plain call (finalization callbacks).
     Call {
@@ -40,6 +45,73 @@ pub(crate) enum Job {
         this: Value,
         args: Vec<Value>,
     },
+    /// Taken by the embedder, which runs jobs in its own order.
+    Taken,
+}
+
+/// The pending jobs, oldest first. A job's place in the order of all jobs
+/// names it to an embedder that schedules them itself.
+#[derive(Debug, Default)]
+pub(crate) struct JobQueue {
+    queue: VecDeque<(u32, Job)>,
+    /// The running realm, which a job pushed now runs in.
+    pub(crate) realm: u32,
+    /// How many jobs have left the queue: the first one's number.
+    first: u64,
+    /// The number of the first job the embedder has not heard of.
+    pub(crate) unannounced: u64,
+}
+
+impl JobQueue {
+    pub(crate) fn push_back(&mut self, job: Job) {
+        self.queue.push_back((self.realm, job));
+    }
+
+    /// The oldest job and its realm.
+    pub(crate) fn pop_front(&mut self) -> Option<(u32, Job)> {
+        loop {
+            let (realm, job) = self.queue.pop_front()?;
+            self.first += 1;
+            if !matches!(job, Job::Taken) {
+                return Some((realm, job));
+            }
+        }
+    }
+
+    /// The number the next job gets.
+    pub(crate) fn next(&self) -> u64 {
+        self.first + self.queue.len() as u64
+    }
+
+    fn take(&mut self, number: u64) -> Option<(u32, Job)> {
+        let index = usize::try_from(number.checked_sub(self.first)?).ok()?;
+        let entry = self.queue.get_mut(index)?;
+        let (realm, job) = (entry.0, core::mem::replace(&mut entry.1, Job::Taken));
+        while matches!(self.queue.front(), Some((_, Job::Taken))) {
+            self.queue.pop_front();
+            self.first += 1;
+        }
+        (!matches!(job, Job::Taken)).then_some((realm, job))
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Job> {
+        self.queue.iter().map(|(_, job)| job)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.queue.capacity()
+    }
+}
+
+impl Extend<Job> for JobQueue {
+    fn extend<T: IntoIterator<Item = Job>>(&mut self, jobs: T) {
+        let realm = self.realm;
+        self.queue.extend(jobs.into_iter().map(|job| (realm, job)));
+    }
 }
 
 impl Job {
@@ -55,6 +127,7 @@ impl Job {
                 promise,
                 thenable,
                 then,
+                ..
             } => {
                 stack.push(Value::object(*promise));
                 stack.push(*thenable);
@@ -69,6 +142,7 @@ impl Job {
                 stack.push(*this);
                 stack.extend_from_slice(args);
             }
+            Job::Taken => {}
         }
     }
 }
@@ -200,10 +274,14 @@ pub(crate) fn resolve_promise(
         }
         Err(throw) => Err(throw),
         Ok(then) if ops::is_callable(cx.heap, then) => {
+            root(cx, Value::object(promise));
+            root(cx, then);
+            let registered = register(cx, then);
             cx.heap.jobs.push_back(Job::Thenable {
                 promise,
                 thenable: resolution,
                 then,
+                registered,
             });
             Ok(())
         }
@@ -250,13 +328,32 @@ fn settle(cx: &mut Cx<'_>, promise: ObjectId, state: i32, value: Value) {
 /// `HostPromiseRejectionTracker`: tells the host and, while the embedder
 /// tracks rejections, keeps the unhandled ones.
 #[cold]
-fn track_rejection(cx: &mut Cx<'_>, promise: ObjectId, event: crate::host::RejectionEvent) {
+pub(crate) fn track_rejection(
+    cx: &mut Cx<'_>,
+    promise: ObjectId,
+    event: crate::host::RejectionEvent,
+) {
     let value = Value::object(promise);
     if cx.host.track_rejections {
         match event {
             crate::host::RejectionEvent::Rejected => cx.heap.rejections.push(value),
             crate::host::RejectionEvent::Handled => cx.heap.rejections.retain(|&p| p != value),
         }
+    }
+    if cx.host.embedder.is_some() {
+        let mut files: Vec<Option<alloc::string::String>> = Vec::new();
+        for frame in cx.heap.vm.frames.iter().rev() {
+            let unit = cx.unit(frame.unit);
+            let file = unit.filename();
+            if files.last().is_none_or(|last| last.as_deref() != file) {
+                files.push(file.map(Into::into));
+            }
+        }
+        cx.heap.rejection_events.push(super::embedder::Rejection {
+            event,
+            promise: value,
+            files,
+        });
     }
     cx.host.hooks.promise_rejection(event, value);
 }
@@ -283,6 +380,32 @@ pub(crate) fn perform_then(
         Value::UNDEFINED
     };
     let [cap_promise, cap_resolve, cap_reject] = capability.unwrap_or([Value::UNDEFINED; 3]);
+    let mut data = InternalData::None;
+    if cx.host.embedder.is_some() {
+        let handler = if on_fulfilled.is_undefined() {
+            on_rejected
+        } else {
+            on_fulfilled
+        };
+        if !handler.is_undefined() {
+            let mark = cx.heap.roots().mark();
+            for value in [
+                Value::object(promise),
+                cap_promise,
+                cap_resolve,
+                cap_reject,
+                on_fulfilled,
+                on_rejected,
+                awaiting,
+            ] {
+                root(cx, value);
+            }
+            if let Some(registered) = register(cx, handler) {
+                data = InternalData::HostData(registered);
+            }
+            cx.heap.roots().truncate(mark);
+        }
+    }
     let record = cx
         .heap
         .alloc_internal(
@@ -298,7 +421,7 @@ pub(crate) fn perform_then(
                 on_rejected,
                 awaiting,
             ],
-            Default::default(),
+            data,
             0,
         )
         .map_err(|error| error::heap_error(cx, error))?;
@@ -393,6 +516,65 @@ pub(crate) fn promise_resolve(
     Ok(promise)
 }
 
+/// `Await(value)` for a native continuation: `PromiseResolve`, then
+/// `on_fulfilled` or `on_rejected` in a later job. `value` is rooted here.
+pub(crate) fn await_then(
+    cx: &mut Cx<'_>,
+    value: Value,
+    on_fulfilled: Value,
+    on_rejected: Value,
+) -> Result<(), Throw> {
+    root(cx, value);
+    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
+    let promise = promise_resolve(cx, constructor, value)?;
+    root(cx, promise);
+    perform_then(
+        cx,
+        promise.as_object().expect("a promise"),
+        on_fulfilled,
+        on_rejected,
+        None,
+        Value::UNDEFINED,
+    )
+}
+
+/// `HostMakeJobCallback`: what the embedder notes for `callback`. The caller
+/// keeps its values alive.
+#[inline]
+fn register(cx: &mut Cx<'_>, callback: Value) -> Option<Rc<dyn Any>> {
+    let embedder = Rc::clone(cx.host.embedder.as_ref()?);
+    embedder.register_callback(&mut crate::NativeCx::from_cx(cx), callback)
+}
+
+/// `HostCallJobCallback`.
+#[inline]
+fn call_registered(
+    cx: &mut Cx<'_>,
+    callback: Value,
+    registered: Option<Rc<dyn Any>>,
+    this: Value,
+    args: &[Value],
+) -> Result<Value, Throw> {
+    match (&cx.host.embedder, registered) {
+        (Some(embedder), Some(registered)) => {
+            let embedder = Rc::clone(embedder);
+            let cx = &mut crate::NativeCx::from_cx(cx);
+            embedder.call_callback(cx, callback, &registered, this, args)
+        }
+        _ => super::call(cx, callback, this, args),
+    }
+}
+
+/// Runs job `number` (nothing, if it has run), then `ClearKeptObjects`.
+pub(crate) fn run_numbered(cx: &mut Cx<'_>, number: u64) -> Result<(), Throw> {
+    let Some((realm, job)) = cx.heap.jobs.take(number) else {
+        return Ok(());
+    };
+    let result = cx.in_realm(realm, |cx| run_job(cx, job));
+    cx.heap.kept.clear();
+    result
+}
+
 /// Runs one job.
 fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
     let mark = cx.heap.roots().mark();
@@ -411,11 +593,13 @@ fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
             promise,
             thenable,
             then,
+            registered,
         } => (|| {
             let (resolve, reject) = resolving_functions(cx, promise)?;
-            if let Err(Throw(thrown)) = super::call(
+            if let Err(Throw(thrown)) = call_registered(
                 cx,
                 then,
+                registered,
                 thenable,
                 &[Value::object(resolve), Value::object(reject)],
             ) {
@@ -431,6 +615,7 @@ fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
             this,
             args,
         } => super::call(cx, function, this, &args).map(|_| ()),
+        Job::Taken => Ok(()),
     };
     cx.heap.roots().truncate(mark);
     result
@@ -459,7 +644,11 @@ fn reaction_job(
             Ok(argument)
         }
     } else {
-        super::call(cx, handler, Value::UNDEFINED, &[argument])
+        let registered = match &cx.heap.internal(record).data {
+            InternalData::HostData(registered) => Some(Rc::clone(registered)),
+            _ => None,
+        };
+        call_registered(cx, handler, registered, Value::UNDEFINED, &[argument])
     };
     if slots[CAPABILITY_PROMISE].is_undefined() {
         return Ok(());
@@ -481,10 +670,11 @@ fn reaction_job(
 /// Runs the oldest pending job, then `ClearKeptObjects`; `false` when the
 /// queue was empty.
 pub(crate) fn run_one_job(cx: &mut Cx<'_>) -> Result<bool, Throw> {
-    let Some(job) = cx.heap.jobs.pop_front() else {
+    poll_async_waits(cx);
+    let Some((realm, job)) = cx.heap.jobs.pop_front() else {
         return Ok(false);
     };
-    let result = run_job(cx, job);
+    let result = cx.in_realm(realm, |cx| run_job(cx, job));
     cx.heap.kept.clear();
     result.map(|()| true)
 }
@@ -494,10 +684,20 @@ pub(crate) fn run_one_job(cx: &mut Cx<'_>) -> Result<bool, Throw> {
 pub(crate) fn run_jobs(cx: &mut Cx<'_>) -> Result<(), Throw> {
     // `ClearKeptObjects` after the script and after each job.
     cx.heap.kept.clear();
-    while let Some(job) = cx.heap.jobs.pop_front() {
-        let result = run_job(cx, job);
+    loop {
+        poll_async_waits(cx);
+        let Some((realm, job)) = cx.heap.jobs.pop_front() else {
+            return Ok(());
+        };
+        let result = cx.in_realm(realm, |cx| run_job(cx, job));
         cx.heap.kept.clear();
         result?;
     }
-    Ok(())
+}
+
+/// Settles the `Atomics.waitAsync` promises that were notified or timed out.
+pub(crate) fn poll_async_waits(cx: &mut Cx<'_>) {
+    if !cx.heap.async_waits.pending.is_empty() {
+        crate::builtins::settle_async_waits(cx);
+    }
 }

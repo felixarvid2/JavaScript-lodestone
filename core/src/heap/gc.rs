@@ -5,10 +5,11 @@
 //! arena. Collection happens only at an allocation safepoint
 //! ([`Heap::safepoint`]) or on an explicit [`Heap::collect`].
 
-use alloc::{vec, vec::Vec};
+use alloc::{rc::Rc, vec, vec::Vec};
 use core::mem;
 use core::time::Duration;
 
+use super::handle::HandleTable;
 use super::hash::FxHashMap;
 use super::object::{InternalTag, NONE, ObjectKind};
 use super::{Heap, HeapError, Need};
@@ -77,73 +78,27 @@ impl RootStack {
     }
 }
 
-/// An embedder-held value, released explicitly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Handle(u32);
-
-#[derive(Default)]
-pub struct Handles {
-    slots: Vec<Value>,
-    free: Vec<u32>,
-}
-
-impl Handles {
-    pub fn create(&mut self, value: Value) -> Handle {
-        debug_assert!(!value.is_empty(), "EMPTY marks a released handle");
-        if let Some(index) = self.free.pop() {
-            self.slots[index as usize] = value;
-            return Handle(index);
-        }
-        self.slots.push(value);
-        Handle(self.slots.len() as u32 - 1)
-    }
-
-    #[track_caller]
-    pub fn get(&self, handle: Handle) -> Value {
-        let value = self.slots[handle.0 as usize];
-        debug_assert!(!value.is_empty(), "released handle");
-        value
-    }
-
-    pub fn set(&mut self, handle: Handle, value: Value) {
-        debug_assert!(!self.slots[handle.0 as usize].is_empty(), "released handle");
-        self.slots[handle.0 as usize] = value;
-    }
-
-    pub fn release(&mut self, handle: Handle) {
-        let slot = &mut self.slots[handle.0 as usize];
-        assert!(!slot.is_empty(), "handle released twice");
-        *slot = Value::EMPTY;
-        self.free.push(handle.0);
-    }
-
-    pub fn live_count(&self) -> usize {
-        self.slots.len() - self.free.len()
-    }
-
-    pub fn values(&self) -> impl Iterator<Item = Value> + '_ {
-        self.slots.iter().copied().filter(|value| !value.is_empty())
-    }
-}
-
 /// The root set owned by the heap, so that a safepoint inside `Heap::alloc_*`
 /// sees every root without extra parameters.
 #[derive(Default)]
 pub struct Roots {
     pub stack: RootStack,
-    pub handles: Handles,
+    pub handles: Rc<HandleTable>,
     /// Runtime roots: the realm's global object and intrinsics, and from later
     /// phases the job queue and module registry.
     pub fixed: Vec<Value>,
 }
 
+impl Drop for Roots {
+    fn drop(&mut self) {
+        self.handles.close();
+    }
+}
+
 impl Roots {
     pub(super) fn storage_bytes(&self) -> usize {
         use super::report::storage;
-        storage(&self.stack.values)
-            + storage(&self.handles.slots)
-            + storage(&self.handles.free)
-            + storage(&self.fixed)
+        storage(&self.stack.values) + self.handles.storage_bytes() + storage(&self.fixed)
     }
 }
 
@@ -261,6 +216,10 @@ pub struct GcState {
     /// marking the key pushes them (the ephemeron fixpoint in one pass).
     ephemerons: FxHashMap<Value, Vec<Value>>,
     bytecode_stack: Vec<u32>,
+    /// The visits of traced host data per handle ([`super::host`]).
+    pub(super) handle_visits: Vec<u32>,
+    /// The markings so far: one for each collection and each verification.
+    pub(super) markings: u64,
     #[cfg(feature = "gc-stress")]
     pub stress: bool,
     /// Collect before every N-th allocating operation.
@@ -279,6 +238,7 @@ impl GcState {
             + storage(&self.shape_stack)
             + storage(&self.weak)
             + storage(&self.bytecode_stack)
+            + storage(&self.handle_visits)
             + storage(&self.pauses)
             + self.ephemerons.allocation_size()
             + self.ephemerons.values().map(storage).sum::<usize>()
@@ -303,6 +263,8 @@ impl GcState {
             ephemerons: FxHashMap::default(),
             shape_stack: Vec::new(),
             bytecode_stack: Vec::new(),
+            handle_visits: Vec::new(),
+            markings: 0,
             #[cfg(feature = "gc-stress")]
             stress: true,
             #[cfg(feature = "gc-stress")]
@@ -554,11 +516,17 @@ impl Heap {
         self.gc.weak.clear();
         let mut stack = mem::take(&mut self.gc.mark_stack);
         stack.extend_from_slice(self.roots.stack.values());
-        stack.extend(self.roots.handles.values());
+        self.push_host_roots(&mut stack);
         stack.extend_from_slice(&self.roots.fixed);
-        for job in &self.jobs {
+        for job in self.jobs.iter() {
             job.trace(&mut stack);
         }
+        stack.extend(
+            self.async_waits
+                .pending
+                .iter()
+                .map(|wait| Value::object(wait.promise)),
+        );
         // Registers above `top` belong to returned frames and may name freed
         // records; a call clears its window before it can be marked again.
         let top = self.vm.top as usize;
@@ -593,6 +561,11 @@ impl Heap {
         self.cells.mark(STATIC_CELL.0);
         stack.extend_from_slice(&self.kept);
         stack.extend_from_slice(&self.rejections);
+        stack.extend(
+            self.rejection_events
+                .iter()
+                .map(|rejection| rejection.promise),
+        );
         stack.extend_from_slice(&self.modules);
         self.drain::<false>(&mut stack);
         // Ephemerons: a weak map's value is live once its key is. Each weak
@@ -689,9 +662,15 @@ impl Heap {
                                     }
                                     _ => push_heap_values(stack, &internal.slots),
                                 }
-                                // A module namespace's export keys.
-                                if let super::object::InternalData::Exports(keys) = &internal.data {
-                                    stack.extend(keys.iter().filter_map(|key| key.heap_value()));
+                                match &internal.data {
+                                    // A module namespace's export keys.
+                                    super::object::InternalData::Exports(keys) => {
+                                        stack.extend(keys.iter().filter_map(|key| key.heap_value()))
+                                    }
+                                    super::object::InternalData::Traced(_) => {
+                                        self.push_host_edges(internal, stack);
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -825,7 +804,7 @@ impl Heap {
     /// The weak-table hook, run after marking: shape roots, transitions and
     /// prototype infos drop entries whose target died.
     /// Whether `value` survives this collection (a primitive always does).
-    fn value_marked(&self, value: Value) -> bool {
+    pub(super) fn value_marked(&self, value: Value) -> bool {
         match value.kind() {
             Kind::Object => self.objects.is_marked(value.as_object().unwrap().0),
             Kind::Symbol => self.symbols.is_marked(value.as_symbol().unwrap().0),
@@ -903,6 +882,7 @@ impl Heap {
 
     fn process_weak(&mut self) {
         self.clear_weak();
+        self.clear_dead_hosts();
         // A rope's halves are dropped once it dies or flattens.
         let strings = &self.strings;
         self.ropes

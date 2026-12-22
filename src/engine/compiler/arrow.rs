@@ -2,6 +2,7 @@ use crate::engine::api::error::Error;
 use crate::engine::code::bytecode::Instruction;
 use crate::engine::code::function::metadata::ClassInitializerKind;
 use crate::engine::code::function::metadata::FunctionKind as BytecodeFunctionKind;
+use crate::engine::compiler::lazy::LazyKind;
 use crate::engine::compiler::lexer::Keyword;
 use crate::engine::compiler::lexer::LexContext;
 use crate::engine::compiler::lexer::Lexer;
@@ -68,7 +69,7 @@ impl<'source> Parser<'source> {
         )
     }
 
-    fn parse_arrow_function_with_kind(
+    pub(super) fn parse_arrow_function_with_kind(
         &mut self,
         head: ArrowHead,
         function_span: Span,
@@ -83,12 +84,29 @@ impl<'source> Parser<'source> {
                 "arrow parser received an invalid execution kind",
             ));
         }
+        if let Some(body) = self.lazy_arrow_ahead(
+            function_span,
+            parent_context,
+            execution_kind == BytecodeFunctionKind::Async,
+        ) {
+            let kind = LazyKind::Arrow {
+                head,
+                execution_kind,
+            };
+            let child = self.parse_lazy_function(&body, kind, function_span, parent_context)?;
+            let constant = self.add_constant(IrConstant::Child(child))?;
+            self.emit(IrOp::MakeClosure(constant))?;
+            self.anonymous_function_definition = Some(AnonymousFunctionDefinition::Function);
+            return Ok(());
+        }
         let parent = self.current_function;
         let parent_strict = self.functions[parent].strict;
         let mut parameter_tokens = Vec::new();
         let child = self.functions.len();
         let parent_scope = self.functions[parent].context.current_scope;
         let parent_execution_kind = self.functions[parent].execution_kind;
+        let parent_in_arrow_parameters = self.functions[parent].kind == FunctionKind::Arrow
+            && !self.functions[parent].context.in_function_body;
         let parent_is_class_static_block = self.functions[parent].class_initializer_kind
             == Some(ClassInitializerKind::StaticBlock);
         let super_capabilities = SuperCapabilities {
@@ -140,7 +158,10 @@ impl<'source> Parser<'source> {
                 parent_execution_kind,
                 BytecodeFunctionKind::Async | BytecodeFunctionKind::AsyncGenerator
             )
-            || parent_is_class_static_block;
+            || parent_is_class_static_block
+            // In the parameters of an arrow, `await` stays reserved as it is
+            // around them (ArrowFormalParameters[?Await]).
+            || (parent_in_arrow_parameters && parent_context.async_function);
         self.set_future_lex_context(parameter_context);
 
         match head {

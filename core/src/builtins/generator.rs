@@ -11,6 +11,7 @@ use crate::heap::object::InternalTag;
 use crate::runtime::{Intrinsic, Names};
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, Value};
+use crate::vm::iter::Stepped;
 use crate::vm::native::CallSite;
 use crate::vm::suspend::{self, Resumption};
 use crate::vm::{Cx, Throw, error, iter};
@@ -192,18 +193,18 @@ fn this_generator(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
 /// Resumes generator `generator` and turns how it stopped into the result:
 /// `{ value, done: false }` at a `yield`, the delegate's result object at a
 /// `yield*`, `{ value, done: true }` on completion.
-fn drive(cx: &mut Cx<'_>, generator: ObjectId, resumption: Resumption) -> Result<Value, Throw> {
+fn drive(cx: &mut Cx<'_>, generator: ObjectId, resumption: Resumption) -> Result<Stepped, Throw> {
     let result = suspend::resume(cx, generator, resumption);
     if suspend::state(cx, generator) == suspend::YIELD {
         let value = result?;
         if yielded_star(cx, generator) {
-            return Ok(value);
+            return Ok(Stepped::Result(value));
         }
-        return iter::result_object(cx, value, false);
+        return Ok(Stepped::Value(value));
     }
     suspend::complete(cx, generator);
     let value = result?;
-    iter::result_object(cx, value, true)
+    Ok(Stepped::Done(value))
 }
 
 /// Whether the generator is suspended at a `yield*`.
@@ -219,11 +220,24 @@ fn yielded_star(cx: &Cx<'_>, generator: ObjectId) -> bool {
 pub(super) fn next(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let generator = this_generator(cx, &site)?;
     let value = site.arg(cx, 0);
+    advance(cx, generator, value)?.into_result(cx)
+}
+
+fn advance(cx: &mut Cx<'_>, generator: ObjectId, value: Value) -> Result<Stepped, Throw> {
     match suspend::state(cx, generator) {
-        suspend::COMPLETED => iter::result_object(cx, Value::UNDEFINED, true),
+        suspend::COMPLETED => Ok(Stepped::Done(Value::UNDEFINED)),
         suspend::START => drive(cx, generator, Resumption::Start),
         _ => drive(cx, generator, Resumption::Next(value)),
     }
+}
+
+/// `next()` of generator `generator` without the result object. The value is
+/// unrooted.
+pub(crate) fn step_generator(cx: &mut Cx<'_>, generator: ObjectId) -> Result<Stepped, Throw> {
+    if suspend::state(cx, generator) == suspend::EXECUTING {
+        return Err(error::type_error(cx, "cannot invoke a running generator"));
+    }
+    advance(cx, generator, Value::UNDEFINED)
 }
 
 /// `%GeneratorPrototype%.return(value)`.
@@ -235,7 +249,7 @@ pub(super) fn return_(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             suspend::complete(cx, generator);
             iter::result_object(cx, value, true)
         }
-        _ => drive(cx, generator, Resumption::Return(value)),
+        _ => drive(cx, generator, Resumption::Return(value))?.into_result(cx),
     }
 }
 
@@ -248,7 +262,7 @@ pub(super) fn throw(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             suspend::complete(cx, generator);
             Err(Throw(value))
         }
-        _ => drive(cx, generator, Resumption::Throw(value)),
+        _ => drive(cx, generator, Resumption::Throw(value))?.into_result(cx),
     }
 }
 

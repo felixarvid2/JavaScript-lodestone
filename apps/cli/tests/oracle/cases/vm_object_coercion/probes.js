@@ -538,7 +538,7 @@ const stackObject = {
     [Symbol.toPrimitive]: function convert() { throw new Error("coerce"); }
 };
 function frameNames(stack) {
-    return stack.trim().split("\n").slice(0, 3).map(line => {
+    return stack.split("\n").filter(line => /^\s*at /.test(line)).slice(0, 3).map(line => {
         const match = /^\s*at ([^(]+?)(?: \(|$)/.exec(line);
         return match ? match[1].trim() : "?";
     }).join(",");

@@ -1,14 +1,15 @@
 //! `ArrayBuffer`, `SharedArrayBuffer` and `DataView`. A buffer is an internal
 //! record (tags `ArrayBuffer`, `SharedArrayBuffer`) holding a [`Buffer`]; a
 //! `DataView` (tag `DataView`) holds the buffer in slot 0 and a byte [`View`].
-//! `Symbol.species` is not consulted: `slice` makes an intrinsic buffer.
+//! `slice` creates its result through `SpeciesConstructor`.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use super::bigint::to_index;
 use super::{
-    Native, accessor, getter, install_constructor, link_constructor, methods, to_string_tag,
+    Native, accessor, getter, install_constructor, link_constructor, methods, species,
+    to_string_tag,
 };
 use crate::heap::HeapError;
 use crate::heap::buffer::{Buffer, ElementKind, MAX_BUFFER_LENGTH, Store, View};
@@ -61,6 +62,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     let prototype = super::plain_object(cx, Some(object_prototype), 8)?;
     cx.set_intrinsic(Intrinsic::SharedArrayBufferPrototype, prototype);
     let constructor = install_constructor(cx, Native::SharedArrayBufferConstructor)?;
+    cx.set_intrinsic(Intrinsic::SharedArrayBuffer, constructor);
     accessor(
         cx,
         constructor,
@@ -314,7 +316,12 @@ pub(super) fn is_view(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 fn this_buffer(cx: &mut Cx<'_>, site: &CallSite, tag: InternalTag) -> Result<ObjectId, Throw> {
     let this = site.this(cx);
-    match this.as_object() {
+    buffer_of(cx, this, tag)
+}
+
+/// `value` as a buffer of the given kind.
+fn buffer_of(cx: &mut Cx<'_>, value: Value, tag: InternalTag) -> Result<ObjectId, Throw> {
+    match value.as_object() {
         Some(object) if cx.heap.internal_tag(object) == tag => Ok(object),
         _ => Err(error::object_expected(
             cx,
@@ -418,6 +425,16 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     }
     let len = typed::buffer(cx.heap, object).len();
     let (first, last) = range(cx, &site, len)?;
+    let constructor = species::constructor(
+        cx,
+        object,
+        Intrinsic::ArrayBufferPrototype,
+        Intrinsic::ArrayBuffer,
+        Intrinsic::ArrayBuffer,
+    )?;
+    if constructor != Value::object(cx.realm.intrinsic(Intrinsic::ArrayBuffer)) {
+        return slice_into(cx, object, constructor, first, last - first);
+    }
     // The conversions may already have written to or detached the source.
     // A still-static subrange can back an independent copy-on-write object.
     if let Some(bytes) = typed::buffer(cx.heap, object).static_bytes() {
@@ -433,6 +450,40 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let bytes = source.to_vec(first, available);
     typed::buffer_mut(cx.heap, result).write(0, &bytes);
     Ok(Value::object(result))
+}
+
+/// The rest of `ArrayBuffer.prototype.slice` with a species constructor.
+fn slice_into(
+    cx: &mut Cx<'_>,
+    source: ObjectId,
+    constructor: Value,
+    first: usize,
+    count: usize,
+) -> Result<Value, Throw> {
+    let length = [Value::number(count as f64)];
+    let result = crate::vm::construct(cx, constructor, &length, constructor)?;
+    cx.heap.roots().push(result);
+    let target = buffer_of(cx, result, InternalTag::ArrayBuffer)?;
+    if typed::buffer(cx.heap, target).detached {
+        return Err(error::type_error(cx, "ArrayBuffer is detached"));
+    }
+    if target == source {
+        return Err(error::type_error(cx, "cannot use identical ArrayBuffer"));
+    }
+    if typed::buffer(cx.heap, target).len() < count {
+        return Err(error::type_error(cx, "new ArrayBuffer is too small"));
+    }
+    let buffer = typed::buffer(cx.heap, source);
+    if buffer.detached {
+        return Err(error::type_error(cx, "ArrayBuffer is detached"));
+    }
+    // The source may have shrunk since its bounds were taken.
+    let available = buffer.len().saturating_sub(first).min(count);
+    if available > 0 {
+        let bytes = buffer.to_vec(first, available);
+        typed::write(cx, target, 0, &bytes)?;
+    }
+    Ok(result)
 }
 
 /// `ArrayBufferCopyAndDetach(O, newLength, preserveResizability)`.
@@ -531,11 +582,56 @@ pub(super) fn shared_slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
     let object = this_buffer(cx, &site, InternalTag::SharedArrayBuffer)?;
     let len = typed::buffer(cx.heap, object).len();
     let (first, last) = range(cx, &site, len)?;
+    let constructor = species::constructor(
+        cx,
+        object,
+        Intrinsic::SharedArrayBufferPrototype,
+        Intrinsic::SharedArrayBuffer,
+        Intrinsic::SharedArrayBuffer,
+    )?;
+    if constructor != Value::object(cx.realm.intrinsic(Intrinsic::SharedArrayBuffer)) {
+        return shared_slice_into(cx, object, constructor, first, last - first);
+    }
     let prototype = cx.realm.intrinsic(Intrinsic::SharedArrayBufferPrototype);
     let result = alloc_buffer(cx, prototype, last - first, None, true)?;
     let bytes = typed::buffer(cx.heap, object).to_vec(first, last - first);
     typed::buffer_mut(cx.heap, result).write(0, &bytes);
     Ok(Value::object(result))
+}
+
+/// The rest of `SharedArrayBuffer.prototype.slice` with a species
+/// constructor.
+fn shared_slice_into(
+    cx: &mut Cx<'_>,
+    source: ObjectId,
+    constructor: Value,
+    first: usize,
+    count: usize,
+) -> Result<Value, Throw> {
+    let length = [Value::number(count as f64)];
+    let result = crate::vm::construct(cx, constructor, &length, constructor)?;
+    cx.heap.roots().push(result);
+    let target = buffer_of(cx, result, InternalTag::SharedArrayBuffer)?;
+    let same_data = match (
+        &typed::buffer(cx.heap, source).store,
+        &typed::buffer(cx.heap, target).store,
+    ) {
+        (Store::Shared(source), Store::Shared(target)) => {
+            core::ptr::eq(&**source as *const _, &**target as *const _)
+        }
+        _ => source == target,
+    };
+    if same_data {
+        return Err(error::type_error(cx, "cannot use identical ArrayBuffer"));
+    }
+    if typed::buffer(cx.heap, target).len() < count {
+        return Err(error::type_error(cx, "new ArrayBuffer is too small"));
+    }
+    if count > 0 {
+        let bytes = typed::buffer(cx.heap, source).to_vec(first, count);
+        typed::write(cx, target, 0, &bytes)?;
+    }
+    Ok(result)
 }
 
 // ---- DataView ----
@@ -612,14 +708,11 @@ fn this_view(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
     }
 }
 
-/// The view's byte length, or a `TypeError` when it is out of bounds.
-fn view_length(cx: &mut Cx<'_>, object: ObjectId) -> Result<usize, Throw> {
-    let (view, store) = typed::view(cx.heap, object);
-    let buffer = typed::buffer(cx.heap, store);
-    match view.current_length(buffer.len(), buffer.detached, 1) {
-        Some(length) => Ok(length),
-        None => Err(error::type_error(cx, "ArrayBuffer is detached or resized")),
-    }
+/// The view's byte length; `None` when it is out of bounds.
+fn view_length(heap: &crate::heap::Heap, object: ObjectId) -> Option<usize> {
+    let (view, store) = typed::view(heap, object);
+    let buffer = typed::buffer(heap, store);
+    view.current_length(buffer.len(), buffer.detached, 1)
 }
 
 /// The `get`/`set` methods' `this` (QuickJS's `JS_GetOpaque2`).
@@ -636,16 +729,22 @@ pub(super) fn data_view_buffer(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
     Ok(cx.heap.internal_slot(object, 0))
 }
 
+/// `get DataView.prototype.byteLength`: +0 when the view is out of bounds
+/// (its buffer detached or shrunk), as for a typed array.
 pub(super) fn data_view_byte_length(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_view(cx, &site)?;
-    view_length(cx, object).map(|length| Value::number(length as f64))
+    let length = view_length(cx.heap, object).unwrap_or(0);
+    Ok(Value::number(length as f64))
 }
 
+/// `get DataView.prototype.byteOffset`, likewise.
 pub(super) fn data_view_byte_offset(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_view(cx, &site)?;
-    view_length(cx, object)?;
-    let (view, _) = typed::view(cx.heap, object);
-    Ok(Value::number(view.byte_offset as f64))
+    let offset = match view_length(cx.heap, object) {
+        Some(_) => typed::view(cx.heap, object).0.byte_offset,
+        None => 0,
+    };
+    Ok(Value::number(offset as f64))
 }
 
 /// `GetViewValue(view, requestIndex, isLittleEndian, type)`.
@@ -657,7 +756,9 @@ fn get_value(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
     let little = ops::to_boolean(cx.heap, little);
     let size = kind.size();
     // IsViewOutOfBounds, then the index against the view's length.
-    let length = view_length(cx, object)?;
+    let Some(length) = view_length(cx.heap, object) else {
+        return Err(error::type_error(cx, "ArrayBuffer is detached or resized"));
+    };
     if index + size as u64 > length as u64 {
         return Err(error::range_error(cx, "out of bound"));
     }
@@ -681,7 +782,9 @@ fn set_value(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
     let little = ops::to_boolean(cx.heap, little);
     let size = kind.size();
     // IsViewOutOfBounds, then the index against the view's length.
-    let length = view_length(cx, object)?;
+    let Some(length) = view_length(cx.heap, object) else {
+        return Err(error::type_error(cx, "ArrayBuffer is detached or resized"));
+    };
     if index + size as u64 > length as u64 {
         return Err(error::range_error(cx, "out of bound"));
     }

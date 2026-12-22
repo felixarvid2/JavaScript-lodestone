@@ -5,6 +5,7 @@ use super::bytecode::{
     ApplyKind, ArgumentsKind, DefineMethodKind, DynamicEnvironmentSource, EvalVariableSource,
     IteratorCallKind, PrivateNameSource,
 };
+use oxide_core::vm::module::ImportPhase;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StackEffect {
@@ -220,6 +221,8 @@ opcode_table! {
         /// SuperProperty Reference operands are consumed conceptually and the
         /// terminal throw occupies the expression's one-value stack shape.
         ThrowDeleteSuper = (3, 1), CALL, ctrl Throw;
+        /// Annex B: a call in sloppy code as an assignment target.
+        ThrowInvalidAssignment = (0, 0), CALL, ctrl Throw;
         Undefined = (0, 1), PURE;
         Null = (0, 1), PURE;
         PushFalse = (0, 1), PURE;
@@ -406,6 +409,10 @@ opcode_table! {
         /// QuickJS `OP_to_propkey`: observable `ToPropertyKey` while retaining a
         /// canonical Int/String/Symbol value on the VM stack.
         ToPropKey = (1, 1), CALL;
+        /// A template substitution with another after it: converted to a
+        /// string (only an object or a symbol can show it) before the next
+        /// one is evaluated.
+        ToTemplateString = (1, 1), CALL;
         /// QuickJS `OP_insert2`: `base value -> value base value`.
         Insert2 = (2, 3), PURE;
         /// QuickJS `OP_insert3`: `base key value -> value base key value`.
@@ -585,6 +592,8 @@ opcode_table! {
         /// QuickJS `OP_for_of_next`: retain the three-slot iterator record below
         /// `offset` intermediate operands and append `value`, `done`.
         ForOfNext(offset: u8) = (3, 5), CALL, state AdvanceIterator;
+        /// The step of an array pattern's elision on the record on top.
+        IteratorSkip = (0, 0), CALL;
         /// QuickJS `OP_for_await_of_next`: temporarily disable the async iterator
         /// unwind marker, call its cached `next` method without arguments, and
         /// append the raw result which the following [`Instruction::Await`] must
@@ -666,6 +675,19 @@ opcode_table! {
         /// resumes by replacing the retained slot with the resolution value;
         /// rejection is raised through the activation's ordinary unwind path.
         Await = (1, 1), CALL, ctrl Suspend, state ResumeAwait;
+        /// A new disposal record for a `using` scope.
+        DisposeScope = (0, 1), CALL;
+        /// `AddDisposableResource`: adds the value to the record above it,
+        /// keeping the value (`value, record -> value`); the flag is the
+        /// `async-dispose` hint.
+        DisposeUse(hint_async: bool) = (2, 1), CALL;
+        /// `DisposeResources` up to its next `Await`: the value to await and
+        /// whether there is one (`record -> value, more`). The throw
+        /// completion of a finished record is thrown.
+        DisposeNext = (1, 2), CALL;
+        /// Merges a throw into the record's completion
+        /// (`thrown, record ->`).
+        DisposeFail = (2, 0), CALL;
         /// Terminal TypeError used by `yield*` when the delegate has no `throw`
         /// method. A present `return` method has already been called for close.
         ThrowIteratorMissingThrow = (0, 0), CALL, ctrl Throw;
@@ -674,7 +696,7 @@ opcode_table! {
         /// (`specifier, options -> promise`). The compiler keeps this opcode behind
         /// its dynamic-import frontier until the runtime host implements the full
         /// Promise/job/module-cache protocol.
-        Import = (2, 1), CALL;
+        Import(phase: ImportPhase) = (2, 1), CALL;
         Call(argc: u16) = (*argc as usize + 1, 1), CALL;
         /// QuickJS `OP_eval`: a syntactic direct-eval call site. The runtime first
         /// compares the resolved callee with the executing realm's original

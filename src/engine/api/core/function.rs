@@ -203,9 +203,6 @@ pub(crate) fn host_body<Args>(
             Err(error) => Err(error_throw(&mut view, error)),
         };
         drop(view);
-        // Handles the closure dropped wait for nothing: a script that calls
-        // a host function many times keeps only one call's handles.
-        shared.drain_released(core);
         completion
     })
 }

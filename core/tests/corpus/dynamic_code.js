@@ -38,7 +38,7 @@ print('source', kept[1].toString().split('\n').join(' '));
 try {
   eval('\n\nnull.x' + 1);
 } catch (error) {
-  print('error', error.constructor.name, error.stack.split('\n')[0]);
+  print('error', error.constructor.name, error.stack.split('\n')[1]);
 }
 var classes = [];
 for (i = 0; i < 20; i++) {

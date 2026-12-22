@@ -77,9 +77,8 @@ fn errors_carry_the_thrown_value() {
         thrown(&context, result),
         "SyntaxError: unexpected token in expression: ';'\n    at f.js:1:9"
     );
-    // A dropped feature (`with`) is an early SyntaxError.
-    let result = context.eval("with ({}) {}");
-    assert!(thrown(&context, result).starts_with("SyntaxError: with statements are not supported"));
+    let result = context.eval("'use strict'; with ({}) {}");
+    assert!(thrown(&context, result).starts_with("SyntaxError: "));
 }
 
 #[test]
@@ -1438,7 +1437,7 @@ fn errors_cross_the_boundary_with_their_values() {
     let result = text(&result);
     assert!(
         result.starts_with(
-            "true|x is required|    at require_x (native)\n    at <eval> (caller.js:3"
+            "true|x is required|TypeError: x is required\n    at require_x (native)\n    at <eval> (caller.js:3"
         ),
         "{result}"
     );
@@ -2918,4 +2917,48 @@ mod array_slice_large {
              19670425 first last false"
         );
     }
+}
+
+#[test]
+fn a_call_as_an_assignment_target_throws_when_it_runs() {
+    let (_, context) = runtime();
+    let source = "var log = '';
+        function f() { log += 'f'; }
+        function rhs() { log += 'r'; }
+        for (const run of [() => { f() = rhs(); }, () => { f() += rhs(); }, () => { (f()) = 1; },
+                           () => { f()++; }, () => { --f(); }, () => { for (f() in {a: 1}) rhs(); },
+                           () => { for (f() of [1]) rhs(); }]) {
+            try { run(); } catch (e) { log += e instanceof ReferenceError ? '!' : '?'; }
+        }
+        log";
+    assert_eq!(
+        context.eval(source).unwrap(),
+        Value::String(JsString::from_static("f!f!f!f!f!f!f!"))
+    );
+    // Only a call, only in sloppy code, and not with a logical operator.
+    for source in [
+        "'use strict'; f() = 1",
+        "a && f() = 1",
+        "-f() = 1",
+        "new f() = 1",
+        "f() ||= 1",
+        "[f()] = []",
+        "f`` = 1",
+    ] {
+        assert!(context.compile(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn await_stays_reserved_in_nested_arrow_parameters() {
+    let (_, context) = runtime();
+    for source in [
+        "async (a = (b = await/r/g) => {}) => {}",
+        "async x => (a = (b = await/r/g) => {}) => {}",
+        "async function z() { (a = (b = await/r/g) => {}) => {} }",
+        "function z() { async (a = (b = await/r/g) => {}) => {} }",
+    ] {
+        assert!(context.compile(source).is_err(), "{source}");
+    }
+    assert!(context.compile("async (a = x => await) => {}").is_ok());
 }

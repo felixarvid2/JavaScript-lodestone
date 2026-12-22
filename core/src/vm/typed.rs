@@ -310,7 +310,7 @@ pub(crate) fn fast_get(
     index: u32,
 ) -> Option<Value> {
     let internal = fast_internal(objects, internals, object);
-    let InternalData::View(view) = internal.data else {
+    let InternalData::View(view) = &internal.data else {
         return None;
     };
     let InternalData::Buffer(store) =
@@ -319,33 +319,64 @@ pub(crate) fn fast_get(
         unreachable!("a buffer");
     };
     let bytes = store.owned_slice()?;
-    let size = view.kind.size();
-    let length = view.current_length(bytes.len(), store.detached, size)?;
-    if index as usize >= length {
+    let index = index as usize;
+    // A view of a buffer that never changes its length is in bounds until
+    // the buffer is detached, which leaves it no bytes.
+    if store.max.is_some() || index >= view.length? {
         return None;
     }
-    let at = view.byte_offset + index as usize * size;
-    let bytes = &bytes[at..at + size];
     Some(match view.kind {
-        ElementKind::Int8 => Value::int32(i32::from(bytes[0] as i8)),
-        ElementKind::Uint8 | ElementKind::Uint8Clamped => Value::int32(i32::from(bytes[0])),
-        ElementKind::Int16 => Value::int32(i32::from(i16::from_le_bytes([bytes[0], bytes[1]]))),
-        ElementKind::Uint16 => Value::int32(i32::from(u16::from_le_bytes([bytes[0], bytes[1]]))),
-        ElementKind::Int32 => {
-            Value::int32(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        ElementKind::Uint8 | ElementKind::Uint8Clamped => {
+            let [byte] = element(bytes, view, index)?;
+            Value::int32(i32::from(byte))
         }
-        ElementKind::Uint32 => number::number(f64::from(u32::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3],
-        ]))),
-        ElementKind::Float32 => Value::number(f64::from(f32::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3],
-        ]))),
-        ElementKind::Float64 => Value::number(f64::from_le_bytes(bytes.try_into().ok()?)),
-        ElementKind::Float16 => number::number(number::from_float16_bits(u16::from_le_bytes([
-            bytes[0], bytes[1],
-        ]))),
+        ElementKind::Int8 => {
+            Value::int32(i32::from(i8::from_le_bytes(element(bytes, view, index)?)))
+        }
+        ElementKind::Int16 => {
+            Value::int32(i32::from(i16::from_le_bytes(element(bytes, view, index)?)))
+        }
+        ElementKind::Uint16 => {
+            Value::int32(i32::from(u16::from_le_bytes(element(bytes, view, index)?)))
+        }
+        ElementKind::Int32 => Value::int32(i32::from_le_bytes(element(bytes, view, index)?)),
+        ElementKind::Uint32 => {
+            let value = u32::from_le_bytes(element(bytes, view, index)?);
+            match i32::try_from(value) {
+                Ok(int) => Value::int32(int),
+                Err(_) => Value::number(f64::from(value)),
+            }
+        }
+        ElementKind::Float32 => {
+            Value::number(f64::from(f32::from_le_bytes(element(bytes, view, index)?)))
+        }
+        ElementKind::Float64 => Value::number(f64::from_le_bytes(element(bytes, view, index)?)),
+        ElementKind::Float16 => number::number(number::from_float16_bits(u16::from_le_bytes(
+            element(bytes, view, index)?,
+        ))),
         ElementKind::BigInt64 | ElementKind::BigUint64 => return None,
     })
+}
+
+/// The `N` bytes of element `index` of a view with `N`-byte elements.
+#[inline(always)]
+fn element<const N: usize>(bytes: &[u8], view: &View, index: usize) -> Option<[u8; N]> {
+    bytes
+        .get(view.byte_offset + index * N..)?
+        .first_chunk()
+        .copied()
+}
+
+/// [`element`] for writing.
+#[inline(always)]
+fn element_mut<'a, const N: usize>(
+    bytes: &'a mut [u8],
+    view: &View,
+    index: usize,
+) -> Option<&'a mut [u8; N]> {
+    bytes
+        .get_mut(view.byte_offset + index * N..)?
+        .first_chunk_mut()
 }
 
 /// `a[i] = v` for a typed array, an int32 index and a number: whether it
@@ -365,9 +396,6 @@ pub(crate) fn fast_set(
     let InternalData::View(view) = internal.data else {
         return false;
     };
-    if view.kind.is_bigint() {
-        return false;
-    }
     let Some(store) = internal.slots[0].as_object() else {
         return false;
     };
@@ -376,40 +404,43 @@ pub(crate) fn fast_set(
     let InternalData::Buffer(buffer) = &mut internals.get_mut(header.payload).data else {
         unreachable!("a buffer");
     };
+    let index = index as usize;
+    if buffer.max.is_some() || view.length.is_none_or(|length| index >= length) {
+        return false;
+    }
     // Shared bytes need atomic writes. A borrowed asset needs the slow path
     // to check the index before it can allocate a private copy.
-    let detached = buffer.detached;
     let Some(bytes) = buffer.owned_slice_mut() else {
         return false;
     };
-    let size = view.kind.size();
-    let Some(length) = view.current_length(bytes.len(), detached, size) else {
-        // A write to an out-of-bounds view is dropped, after `ToNumber`,
-        // which a number needs none of.
-        return true;
-    };
-    if index as usize >= length {
-        return true;
-    }
-    let at = view.byte_offset + index as usize * size;
+    let int = || value.as_int32().unwrap_or_else(|| number::to_int32(number));
+    // A detached buffer has no bytes: the slow path drops the write.
     match view.kind {
         ElementKind::Uint8 | ElementKind::Int8 => {
-            bytes[at] = match value.as_int32() {
-                Some(int) => int as u8,
-                None => number::to_int32(number) as u8,
-            }
+            element_mut(bytes, &view, index).map(|at| *at = [int() as u8])
+        }
+        ElementKind::Uint8Clamped => {
+            let byte = match value.as_int32() {
+                Some(int) => int.clamp(0, 255) as u8,
+                None => uint8_clamp(number),
+            };
+            element_mut(bytes, &view, index).map(|at| *at = [byte])
+        }
+        ElementKind::Int16 | ElementKind::Uint16 => {
+            element_mut(bytes, &view, index).map(|at| *at = (int() as u16).to_le_bytes())
         }
         ElementKind::Int32 | ElementKind::Uint32 => {
-            let int = value.as_int32().unwrap_or_else(|| number::to_int32(number));
-            bytes[at..at + 4].copy_from_slice(&int.to_le_bytes());
+            element_mut(bytes, &view, index).map(|at| *at = int().to_le_bytes())
         }
-        ElementKind::Float64 => bytes[at..at + 8].copy_from_slice(&number.to_le_bytes()),
-        ElementKind::Float32 => bytes[at..at + 4].copy_from_slice(&(number as f32).to_le_bytes()),
-        kind => {
-            let mut out = [0u8; 8];
-            let size = encode_number(kind, number, &mut out);
-            bytes[at..at + size].copy_from_slice(&out[..size]);
+        ElementKind::Float32 => {
+            element_mut(bytes, &view, index).map(|at| *at = (number as f32).to_le_bytes())
         }
+        ElementKind::Float64 => {
+            element_mut(bytes, &view, index).map(|at| *at = number.to_le_bytes())
+        }
+        ElementKind::Float16 => element_mut(bytes, &view, index)
+            .map(|at| *at = number::to_float16_bits(number).to_le_bytes()),
+        ElementKind::BigInt64 | ElementKind::BigUint64 => None,
     }
-    true
+    .is_some()
 }

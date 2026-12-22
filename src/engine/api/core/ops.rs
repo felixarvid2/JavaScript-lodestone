@@ -5,8 +5,8 @@
 use std::any::Any;
 use std::rc::Rc;
 
-use oxide_core::heap::string::StringRepr;
-use oxide_core::{Intrinsic, NativeCx, RootMark};
+use oxide_core::heap::string::{StringRepr, UnitSlice};
+use oxide_core::{Intrinsic, NativeCx, RootMark, Rooted};
 
 use super::RuntimeError;
 use super::buffer::{TypedArrayKind, TypedArrayView};
@@ -18,8 +18,9 @@ use super::property::{
     AccessorValue, CompleteOrdinaryPropertyDescriptor, DescriptorField, Key,
     OrdinaryPropertyDescriptor, PropertyKey, WellKnownSymbol,
 };
-use super::runtime::{Preloaded, PromiseSnapshot, PromiseState, Shared, slot};
-use super::value::{CallableRef, ObjectRef, Slot, SymbolRef, Value};
+use super::runtime::{Preloaded, PromiseSnapshot, PromiseState, Shared};
+use super::trace::{Trace, Traced, trace_datum};
+use super::value::{CallableRef, ObjectRef, SymbolRef, Value};
 use crate::engine::api::error::{Error, NativeErrorKind};
 use crate::engine::compiler::CompileOptions;
 use crate::engine::value::JsString;
@@ -63,11 +64,13 @@ impl View<'_> {
             Kind::Bool => Value::Bool(value.as_bool().unwrap_or(false)),
             Kind::Int32 => Value::Int(value.as_int32().unwrap_or(0)),
             Kind::Number => Value::Float(value.as_f64().unwrap_or(f64::NAN)),
-            Kind::String => Value::String(match self.core.string_repr(value) {
-                Some(StringRepr::OneByte(units)) => JsString::try_from_latin1(units)?,
-                Some(StringRepr::TwoByte(units)) => JsString::try_from_utf16_slice(units)?,
-                None => JsString::from_static(""),
-            }),
+            Kind::String => {
+                Value::String(match self.core.string_repr(value).map(StringRepr::view) {
+                    Some(UnitSlice::OneByte(units)) => JsString::try_from_latin1(units)?,
+                    Some(UnitSlice::TwoByte(units)) => JsString::try_from_utf16_slice(units)?,
+                    None => JsString::from_static(""),
+                })
+            }
             Kind::BigInt => {
                 let decimal = self.core.bigint_decimal(value).unwrap_or_default();
                 Value::BigInt(
@@ -76,10 +79,10 @@ impl View<'_> {
                 )
             }
             Kind::Symbol => Value::Symbol(SymbolRef {
-                slot: slot(self.shared, self.core.hold(value), value),
+                root: self.core.root(value),
             }),
             Kind::Object => Value::Object(ObjectRef {
-                slot: slot(self.shared, self.core.hold(value), value),
+                root: self.core.root(value),
             }),
             _ => Value::Undefined,
         })
@@ -88,7 +91,7 @@ impl View<'_> {
     pub(crate) fn lift_object(&mut self, object: oxide_core::ObjectId) -> ObjectRef {
         let value = oxide_core::Value::object(object);
         ObjectRef {
-            slot: slot(self.shared, self.core.hold(value), value),
+            root: self.core.root(value),
         }
     }
 
@@ -124,8 +127,8 @@ impl View<'_> {
                 self.temp(value);
                 value
             }
-            Value::Symbol(symbol) => self.own(symbol.slot.as_ref())?,
-            Value::Object(object) => self.own(object.slot.as_ref())?,
+            Value::Symbol(symbol) => self.own(&symbol.root)?,
+            Value::Object(object) => self.own(&object.root)?,
         };
         Ok(lowered)
     }
@@ -135,10 +138,10 @@ impl View<'_> {
     }
 
     /// The value a handle of this runtime holds.
-    pub(crate) fn own(&self, slot: &Slot) -> JsResult<oxide_core::Value> {
-        if slot.of(self.shared) {
-            Ok(slot.value)
-        } else if slot.shared.strong_count() == 0 {
+    pub(crate) fn own(&self, root: &Rooted) -> JsResult<oxide_core::Value> {
+        if root.belongs_to(self.core.heap().handles()) {
+            Ok(root.value())
+        } else if root.is_orphan() {
             Err(RuntimeError::Invariant("a value of a dropped runtime"))
         } else {
             Err(RuntimeError::Invariant("a value of another runtime"))
@@ -146,7 +149,7 @@ impl View<'_> {
     }
 
     pub(crate) fn object(&self, object: &ObjectRef) -> JsResult<oxide_core::ObjectId> {
-        self.own(&object.slot)?
+        self.own(&object.root)?
             .as_object()
             .ok_or(RuntimeError::Invariant("an object reference"))
     }
@@ -177,7 +180,7 @@ impl View<'_> {
             }
             // The symbol's handle roots it.
             Key::Symbol(symbol) => {
-                let value = self.own(&symbol.slot)?;
+                let value = self.own(&symbol.root)?;
                 return self
                     .core
                     .key_from_symbol(value)
@@ -252,7 +255,7 @@ impl View<'_> {
                 Ok(Some(oxide_core::Value::UNDEFINED))
             }
             DescriptorField::Present(AccessorValue::Callable(function)) => {
-                view.own(&function.0.slot).map(Some)
+                view.own(&function.0.root).map(Some)
             }
         };
         Ok(oxide_core::PropertyDescriptor {
@@ -401,7 +404,7 @@ impl View<'_> {
         let debug_info = self.shared.debug_info.get();
         let lowered = {
             let mut compiler = self.core.compiler(transient);
-            compile_script(&mut compiler, source, filename, debug_info)
+            compile_script(&mut compiler, source, filename, debug_info, true)
         };
         match lowered {
             Ok(lowered) => Ok(FunctionBytecodeRef::new(
@@ -416,13 +419,7 @@ impl View<'_> {
             Err(ScriptCompileError::Front(error)) => {
                 Err(self.throw_compile_error(&error, source, filename))
             }
-            Err(ScriptCompileError::Lower(error)) => match error {
-                crate::engine::compiler::register::LowerError::Syntax(message) => {
-                    let error = Error::new(crate::engine::api::error::ErrorKind::Syntax, message);
-                    Err(self.throw_compile_error(&error, source, filename))
-                }
-                other => Err(other.into()),
-            },
+            Err(ScriptCompileError::Lower(error)) => Err(error.into()),
         }
     }
 
@@ -748,7 +745,7 @@ impl View<'_> {
     }
 
     pub(crate) fn as_callable(&mut self, object: &ObjectRef) -> JsResult<Option<CallableRef>> {
-        let value = self.own(&object.slot)?;
+        let value = self.own(&object.root)?;
         Ok(self
             .core
             .is_callable(value)
@@ -756,18 +753,18 @@ impl View<'_> {
     }
 
     pub(crate) fn is_constructor(&mut self, object: &ObjectRef) -> JsResult<bool> {
-        let value = self.own(&object.slot)?;
+        let value = self.own(&object.root)?;
         Ok(self.core.is_constructor(value))
     }
 
     pub(crate) fn is_array_object(&mut self, object: &ObjectRef) -> JsResult<bool> {
-        let value = self.own(&object.slot)?;
+        let value = self.own(&object.root)?;
         let result = self.core.is_array(value);
         self.complete_with(result)
     }
 
     pub(crate) fn is_error_object(&mut self, object: &ObjectRef) -> JsResult<bool> {
-        let value = self.own(&object.slot)?;
+        let value = self.own(&object.root)?;
         Ok(self.core.is_error(value))
     }
 
@@ -823,7 +820,7 @@ impl View<'_> {
     }
 
     pub(crate) fn symbol_description(&mut self, symbol: &SymbolRef) -> JsResult<Option<JsString>> {
-        let value = self.own(&symbol.slot)?;
+        let value = self.own(&symbol.root)?;
         self.core
             .symbol_description(value)
             .map(JsString::try_from_utf16)
@@ -1138,6 +1135,46 @@ impl View<'_> {
             .host_data(id)
             .and_then(|data: Rc<dyn Any>| data.downcast::<T>().ok()))
     }
+
+    pub(crate) fn new_traced_object<T: Trace + 'static>(
+        &mut self,
+        value: T,
+        prototype: Option<&ObjectRef>,
+    ) -> JsResult<ObjectRef> {
+        let prototype = prototype.map(|p| self.object(p)).transpose()?;
+        let object = self
+            .core
+            .new_traced_object(prototype, Rc::new(value), trace_datum::<T>)?;
+        Ok(self.lift_object(object))
+    }
+
+    pub(crate) fn new_traced<T: Trace + 'static>(&mut self, value: T) -> JsResult<Traced<T>> {
+        let data = Rc::new(value);
+        let object = self
+            .core
+            .new_traced_object(None, data.clone(), trace_datum::<T>)?;
+        Ok(Traced {
+            data,
+            object,
+            handles: Rc::clone(self.core.heap().handles()),
+        })
+    }
+
+    pub(crate) fn traced_data<T: Trace + 'static>(
+        &mut self,
+        object: &ObjectRef,
+    ) -> JsResult<Option<Traced<T>>> {
+        let id = self.object(object)?;
+        Ok(self
+            .core
+            .traced_data(id)
+            .and_then(|data: Rc<dyn Any>| data.downcast::<T>().ok())
+            .map(|data| Traced {
+                data,
+                object: id,
+                handles: Rc::clone(self.core.heap().handles()),
+            }))
+    }
 }
 
 fn typed_array_constructor(kind: TypedArrayKind) -> Intrinsic {
@@ -1190,7 +1227,7 @@ macro_rules! js_ops {
             $(
                 $(#[$doc])*
                 pub fn $name $(<$($generic)*>)? (&self $(, $arg: $ty)*) -> $ret {
-                    let mut entry = self.runtime.enter()?;
+                    let mut entry = self.enter()?;
                     entry.view().$name($($arg),*)
                 }
             )*
@@ -1250,7 +1287,7 @@ macro_rules! js_ops {
 impl Context {
     /// [`Js::throw_error`].
     pub fn throw_error(&self, kind: NativeErrorKind, message: &str) -> RuntimeError {
-        match self.runtime.enter() {
+        match self.enter() {
             Ok(mut entry) => entry.view().throw_error(kind, message),
             Err(error) => error,
         }
@@ -1442,4 +1479,12 @@ js_ops! {
     /// The value a host object holds; `None` for an ordinary object or a
     /// value of another type.
     fn host_data[T: 'static](&mut self, object: &ObjectRef) -> JsResult<Option<Rc<T>>>;
+    /// [`Js::new_host_object`] whose value names what it owns, so the
+    /// collector frees cycles through it.
+    fn new_traced_object[T: Trace + 'static](&mut self, value: T, prototype: Option<&ObjectRef>) -> JsResult<ObjectRef>;
+    /// `value`, shared by Rust owners and collected with its cycles.
+    fn new_traced[T: Trace + 'static](&mut self, value: T) -> JsResult<Traced<T>>;
+    /// The value of an object made by [`Js::new_traced_object`], as another
+    /// owner of it: the object lives as long as the result does.
+    fn traced_data[T: Trace + 'static](&mut self, object: &ObjectRef) -> JsResult<Option<Traced<T>>>;
 }

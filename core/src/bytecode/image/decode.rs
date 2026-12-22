@@ -5,9 +5,10 @@ use super::{
     Reader, Text, VERSION, text_ref, wire, wire_atom,
 };
 use crate::bytecode::{
-    Capture, CodeStore, CodeUnit, CodeUnitId, Format, Handler, Insn, Instructions, Opcode,
-    SourcePosition, UnitMetadata, flags,
+    Capture, CodeStore, CodeUnit, CodeUnitId, EvalEnvironment, Format, Handler, Insn, Instructions,
+    Opcode, SourcePosition, UnitMetadata, flags,
 };
+use crate::embed::{CodeView, NativeCx};
 use crate::heap::atom::KEY_INDEX_LIMIT;
 use crate::vm::compile::Compiler;
 use crate::{
@@ -83,6 +84,7 @@ impl<'a> ScriptImage<'a> {
         // becomes the runtime's store on a fresh load.
         let mut code = CodeStore {
             units: reserved(count).map_err(|_| ImageError::Allocation)?,
+            ..CodeStore::default()
         };
         let mut pools = reserved(count).map_err(|_| ImageError::Allocation)?;
         let mut has_parent = reserved(count).map_err(|_| ImageError::Allocation)?;
@@ -136,50 +138,61 @@ impl<'a> ScriptImage<'a> {
 
     /// Install the verified script. Run the unrooted result or hold it before
     /// allocating again. A failed load publishes no units or cache sites.
-    pub fn instantiate(mut self, runtime: &mut Runtime) -> Result<ObjectId, HeapError> {
-        let base = runtime.code.len();
+    pub fn instantiate(self, runtime: &mut Runtime) -> Result<ObjectId, HeapError> {
+        self.install(&mut runtime.native_cx())
+    }
+
+    /// [`ScriptImage::instantiate`], also inside a host function: the loop
+    /// then borrows the code store, and the units go where they do not move
+    /// the running ones.
+    pub fn install(mut self, cx: &mut NativeCx<'_>) -> Result<ObjectId, HeapError> {
         let count = self.code.len();
-        if base
+        let (stored, first) = match &cx.code {
+            CodeView::Owned(code) => (code.units.len(), 0),
+            CodeView::Shared(code) => (code.late_len(), crate::bytecode::LATE),
+        };
+        if stored
             .checked_add(count)
-            .is_none_or(|end| end > crate::bytecode::DYNAMIC as usize)
+            .is_none_or(|end| end > crate::bytecode::LATE as usize)
         {
             return Err(HeapError::OutOfMemory);
         }
+        let base = first | stored as u32;
 
         // Use Hold, not Pin, while allocation can still fail. Every new atom
         // and constant is reachable during staging. None becomes permanent
         // if the heap refuses even the final bytecode or cache allocation.
-        let defer_caches = runtime.realm.lazy_image_caches;
-        let mut compiler = runtime.transient_compiler();
+        let defer_caches = cx.realm.lazy_image_caches;
+        let mut compiler = cx.compiler(true);
         let mark = compiler.heap_mut().roots().mark();
-        let result = self.stage(&mut compiler, base as u32, defer_caches);
+        let result = self.stage(&mut compiler, base, defer_caches);
         compiler.heap_mut().roots().truncate(mark);
         drop(compiler);
-        runtime.heap.finish_installation();
+        cx.heap.finish_installation();
         let (function, atoms) = result?;
 
         // Only static IDs are referenced. No safepoint or guest call may
         // intervene between releasing the temporary roots and publication.
-        if base != 0 {
-            runtime
-                .code
-                .units
+        if let CodeView::Owned(code) = &mut cx.code
+            && stored != 0
+        {
+            code.units
                 .try_reserve(count)
                 .map_err(|_| HeapError::OutOfMemory)?;
         }
         for &key in &atoms[..self.key_count] {
-            runtime.heap.pin_atom(key);
+            cx.heap.pin_atom(key);
         }
         link_keys(&mut self.code, atoms, self.key_count);
         if !defer_caches {
             for stored in &self.code.units {
-                runtime.heap.ics.reserve(&stored.unit, false);
+                cx.heap.ics.reserve(&stored.unit, false);
             }
         }
-        if base == 0 {
-            runtime.code = self.code;
-        } else {
-            runtime.code.units.append(&mut self.code.units);
+        match &mut cx.code {
+            CodeView::Owned(code) if code.is_empty() => **code = self.code,
+            CodeView::Owned(code) => code.units.append(&mut self.code.units),
+            CodeView::Shared(code) => code.append_late(self.code.units),
         }
         Ok(function)
     }
@@ -301,6 +314,15 @@ fn reserved<T>(count: usize) -> Result<Vec<T>, HeapError> {
     v.try_reserve_exact(count)
         .map_err(|_| HeapError::OutOfMemory)?;
     Ok(v)
+}
+
+impl NativeCx<'_> {
+    /// [`Runtime::load_image`], also inside a host function.
+    pub fn load_image(&mut self, bytes: &[u8]) -> Result<ObjectId, LoadError> {
+        ScriptImage::decode(bytes)?
+            .install(self)
+            .map_err(LoadError::Heap)
+    }
 }
 
 impl Runtime {
@@ -467,7 +489,7 @@ fn read_unit(
     let line = reader.u32()?;
     let column = reader.u32()?;
     let source = reader.blob()?;
-    let source = (!source.is_empty()).then(|| Box::from(source));
+    let source = (!source.is_empty()).then(|| crate::bytecode::SourceSlice::from(source));
 
     let code = stream.read(reader, keys)?;
     if ic_count as usize > code.len() || flags & !((flags::EVAL << 1) - 1) != 0 {
@@ -482,17 +504,7 @@ fn read_unit(
         })
     })?;
     let children = reader.list(4, |reader| Ok(CodeUnitId(reader.u32()?)))?;
-    let captures = reader.list(3, |reader| {
-        let tag = reader.u8()?;
-        let index = reader.u16()?;
-        match tag {
-            0 if index == 0 => Ok(Capture::None),
-            1 => Ok(Capture::Register(index)),
-            2 => Ok(Capture::Outer(index)),
-            3 => Ok(Capture::Slot(index)),
-            _ => Err(ImageError::Malformed),
-        }
-    })?;
+    let captures = read_captures(reader)?;
     let (mut pc, mut next_line, mut next_column) = (0u32, line, column);
     let positions = reader.list(3, |reader| {
         pc = pc
@@ -506,14 +518,12 @@ fn read_unit(
             column: next_column,
         })
     })?;
-    let direct_eval_sites = reader.list(4, Reader::u32)?;
-    if !direct_eval_sites.is_sorted()
-        || direct_eval_sites
-            .last()
-            .is_some_and(|&pc| pc as usize >= code.len())
-    {
-        return Err(ImageError::Malformed);
-    }
+    let eval_environments = reader.list(8, |reader| {
+        Ok(EvalEnvironment {
+            captures: read_captures(reader)?.into(),
+            descriptor: reader.blob()?.into(),
+        })
+    })?;
     let constants = reader.list(1, |reader| read_constant(reader, strings))?;
     let unit = CodeUnit {
         code,
@@ -539,14 +549,29 @@ fn read_unit(
             positions: positions.into(),
             definition: (line != 0 || column != 0).then_some((line, column)),
             source,
-            direct_eval_sites: direct_eval_sites.into(),
+            eval_environments: eval_environments.into(),
             atoms: Box::new([]),
+            lazy: None,
         }
         .into_optional(),
     };
     Ok(ImageUnit {
         code: unit,
         constants,
+    })
+}
+
+fn read_captures(reader: &mut Reader<'_>) -> Result<Vec<Capture>, ImageError> {
+    reader.list(3, |reader| {
+        let tag = reader.u8()?;
+        let index = reader.u16()?;
+        match tag {
+            0 if index == 0 => Ok(Capture::None),
+            1 => Ok(Capture::Register(index)),
+            2 => Ok(Capture::Outer(index)),
+            3 => Ok(Capture::Slot(index)),
+            _ => Err(ImageError::Malformed),
+        }
     })
 }
 
@@ -563,10 +588,6 @@ fn check_operands(image: &ImageUnit) -> Result<(), ImageError> {
             && (unit.parameter_count != 0
                 || unit.has(flags::GENERATOR | flags::ASYNC | flags::CONSTRUCTOR)))
         || (unit.spill_register == crate::bytecode::NO_SPILL && unit.spill_slots != 0)
-        || unit
-            .direct_eval_sites()
-            .iter()
-            .any(|&pc| unit.code[pc as usize].op != Opcode::Call)
     {
         return Err(ImageError::Malformed);
     }

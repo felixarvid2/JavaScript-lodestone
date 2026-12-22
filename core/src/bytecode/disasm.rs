@@ -83,6 +83,20 @@ pub fn operands(
         Format::ABJump => format!("{}, {}, {}", r(insn.a), r(insn.b), target(insn.imm)),
         Format::AShortJump => format!("{}, {}, {}", r(insn.a), insn.short(), target(insn.imm)),
         Format::AWide => format!("{}, {}", r(insn.a), register_name(unit, insn.imm)),
+        Format::DirectEval => {
+            let spread = if insn.imm & super::opcode::EVAL_SPREAD != 0 {
+                ", spread"
+            } else {
+                ""
+            };
+            format!(
+                "{}, {}, {}, env{}{spread}",
+                r(insn.a),
+                r(insn.b),
+                insn.c,
+                insn.imm & !super::opcode::EVAL_SPREAD
+            )
+        }
     };
     match insn.site() {
         Some(site) => format!("{text}, ic{site}"),

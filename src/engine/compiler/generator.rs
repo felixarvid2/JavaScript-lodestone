@@ -201,12 +201,23 @@ impl<'source> Parser<'source> {
         let return_not_done = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
         self.patch_jump(return_not_done, yield_target)?;
         self.emit_instruction(Instruction::GetField(value))?;
-        let return_value = self.current_ir().ops.len();
-        self.patch_jump(missing_return, return_value)?;
+        if asynchronous {
+            // Only a delegate without `return` leaves the value to be awaited
+            // once more; the finished result's value returns as it is.
+            let found = self.emit_instruction(Instruction::Goto(u32::MAX))?;
+            let missing_target = self.current_ir().ops.len();
+            self.patch_jump(missing_return, missing_target)?;
+            self.emit_instruction_at(Instruction::Await, yield_offset)?;
+            let return_value = self.current_ir().ops.len();
+            self.patch_jump(found, return_value)?;
+        } else {
+            let return_value = self.current_ir().ops.len();
+            self.patch_jump(missing_return, return_value)?;
+        }
         for _ in 0..3 {
             self.emit_instruction(Instruction::Nip)?;
         }
-        self.emit_return_completion(yield_span, true)?;
+        self.emit_return_completion(yield_span, false)?;
 
         self.current_ir_mut().context.stack_depth = base_depth + 4;
         let throw_target = self.current_ir().ops.len();

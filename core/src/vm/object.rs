@@ -24,7 +24,7 @@ use alloc::{format, string::ToString, vec::Vec};
 use super::arguments;
 use super::error::{self, ErrorKind};
 use super::ops;
-use super::property::{self, length_value};
+use super::property::{self, Lookup, length_value};
 use super::proxy;
 use super::{Cx, Throw, module, typed};
 use crate::heap::atom::{KeyKind, PropertyKey};
@@ -205,13 +205,16 @@ pub(crate) fn get_own_attributes(
                 .map(|value| Descriptor::data(value, true, true, true))),
             None => Ok(ordinary_get_own(cx, object, key)),
         },
-        ObjectKind::ModuleNamespace => match module::namespace_position(cx, object, key) {
-            Some(position) => {
-                let value = module::namespace_value(cx, object, position)?;
-                Ok(Some(Descriptor::data(value, true, true, false)))
+        ObjectKind::ModuleNamespace => {
+            module::touch_namespace(cx, object, key)?;
+            match module::namespace_position(cx, object, key) {
+                Some(position) => {
+                    let value = module::namespace_value(cx, object, position)?;
+                    Ok(Some(Descriptor::data(value, true, true, false)))
+                }
+                None => Ok(ordinary_get_own(cx, object, key)),
             }
-            None => Ok(ordinary_get_own(cx, object, key)),
-        },
+        }
         _ => Ok(ordinary_get_own(cx, object, key)),
     }
 }
@@ -551,6 +554,8 @@ fn store(
             // An index property outside the element range: the object goes
             // sparse, so the element fast paths never miss a named index.
             if !sparse && heap.object_kind(object).has_elements() {
+                // An index past 2^31 is an atom, perhaps a fresh one.
+                heap.roots().push(key.to_value());
                 heap.make_sparse(object)?;
             }
         }
@@ -797,7 +802,11 @@ pub(crate) fn has_property(
     object: ObjectId,
     key: PropertyKey,
 ) -> Result<bool, Throw> {
-    let mut current = object;
+    let mut current = match property::lookup(cx.heap, &cx.realm.names, object, key) {
+        Lookup::Hit(_) => return Ok(true),
+        Lookup::Miss => return Ok(false),
+        Lookup::Exotic(holder) => holder,
+    };
     loop {
         materialize_for(cx, current, key)?;
         match cx.heap.object_kind(current) {
@@ -813,6 +822,7 @@ pub(crate) fn has_property(
                 }
             }
             ObjectKind::ModuleNamespace => {
+                module::touch_namespace(cx, current, key)?;
                 if module::namespace_position(cx, current, key).is_some() {
                     return Ok(true);
                 }
@@ -836,7 +846,11 @@ pub(crate) fn get(
     key: PropertyKey,
     receiver: Value,
 ) -> Result<Value, Throw> {
-    let mut current = object;
+    let mut current = match property::lookup(cx.heap, &cx.realm.names, object, key) {
+        Lookup::Hit(found) => return property::value_of(cx, Some(found), receiver),
+        Lookup::Miss => return Ok(Value::UNDEFINED),
+        Lookup::Exotic(holder) => holder,
+    };
     loop {
         materialize_value(cx, current, key)?;
         let descriptor = match cx.heap.object_kind(current) {
@@ -851,10 +865,13 @@ pub(crate) fn get(
                 }
                 None => ordinary_get_own(cx, current, key),
             },
-            ObjectKind::ModuleNamespace => match module::namespace_position(cx, current, key) {
-                Some(position) => return module::namespace_value(cx, current, position),
-                None => ordinary_get_own(cx, current, key),
-            },
+            ObjectKind::ModuleNamespace => {
+                module::touch_namespace(cx, current, key)?;
+                match module::namespace_position(cx, current, key) {
+                    Some(position) => return module::namespace_value(cx, current, position),
+                    None => ordinary_get_own(cx, current, key),
+                }
+            }
             _ => ordinary_get_own(cx, current, key),
         };
         if let Some(descriptor) = descriptor {
@@ -884,6 +901,17 @@ pub(crate) fn set(
     value: Value,
     receiver: Value,
 ) -> Result<bool, Throw> {
+    if receiver == Value::object(object)
+        && cx.heap.object_kind(object) == ObjectKind::Ordinary
+        && !matches!(key.kind(), KeyKind::Index(_))
+        && let Some((slot, flags)) = cx.heap.lookup_own(object, key)
+        && flags.has(PropertyFlags::WRITABLE)
+        && !flags.has(PropertyFlags::ACCESSOR)
+        && !flags.has(PropertyFlags::AUTOINIT)
+    {
+        cx.heap.set_slot(object, slot, value);
+        return Ok(true);
+    }
     let mut current = object;
     let own = loop {
         materialize_for(cx, current, key)?;
@@ -967,6 +995,7 @@ pub(crate) fn delete(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Res
             }
         }
         ObjectKind::ModuleNamespace => {
+            module::touch_namespace(cx, object, key)?;
             if module::namespace_position(cx, object, key).is_some() {
                 return Ok(false);
             }
@@ -1066,19 +1095,22 @@ pub(crate) fn own_property_keys(
                 .as_string()
                 .expect("a string");
             let length = cx.heap.string_len(string) as u32;
-            let mut keys: Vec<PropertyKey> = (0..length).filter_map(PropertyKey::index).collect();
+            let mut keys = index_keys_room(cx, object, length)?;
+            keys.extend((0..length).filter_map(PropertyKey::index));
             keys.extend(ordinary_own_keys(cx, object));
             keys
         }
         ObjectKind::ModuleNamespace => {
+            module::evaluate_deferred(cx, object)?;
             let mut keys = module::namespace_keys(cx, object).to_vec();
             keys.extend(ordinary_own_keys(cx, object));
             keys
         }
         ObjectKind::TypedArray => {
             let length = typed::length(cx.heap, object).unwrap_or(0) as u32;
-            let mut keys = Vec::with_capacity(length as usize);
+            let mut keys = index_keys_room(cx, object, length)?;
             for index in 0..length {
+                error::tick(cx)?;
                 keys.push(index_key(cx, index)?);
             }
             keys.extend(ordinary_own_keys(cx, object));
@@ -1087,6 +1119,18 @@ pub(crate) fn own_property_keys(
         _ => ordinary_own_keys(cx, object),
     };
     root_keys(cx, &keys);
+    Ok(keys)
+}
+
+/// Room for the `length` index keys of an exotic object, whose count its
+/// own storage does not bound the list by.
+fn index_keys_room(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    length: u32,
+) -> Result<Vec<PropertyKey>, Throw> {
+    let mut keys = Vec::new();
+    error::reserve(cx, &mut keys, length as usize, &[Value::object(object)])?;
     Ok(keys)
 }
 
@@ -1605,14 +1649,14 @@ pub(crate) fn prototype_from_constructor(
         if let Some(prototype) = prototype.as_object() {
             return Ok(prototype);
         }
-        function_realm(cx, constructor)?;
+        let realm = function_realm(cx, constructor)?;
+        return Ok(cx.intrinsic_of(realm, default));
     }
     Ok(cx.realm.intrinsic(default))
 }
 
-/// `GetFunctionRealm`: one realm, so only its revoked-proxy `TypeError`
-/// is observable.
-fn function_realm(cx: &mut Cx<'_>, mut function: ObjectId) -> Result<(), Throw> {
+/// `GetFunctionRealm`.
+pub(crate) fn function_realm(cx: &mut Cx<'_>, mut function: ObjectId) -> Result<u32, Throw> {
     loop {
         match cx.heap.object_kind(function) {
             ObjectKind::Proxy => {
@@ -1624,7 +1668,8 @@ fn function_realm(cx: &mut Cx<'_>, mut function: ObjectId) -> Result<(), Throw> 
             ObjectKind::BoundFunction => {
                 function = cx.heap.internal_slot(function, 0).as_object().unwrap();
             }
-            _ => return Ok(()),
+            ObjectKind::Function => return Ok(cx.heap.function_record(function).realm),
+            _ => return Ok(cx.heap.realm),
         }
     }
 }
@@ -1654,6 +1699,8 @@ pub(crate) fn ordinary_has_instance(
         ));
     };
     loop {
+        // A proxy in the chain can make it endless: stay interruptible.
+        error::tick(cx)?;
         let next = get_prototype_of(cx, object)?;
         match next.as_object() {
             None => return Ok(false),
@@ -1923,6 +1970,7 @@ pub(crate) fn enumerable_own_keys(
 ) -> Result<Vec<PropertyKey>, Throw> {
     let mut keys = Vec::new();
     for key in own_property_keys(cx, object)? {
+        error::tick(cx)?;
         if matches!(key.kind(), KeyKind::Symbol(_)) {
             continue;
         }
@@ -1949,6 +1997,7 @@ pub(crate) fn copy_own_enumerable(
     mut store: impl FnMut(&mut Cx<'_>, PropertyKey, Value) -> Result<(), Throw>,
 ) -> Result<(), Throw> {
     for key in own_property_keys(cx, from)? {
+        error::tick(cx)?;
         if excluded.contains(&key) {
             continue;
         }
@@ -1983,11 +2032,6 @@ pub(crate) fn copy_data_properties(
     cx.heap.roots().truncate(mark);
     result
 }
-
-/// `SpeciesConstructor` is not ported (`Symbol.species` is dropped): the
-/// intrinsic constructor is used.
-#[allow(dead_code)]
-pub(crate) const SPECIES_DROPPED: () = ();
 
 /// An `InternalError` for a construct the core does not support.
 #[cold]

@@ -176,7 +176,6 @@ async function loopControlAndClosePrecedence() {
         return source;
     }
 
-    var settle;
     var normal = make("normal", 1, function () {
         record("normal:call-return:" + arguments.length);
         return Promise.resolve({}).then(function () {
@@ -200,7 +199,10 @@ async function loopControlAndClosePrecedence() {
     var breaking = make("break", 2, function () {
         record("break:call-return:" + arguments.length);
         return new Promise(function (resolve) {
-            settle = resolve;
+            Promise.resolve().then(function () {
+                record("break:tick");
+                resolve({});
+            });
         });
     });
     for await (var breakValue of breaking) {
@@ -208,11 +210,6 @@ async function loopControlAndClosePrecedence() {
         break;
     }
     record("break:after");
-    Promise.resolve().then(function () {
-        record("break:tick");
-    });
-    await Promise.resolve();
-    settle({});
     await Promise.resolve();
     record("break:settled");
 
@@ -343,8 +340,12 @@ async function asyncGeneratorReturnClose() {
     await Promise.resolve();
     record("generator:before-close-resolve");
     resolveClose(1);
-    var result = await returned;
-    record("generator:result:" + result.value + ":" + result.done);
+    try {
+        var result = await returned;
+        record("generator:result:" + result.value + ":" + result.done);
+    } catch (error) {
+        record("generator:close-result:" + error.name);
+    }
 }
 
 async function asyncGeneratorQueuedReturnDuringNext() {
@@ -396,7 +397,6 @@ async function asyncGeneratorQueuedReturnDuringNext() {
 }
 
 async function asyncFunctionReturnClose() {
-    var resolveClose;
     var source = {};
     source[Symbol.asyncIterator] = function () {
         return {
@@ -406,7 +406,10 @@ async function asyncFunctionReturnClose() {
             return: function () {
                 record("function-return:call-close");
                 return new Promise(function (resolve) {
-                    resolveClose = resolve;
+                    Promise.resolve().then(function () {
+                        record("function-return:tick");
+                        resolve({});
+                    });
                 });
             }
         };
@@ -419,7 +422,6 @@ async function asyncFunctionReturnClose() {
     var promise = sample();
     var result = await promise;
     record("function-return:result:" + result);
-    resolveClose({});
     await Promise.resolve();
     record("function-return:close-settled");
 }

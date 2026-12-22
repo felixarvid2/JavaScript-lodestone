@@ -468,7 +468,11 @@ impl<'source> Parser<'source> {
             };
             function.parameter_default_sources.push(source);
         }
-        if !has_initializer && function.defined_argument_count == usize::from(argument) {
+        // A rest pattern is not counted in the function's `length`.
+        if !has_initializer
+            && function.rest_pattern_start != Some(argument)
+            && function.defined_argument_count == usize::from(argument)
+        {
             function.defined_argument_count = function
                 .defined_argument_count
                 .checked_add(1)

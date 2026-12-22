@@ -81,3 +81,5 @@ if(false)function maskedNestedConstWrite(){};const maskedNestedConstWrite=1;(fun
 (function(){with(Function)function directWith(){}})()
 // case: with containing an if would reopen Annex B once with is implemented
 Function.withNested=7;with(Function)if(true)function withNested(){return 13};withNested()+'|'+Function.withNested
+// case: the second of two same-name if arms is bound outside
+(function(){if(false)function arm(){return 1}else function arm(){return 2};return typeof arm+'|'+(arm&&arm())})()
