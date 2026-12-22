@@ -54,7 +54,7 @@ name = "main_thread_stack_probe"
 harness = false
 
 [workspace]
-members = ["adapters/native", "adapters/web", ".", "apps/cli", "apps/cli-rt", "apps/qjsc", "apps/web", "conformance/test262", "core", "regexp"]
+members = ["adapters/native", "adapters/web", ".", "apps/cli", "apps/cli-rt", "apps/qjsc", "apps/web", "conformance/test262", "core", "lodestone/conformance", "regexp"]
 default-members = [".", "apps/cli"]
 resolver = "3"
 

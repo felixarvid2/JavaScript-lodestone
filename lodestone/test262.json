@@ -1,0 +1,455 @@
+{
+  "aborts": [
+    "test/staging/sm/String/replace-math.js sloppy CRASH",
+    "test/staging/sm/String/replace-math.js strict CRASH"
+  ],
+  "files": 54110,
+  "groups": {
+    "annexB/built-ins": {
+      "FAIL": 70,
+      "PASS": 388
+    },
+    "annexB/language": {
+      "FAIL": 59,
+      "PASS": 836
+    },
+    "built-ins/AbstractModuleSource": {
+      "FAIL": 8
+    },
+    "built-ins/AggregateError": {
+      "FAIL": 2,
+      "PASS": 48
+    },
+    "built-ins/Array": {
+      "FAIL": 356,
+      "PASS": 5783
+    },
+    "built-ins/ArrayBuffer": {
+      "FAIL": 94,
+      "PASS": 350
+    },
+    "built-ins/ArrayIteratorPrototype": {
+      "FAIL": 2,
+      "PASS": 46
+    },
+    "built-ins/AsyncDisposableStack": {
+      "FAIL": 208
+    },
+    "built-ins/AsyncFromSyncIteratorPrototype": {
+      "PASS": 76
+    },
+    "built-ins/AsyncFunction": {
+      "FAIL": 2,
+      "PASS": 34
+    },
+    "built-ins/AsyncGeneratorFunction": {
+      "FAIL": 4,
+      "PASS": 42
+    },
+    "built-ins/AsyncGeneratorPrototype": {
+      "PASS": 96
+    },
+    "built-ins/AsyncIteratorPrototype": {
+      "FAIL": 18,
+      "PASS": 8
+    },
+    "built-ins/Atomics": {
+      "FAIL": 352,
+      "PASS": 444
+    },
+    "built-ins/BigInt": {
+      "FAIL": 2,
+      "PASS": 152
+    },
+    "built-ins/Boolean": {
+      "FAIL": 2,
+      "PASS": 99
+    },
+    "built-ins/DataView": {
+      "FAIL": 190,
+      "PASS": 930
+    },
+    "built-ins/Date": {
+      "FAIL": 22,
+      "PASS": 1206
+    },
+    "built-ins/DisposableStack": {
+      "FAIL": 186
+    },
+    "built-ins/Error": {
+      "FAIL": 76,
+      "PASS": 110
+    },
+    "built-ins/FinalizationRegistry": {
+      "FAIL": 2,
+      "PASS": 92
+    },
+    "built-ins/Function": {
+      "FAIL": 26,
+      "PASS": 867
+    },
+    "built-ins/GeneratorFunction": {
+      "FAIL": 4,
+      "PASS": 42
+    },
+    "built-ins/GeneratorPrototype": {
+      "PASS": 122
+    },
+    "built-ins/Infinity": {
+      "PASS": 10
+    },
+    "built-ins/Iterator": {
+      "FAIL": 438,
+      "PASS": 1008
+    },
+    "built-ins/JSON": {
+      "FAIL": 4,
+      "PASS": 328
+    },
+    "built-ins/Map": {
+      "FAIL": 2,
+      "PASS": 408
+    },
+    "built-ins/MapIteratorPrototype": {
+      "PASS": 22
+    },
+    "built-ins/Math": {
+      "PASS": 654
+    },
+    "built-ins/NaN": {
+      "PASS": 10
+    },
+    "built-ins/NativeErrors": {
+      "FAIL": 12,
+      "PASS": 176
+    },
+    "built-ins/Number": {
+      "FAIL": 2,
+      "PASS": 678
+    },
+    "built-ins/Object": {
+      "FAIL": 2,
+      "PASS": 6807
+    },
+    "built-ins/Promise": {
+      "FAIL": 210,
+      "PASS": 1256
+    },
+    "built-ins/Proxy": {
+      "FAIL": 82,
+      "PASS": 525
+    },
+    "built-ins/Reflect": {
+      "PASS": 306
+    },
+    "built-ins/RegExp": {
+      "FAIL": 94,
+      "PASS": 3698
+    },
+    "built-ins/RegExpStringIteratorPrototype": {
+      "PASS": 34
+    },
+    "built-ins/Set": {
+      "FAIL": 2,
+      "PASS": 764
+    },
+    "built-ins/SetIteratorPrototype": {
+      "PASS": 22
+    },
+    "built-ins/ShadowRealm": {
+      "FAIL": 124
+    },
+    "built-ins/SharedArrayBuffer": {
+      "FAIL": 18,
+      "PASS": 192
+    },
+    "built-ins/String": {
+      "FAIL": 7,
+      "PASS": 2466
+    },
+    "built-ins/StringIteratorPrototype": {
+      "PASS": 14
+    },
+    "built-ins/SuppressedError": {
+      "FAIL": 44
+    },
+    "built-ins/Symbol": {
+      "FAIL": 42,
+      "PASS": 150
+    },
+    "built-ins/Temporal": {
+      "FAIL": 9256
+    },
+    "built-ins/ThrowTypeError": {
+      "FAIL": 2,
+      "PASS": 26
+    },
+    "built-ins/TypedArray": {
+      "FAIL": 518,
+      "PASS": 2372
+    },
+    "built-ins/TypedArrayConstructors": {
+      "FAIL": 162,
+      "PASS": 1292
+    },
+    "built-ins/Uint8Array": {
+      "FAIL": 12,
+      "PASS": 128
+    },
+    "built-ins/WeakMap": {
+      "FAIL": 2,
+      "PASS": 279
+    },
+    "built-ins/WeakRef": {
+      "FAIL": 2,
+      "PASS": 56
+    },
+    "built-ins/WeakSet": {
+      "FAIL": 2,
+      "PASS": 168
+    },
+    "built-ins/decodeURI": {
+      "FAIL": 1,
+      "PASS": 109
+    },
+    "built-ins/decodeURIComponent": {
+      "FAIL": 1,
+      "PASS": 111
+    },
+    "built-ins/encodeURI": {
+      "PASS": 62
+    },
+    "built-ins/encodeURIComponent": {
+      "PASS": 62
+    },
+    "built-ins/eval": {
+      "PASS": 20
+    },
+    "built-ins/global": {
+      "PASS": 56
+    },
+    "built-ins/isFinite": {
+      "PASS": 30
+    },
+    "built-ins/isNaN": {
+      "PASS": 30
+    },
+    "built-ins/parseFloat": {
+      "PASS": 108
+    },
+    "built-ins/parseInt": {
+      "PASS": 110
+    },
+    "built-ins/undefined": {
+      "PASS": 12
+    },
+    "harness": {
+      "FAIL": 4,
+      "PASS": 232
+    },
+    "intl402": {
+      "FAIL": 44
+    },
+    "intl402/Array": {
+      "FAIL": 2,
+      "PASS": 2
+    },
+    "intl402/BigInt": {
+      "FAIL": 12,
+      "PASS": 10
+    },
+    "intl402/Collator": {
+      "FAIL": 132
+    },
+    "intl402/Date": {
+      "FAIL": 8,
+      "PASS": 16
+    },
+    "intl402/DateTimeFormat": {
+      "FAIL": 494
+    },
+    "intl402/DisplayNames": {
+      "FAIL": 114
+    },
+    "intl402/DurationFormat": {
+      "FAIL": 220
+    },
+    "intl402/FallbackSymbol": {
+      "FAIL": 4
+    },
+    "intl402/Intl": {
+      "FAIL": 132
+    },
+    "intl402/ListFormat": {
+      "FAIL": 162
+    },
+    "intl402/Locale": {
+      "FAIL": 382
+    },
+    "intl402/Number": {
+      "FAIL": 8,
+      "PASS": 6
+    },
+    "intl402/NumberFormat": {
+      "FAIL": 506
+    },
+    "intl402/PluralRules": {
+      "FAIL": 116
+    },
+    "intl402/RelativeTimeFormat": {
+      "FAIL": 160
+    },
+    "intl402/Segmenter": {
+      "FAIL": 158
+    },
+    "intl402/String": {
+      "FAIL": 24,
+      "PASS": 14
+    },
+    "intl402/Temporal": {
+      "FAIL": 4142
+    },
+    "intl402/TypedArray": {
+      "PASS": 2
+    },
+    "language/arguments-object": {
+      "FAIL": 2,
+      "PASS": 458
+    },
+    "language/asi": {
+      "PASS": 204
+    },
+    "language/block-scope": {
+      "PASS": 287
+    },
+    "language/comments": {
+      "FAIL": 2,
+      "PASS": 79
+    },
+    "language/computed-property-names": {
+      "PASS": 96
+    },
+    "language/destructuring": {
+      "FAIL": 1,
+      "PASS": 36
+    },
+    "language/directive-prologue": {
+      "FAIL": 4,
+      "PASS": 58
+    },
+    "language/eval-code": {
+      "FAIL": 230,
+      "PASS": 224
+    },
+    "language/export": {
+      "PASS": 3
+    },
+    "language/expressions": {
+      "FAIL": 549,
+      "PASS": 21014
+    },
+    "language/function-code": {
+      "FAIL": 1,
+      "PASS": 280
+    },
+    "language/future-reserved-words": {
+      "PASS": 85
+    },
+    "language/global-code": {
+      "FAIL": 15,
+      "PASS": 60
+    },
+    "language/identifier-resolution": {
+      "FAIL": 6,
+      "PASS": 16
+    },
+    "language/identifiers": {
+      "PASS": 535
+    },
+    "language/import": {
+      "FAIL": 117,
+      "PASS": 18
+    },
+    "language/keywords": {
+      "PASS": 50
+    },
+    "language/line-terminators": {
+      "PASS": 82
+    },
+    "language/literals": {
+      "FAIL": 9,
+      "PASS": 1032
+    },
+    "language/module-code": {
+      "FAIL": 10,
+      "PASS": 594
+    },
+    "language/punctuators": {
+      "PASS": 22
+    },
+    "language/reserved-words": {
+      "PASS": 53
+    },
+    "language/rest-parameters": {
+      "FAIL": 20,
+      "PASS": 22
+    },
+    "language/source-text": {
+      "PASS": 2
+    },
+    "language/statementList": {
+      "PASS": 160
+    },
+    "language/statements": {
+      "FAIL": 542,
+      "PASS": 17692
+    },
+    "language/types": {
+      "FAIL": 5,
+      "PASS": 206
+    },
+    "language/white-space": {
+      "PASS": 134
+    },
+    "staging": {
+      "PASS": 8
+    },
+    "staging/Temporal": {
+      "FAIL": 4
+    },
+    "staging/Uint8Array": {
+      "PASS": 2
+    },
+    "staging/built-ins": {
+      "PASS": 16
+    },
+    "staging/decorators": {
+      "FAIL": 4,
+      "PASS": 10
+    },
+    "staging/explicit-resource-management": {
+      "FAIL": 97,
+      "PASS": 8
+    },
+    "staging/set-methods": {
+      "PASS": 6
+    },
+    "staging/sm": {
+      "CRASH": 2,
+      "FAIL": 415,
+      "PASS": 2214
+    },
+    "staging/source-phase-imports": {
+      "FAIL": 4
+    },
+    "staging/top-level-await": {
+      "PASS": 1
+    }
+  },
+  "revision": "2d7b22ad527737bf5017469aacffb5fa7ba19c60",
+  "totals": {
+    "CRASH": 2,
+    "FAIL": 21587,
+    "PASS": 82379
+  }
+}
