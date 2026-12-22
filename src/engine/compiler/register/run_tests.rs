@@ -409,6 +409,7 @@ fn census(script: &crate::engine::code::function::UnlinkedFunction) -> Census {
                 &mut super::TreeCache::default(),
                 function,
                 analysis,
+                Default::default(),
                 layout,
                 *parent,
                 children,

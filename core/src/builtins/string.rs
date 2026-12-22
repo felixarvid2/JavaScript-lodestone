@@ -235,6 +235,90 @@ fn push_code_point(text: &mut Vec<u16>, code: u32) {
     }
 }
 
+/// A string being concatenated: one byte a unit until a part needs two.
+pub(super) enum Text {
+    OneByte(Vec<u8>),
+    TwoByte(Vec<u16>),
+}
+
+impl Text {
+    pub(super) const fn new() -> Text {
+        Text::OneByte(Vec::new())
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Text::OneByte(bytes) => bytes.len(),
+            Text::TwoByte(units) => units.len(),
+        }
+    }
+
+    /// Appends `string`; the text is a string at most.
+    pub(super) fn append(&mut self, cx: &mut Cx<'_>, string: StringId) -> Result<(), Throw> {
+        let length = cx.heap.string_len(string);
+        if self.len() + length > MAX_STRING {
+            return Err(error::string_too_long(cx));
+        }
+        let keep = [Value::string(string)];
+        if let Text::OneByte(bytes) = self
+            && let StringRepr::TwoByte(_) = cx.heap.string(string).repr()
+        {
+            let mut units = Vec::new();
+            error::reserve(cx, &mut units, bytes.len() + length, &keep)?;
+            units.extend(bytes.iter().map(|&byte| u16::from(byte)));
+            *self = Text::TwoByte(units);
+        }
+        cx.heap.vm.work(length);
+        match self {
+            Text::OneByte(bytes) => {
+                error::reserve(cx, bytes, length, &keep)?;
+                if let StringRepr::OneByte(more) = cx.heap.string(string).repr() {
+                    bytes.extend_from_slice(more);
+                }
+            }
+            Text::TwoByte(units) => {
+                error::reserve(cx, units, length, &keep)?;
+                match cx.heap.string(string).repr() {
+                    StringRepr::OneByte(more) => {
+                        units.extend(more.iter().map(|&byte| u16::from(byte)));
+                    }
+                    StringRepr::TwoByte(more) => units.extend_from_slice(more),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends ASCII text the engine made: digits or a fixed name.
+    pub(super) fn append_ascii(&mut self, cx: &mut Cx<'_>, text: &str) -> Result<(), Throw> {
+        debug_assert!(text.is_ascii());
+        if self.len() + text.len() > MAX_STRING {
+            return Err(error::string_too_long(cx));
+        }
+        match self {
+            Text::OneByte(bytes) => {
+                error::reserve(cx, bytes, text.len(), &[])?;
+                bytes.extend_from_slice(text.as_bytes());
+            }
+            Text::TwoByte(units) => {
+                error::reserve(cx, units, text.len(), &[])?;
+                units.extend(text.bytes().map(u16::from));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(self, cx: &mut Cx<'_>) -> Result<Value, Throw> {
+        string_repr(
+            cx,
+            match self {
+                Text::OneByte(bytes) => StringRepr::OneByte(bytes.into()),
+                Text::TwoByte(units) => StringRepr::TwoByte(units.into()),
+            },
+        )
+    }
+}
+
 /// Appends `string` to a text being built, which is a string at most.
 pub(crate) fn append(cx: &mut Cx<'_>, text: &mut Vec<u16>, string: StringId) -> Result<(), Throw> {
     let length = cx.heap.string_len(string);
@@ -565,13 +649,18 @@ pub(super) fn substr(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 pub(super) fn concat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let string = this_string(cx, &site)?;
-    let mut text = units(cx, string)?;
+    let mut text = Text::new();
+    text.append(cx, string)?;
     for index in 0..site.argc {
         let part = site.arg(cx, index);
+        if let Some(number) = part.as_int32() {
+            text.append_ascii(cx, ops::int32_digits(number, &mut [0; 11]))?;
+            continue;
+        }
         let part = to_string_id(cx, part)?;
-        append(cx, &mut text, part)?;
+        text.append(cx, part)?;
     }
-    string_units(cx, &text)
+    text.finish(cx)
 }
 
 pub(super) fn repeat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {

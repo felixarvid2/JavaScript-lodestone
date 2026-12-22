@@ -107,7 +107,7 @@ pub(crate) fn compile_for_core(
         let tree = compile_lazy_function(lazy).map_err(|error| {
             CompileError::new(core_error_kind(&error), error.message().to_owned())
         })?;
-        return lower_lazy_into(compiler, &tree, stub)
+        return lower_lazy_into(compiler, &tree, stub, lazy.initialized())
             .map_err(|error| lower_compile_error(compiler, error));
     }
     let source = SourceText::try_from_utf16(request.source)

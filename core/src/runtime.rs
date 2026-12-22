@@ -224,6 +224,18 @@ names! {
     reason: "reason",
     fulfilled: "fulfilled",
     rejected: "rejected",
+    // The traps of a proxy's handler, with `get` and `set` above.
+    has: "has",
+    delete_property: "deleteProperty",
+    define_property: "defineProperty",
+    get_own_property_descriptor: "getOwnPropertyDescriptor",
+    own_keys: "ownKeys",
+    get_prototype_of: "getPrototypeOf",
+    set_prototype_of: "setPrototypeOf",
+    is_extensible: "isExtensible",
+    prevent_extensions: "preventExtensions",
+    apply: "apply",
+    construct: "construct",
 }
 
 impl Names {

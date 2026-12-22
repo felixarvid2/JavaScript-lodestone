@@ -303,7 +303,7 @@ fn free_big(value: f64, radix: u32) -> String {
 /// [`shortest_sequence`] in radix 10 without big integers: Rust's
 /// fixed-precision formatting rounds the exact value to nearest-even, which
 /// is the rounding QuickJS applies at each digit count, so the walk down
-/// from 17 digits is a format and a parse per count. Returns the digits
+/// from 17 digits ends at the shortest count's nearest sequence. Returns the digits
 /// (trailing zeros removed) and the decimal point's position.
 ///
 /// Where the nearest stops round-tripping, a sequence of that count may
@@ -315,38 +315,29 @@ fn free_big(value: f64, radix: u32) -> String {
 /// when it is as short. Elsewhere the interval is symmetric, so the
 /// farther neighbor misses whenever the nearest does.
 fn decimal_sequence(value: f64) -> (String, i32) {
-    let power_of_two = value.to_bits() & ((1 << 52) - 1) == 0;
     let split = |text: &str| {
         let (mantissa, exponent) = text.split_once('e').expect("an exponent");
         let exponent: i32 = exponent.parse().expect("a decimal exponent");
-        let mut kept: String = mantissa.chars().filter(|c| *c != '.').collect();
-        while kept.len() > 1 && kept.ends_with('0') {
-            kept.pop();
-        }
+        let mut kept = String::with_capacity(mantissa.len());
+        let (first, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        kept.push_str(first);
+        kept.push_str(rest);
+        kept.truncate(kept.trim_end_matches('0').len().max(1));
         (kept, exponent + 1)
     };
-    let mut best: Option<(String, i32)> = None;
-    let mut digits = DTOA_MAX_DIGITS[8];
-    loop {
-        let text = format!("{:.*e}", (digits - 1) as usize, value);
-        if best.is_some() && text.parse::<f64>() != Ok(value) {
-            if power_of_two {
-                let shortest = split(&format!("{value:e}"));
-                if shortest.0.len() as i32 <= digits {
-                    best = Some(shortest);
-                }
-            }
-            break;
-        }
-        let sequence = split(&text);
-        digits = sequence.0.len() as i32;
-        best = Some(sequence);
-        if digits == 1 {
-            break;
-        }
-        digits -= 1;
+    let shortest = split(&format!("{value:e}"));
+    let digits = shortest.0.len();
+    // Decimals of 15 digits are further apart than doubles, so only one of
+    // them reads back as `value`, unless it is subnormal.
+    if digits <= 15 && value >= f64::MIN_POSITIVE {
+        return shortest;
     }
-    best.expect("17 digits always round-trip")
+    let text = format!("{:.*e}", digits - 1, value);
+    let power_of_two = value.to_bits() & ((1 << 52) - 1) == 0;
+    if power_of_two && text.parse::<f64>() != Ok(value) {
+        return shortest;
+    }
+    split(&text)
 }
 
 /// Places FREE-format digits: radix 10 switches to exponential notation

@@ -24,7 +24,7 @@ use alloc::{format, string::ToString, vec::Vec};
 use super::arguments;
 use super::error::{self, ErrorKind};
 use super::ops;
-use super::property::{self, length_value};
+use super::property::{self, Lookup, length_value};
 use super::proxy;
 use super::{Cx, Throw, module, typed};
 use crate::heap::atom::{KeyKind, PropertyKey};
@@ -797,7 +797,11 @@ pub(crate) fn has_property(
     object: ObjectId,
     key: PropertyKey,
 ) -> Result<bool, Throw> {
-    let mut current = object;
+    let mut current = match property::lookup(cx.heap, &cx.realm.names, object, key) {
+        Lookup::Hit(_) => return Ok(true),
+        Lookup::Miss => return Ok(false),
+        Lookup::Exotic(holder) => holder,
+    };
     loop {
         materialize_for(cx, current, key)?;
         match cx.heap.object_kind(current) {
@@ -836,7 +840,11 @@ pub(crate) fn get(
     key: PropertyKey,
     receiver: Value,
 ) -> Result<Value, Throw> {
-    let mut current = object;
+    let mut current = match property::lookup(cx.heap, &cx.realm.names, object, key) {
+        Lookup::Hit(found) => return property::value_of(cx, Some(found), receiver),
+        Lookup::Miss => return Ok(Value::UNDEFINED),
+        Lookup::Exotic(holder) => holder,
+    };
     loop {
         materialize_value(cx, current, key)?;
         let descriptor = match cx.heap.object_kind(current) {
@@ -884,6 +892,17 @@ pub(crate) fn set(
     value: Value,
     receiver: Value,
 ) -> Result<bool, Throw> {
+    if receiver == Value::object(object)
+        && cx.heap.object_kind(object) == ObjectKind::Ordinary
+        && !matches!(key.kind(), KeyKind::Index(_))
+        && let Some((slot, flags)) = cx.heap.lookup_own(object, key)
+        && flags.has(PropertyFlags::WRITABLE)
+        && !flags.has(PropertyFlags::ACCESSOR)
+        && !flags.has(PropertyFlags::AUTOINIT)
+    {
+        cx.heap.set_slot(object, slot, value);
+        return Ok(true);
+    }
     let mut current = object;
     let own = loop {
         materialize_for(cx, current, key)?;

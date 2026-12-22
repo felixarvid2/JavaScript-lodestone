@@ -167,13 +167,14 @@ pub(super) fn to_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     };
     let key = WellKnown::key(cx.realm.symbols.to_string_tag);
     let tag = internal::get_property(cx, object, key)?;
-    let mut text: Vec<u16> = "[object ".encode_utf16().collect();
+    let mut text = super::string::Text::new();
+    text.append_ascii(cx, "[object ")?;
     match tag.as_string() {
-        Some(tag) => text.extend(cx.heap.string(tag).repr().units()),
-        None => text.extend(builtin.encode_utf16()),
+        Some(tag) => text.append(cx, tag)?,
+        None => text.append_ascii(cx, builtin)?,
     }
-    text.push(u16::from(b']'));
-    super::string_units(cx, &text)
+    text.append_ascii(cx, "]")?;
+    text.finish(cx)
 }
 
 /// `Object.prototype.toLocaleString`: `this.toString()`.

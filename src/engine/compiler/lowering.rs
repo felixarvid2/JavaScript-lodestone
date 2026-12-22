@@ -179,6 +179,10 @@ fn build_scope_lifecycles(
                             constant,
                             local: index,
                         });
+                        // A closure of the last round may hold its cell.
+                        if captured_locals[usize::from(index)] {
+                            lifecycle.tdz_locals.push(index);
+                        }
                     } else if function.synthetic_parameter_arguments_local != Some(index) {
                         lifecycle.tdz_locals.push(index);
                     }
@@ -1262,6 +1266,7 @@ fn lower_ops(
                     .tdz_locals
                     .len()
                     .checked_mul(2)
+                    .and_then(|length| length.checked_add(lifecycle.close_locals.len()))
                     .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?
             }
             IrOp::LeaveScope(scope) => scopes
@@ -1338,6 +1343,11 @@ fn lower_ops(
                     return Err(Error::internal(
                         "catch parameter scope contains a function entry",
                     ));
+                }
+                // A closure of an earlier catch may hold the cell.
+                for &index in &lifecycle.close_locals {
+                    code.push(Instruction::SetLocalUninitialized(index));
+                    pc_sites.push(None);
                 }
                 for &index in &lifecycle.tdz_locals {
                     code.push(Instruction::Undefined);
