@@ -251,3 +251,5 @@ clause.
   6,850 and 2,280. Far beyond the budget, QuickJS reports the overflow one
   token earlier. Parsing also samples the host stack, so a thread too small
   for the budget throws earlier rather than overflowing.
+- `JSON.stringify` throws the stack overflow error past 100,000 open
+  containers, so that a `toJSON` that nests a new object for ever ends.

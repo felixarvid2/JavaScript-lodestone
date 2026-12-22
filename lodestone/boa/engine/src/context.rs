@@ -416,22 +416,27 @@ impl<'a> Context<'a> {
         JsSymbol(SymbolRepr::Heap(cx.root(value), description))
     }
 
-    /// The heap's value of `value`, rooted until the running operation ends
-    /// (or by `value` itself).
+    /// The heap's value of `value`, rooted until the running operation ends:
+    /// `value` is often a temporary, gone before the engine takes the value.
     pub(crate) fn lower(&mut self, value: &JsValue) -> JsResult<Value> {
         if let Some(value) = immediate(&value.0) {
             return Ok(value);
         }
         let made = match &value.0 {
-            JsVariant::Object(object) => return self.object(object).map(Value::object),
+            JsVariant::Object(object) => {
+                let value = Value::object(self.object(object)?);
+                self.temp(value);
+                return Ok(value);
+            }
             JsVariant::Symbol(JsSymbol(SymbolRepr::Heap(root, _))) => {
-                return if root.belongs_to(self.heap_ref().handles()) {
-                    Ok(root.value())
-                } else {
-                    Err(JsNativeError::typ()
+                if !root.belongs_to(self.heap_ref().handles()) {
+                    return Err(JsNativeError::typ()
                         .with_message("a symbol of another context")
-                        .into())
-                };
+                        .into());
+                }
+                let value = root.value();
+                self.temp(value);
+                return Ok(value);
             }
             JsVariant::Symbol(JsSymbol(SymbolRepr::WellKnown(name))) => {
                 return Ok(self

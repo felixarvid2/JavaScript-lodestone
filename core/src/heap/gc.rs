@@ -218,6 +218,8 @@ pub struct GcState {
     bytecode_stack: Vec<u32>,
     /// The visits of traced host data per handle ([`super::host`]).
     pub(super) handle_visits: Vec<u32>,
+    /// The markings so far: one for each collection and each verification.
+    pub(super) markings: u64,
     #[cfg(feature = "gc-stress")]
     pub stress: bool,
     /// Collect before every N-th allocating operation.
@@ -262,6 +264,7 @@ impl GcState {
             shape_stack: Vec::new(),
             bytecode_stack: Vec::new(),
             handle_visits: Vec::new(),
+            markings: 0,
             #[cfg(feature = "gc-stress")]
             stress: true,
             #[cfg(feature = "gc-stress")]

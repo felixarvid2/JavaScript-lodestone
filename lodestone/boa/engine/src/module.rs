@@ -403,10 +403,10 @@ impl Module {
     }
 
     pub fn evaluate(&self, context: &mut Context<'_>) -> JsResult<JsPromise> {
-        let evaluated = context.cx().evaluate_module(self.id());
-        let promise = context.lift_object_result(evaluated);
-        context.announce();
-        JsPromise::from_object(promise?)
+        context.op(|context| {
+            let evaluated = context.cx().evaluate_module(self.id());
+            JsPromise::from_object(context.lift_object_result(evaluated)?)
+        })
     }
 
     /// The module's namespace object, once linked.

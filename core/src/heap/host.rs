@@ -80,9 +80,9 @@ impl HostTracer<'_> {
         matches!(self.pass, Pass::Count(_))
     }
 
-    /// A number of its own for this collection.
+    /// A number of its own for this marking, from 1.
     pub fn collection(&self) -> u64 {
-        self.heap.gc.stats.collections + 1
+        self.heap.gc.markings
     }
 
     /// The datum owns `rooted`. A value of another heap is not followed:
@@ -163,6 +163,7 @@ impl Heap {
     /// except those that only traced data owns, and each datum that something
     /// else owns.
     pub(super) fn push_host_roots(&mut self, stack: &mut Vec<Value>) {
+        self.gc.markings += 1;
         if self.traced_hosts.is_empty() {
             self.gc.handle_visits.clear();
             self.handles().each(|_, value| stack.push(value));

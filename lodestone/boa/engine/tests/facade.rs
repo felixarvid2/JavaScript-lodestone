@@ -1,0 +1,456 @@
+//! The facade as an embedder uses it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use boa_engine::builtins::promise::PromiseState;
+use boa_engine::context::ContextBuilder;
+use boa_engine::module::{Module, ModuleLoaded, ModuleLoader, ModuleRequest, Referrer};
+use boa_engine::object::builtins::JsPromise;
+use boa_engine::object::{ConstructorBuilder, JsObject, ObjectInitializer};
+use boa_engine::property::{Attribute, PropertyDescriptor};
+use boa_engine::{
+    Context, JsData, JsNativeError, JsNativeErrorKind, JsResult, JsValue, NativeFunction, Source,
+    js_string,
+};
+use boa_gc::{Finalize, Trace};
+
+fn eval(context: &mut Context<'_>, source: &str) -> JsValue {
+    context
+        .eval(Source::from_bytes(source))
+        .unwrap_or_else(|error| panic!("{source}: {error}"))
+}
+
+fn text(context: &mut Context<'_>, source: &str) -> String {
+    eval(context, source)
+        .to_string(context)
+        .unwrap()
+        .to_std_string_escaped()
+}
+
+#[test]
+fn promises_settle_when_the_jobs_run() {
+    let mut context = Context::default();
+    eval(
+        &mut context,
+        "var log = []; Promise.resolve(1).then(v => log.push(v)); log.push(0);",
+    );
+    assert_eq!(text(&mut context, "log.join()"), "0");
+    context.run_jobs().unwrap();
+    assert_eq!(text(&mut context, "log.join()"), "0,1");
+
+    let (promise, functions) = JsPromise::new_pending(&mut context);
+    let chained = promise
+        .then(
+            Some(
+                NativeFunction::from_fn_ptr(
+                    |_, args, _| Ok((args[0].as_i32().unwrap() + 1).into()),
+                )
+                .to_js_function(context.realm()),
+            ),
+            None,
+            &mut context,
+        )
+        .unwrap();
+    assert_eq!(promise.state(&mut context), PromiseState::Pending);
+    functions
+        .resolve
+        .call(&JsValue::undefined(), &[41.into()], &mut context)
+        .unwrap();
+    context.collect_garbage();
+    context.run_jobs().unwrap();
+    assert_eq!(
+        chained.state(&mut context),
+        PromiseState::Fulfilled(42.into())
+    );
+}
+
+#[derive(Default)]
+struct Loader {
+    asked: RefCell<Vec<String>>,
+    /// Imports answered later, by the test.
+    later: RefCell<Vec<(String, ModuleLoaded)>>,
+}
+
+impl ModuleLoader for Loader {
+    fn load_imported_module(
+        self: Rc<Self>,
+        _: Referrer,
+        request: ModuleRequest,
+        loaded: ModuleLoaded,
+        context: &mut Context<'_>,
+    ) {
+        let specifier = request.specifier().to_std_string_escaped();
+        self.asked.borrow_mut().push(specifier.clone());
+        if specifier == "later" {
+            self.later.borrow_mut().push((specifier, loaded));
+        } else if specifier == "value" {
+            let module = Module::from_value_as_default(7.into(), context);
+            loaded.finish(module, context);
+        } else {
+            let error = JsNativeError::typ().with_message("no such module");
+            loaded.finish(Err(error.into()), context);
+        }
+    }
+}
+
+#[test]
+fn modules_load_through_the_loader_now_or_later() {
+    let loader = Rc::new(Loader::default());
+    let mut context = ContextBuilder::new()
+        .module_loader(Rc::clone(&loader))
+        .build()
+        .unwrap();
+    let source = "import seven from 'value'; import two from 'later';
+                  export const sum = seven + two;";
+    let module = Module::parse(Source::from_bytes(source), None, &mut context).unwrap();
+    let promise = module.load_link_evaluate(&mut context);
+    context.run_jobs().unwrap();
+    assert_eq!(promise.state(&mut context), PromiseState::Pending);
+    assert_eq!(*loader.asked.borrow(), ["value", "later"]);
+
+    let (_, loaded) = loader.later.borrow_mut().pop().unwrap();
+    context.collect_garbage();
+    let two = Module::parse(Source::from_bytes("export default 2;"), None, &mut context);
+    loaded.finish(two, &mut context);
+    context.run_jobs().unwrap();
+    assert_eq!(
+        promise.state(&mut context),
+        PromiseState::Fulfilled(JsValue::undefined())
+    );
+    let namespace = module.namespace(&mut context).unwrap();
+    let sum = namespace.get(js_string!("sum"), &mut context).unwrap();
+    assert_eq!(sum.as_i32(), Some(9));
+
+    // `import()` of a module the loader refuses rejects.
+    eval(
+        &mut context,
+        "var seen; import('missing').catch(e => seen = e.constructor.name + ' ' + e.message);
+         import('value').then(m => seen += ' ' + m.default);",
+    );
+    context.run_jobs().unwrap();
+    assert_eq!(text(&mut context, "seen"), "TypeError no such module 7");
+}
+
+#[derive(Trace, Finalize, JsData)]
+struct Holder {
+    held: JsObject,
+    #[unsafe_ignore_trace]
+    dropped: Rc<Cell<bool>>,
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        self.dropped.set(true);
+    }
+}
+
+#[test]
+fn traced_host_data_lives_as_long_as_its_object() {
+    let mut context = Context::default();
+    let dropped = Rc::new(Cell::new(false));
+    let held = eval(&mut context, "({answer: 42})").as_object().unwrap();
+    let prototype = eval(&mut context, "Object.prototype").as_object().unwrap();
+    let host = JsObject::from_proto_and_data(
+        prototype,
+        Holder {
+            held,
+            dropped: Rc::clone(&dropped),
+        },
+    );
+    context
+        .register_global_property(js_string!("host"), host.clone(), Attribute::all())
+        .unwrap();
+    // Only the global names it now.
+    drop(host);
+    context.collect_garbage();
+    assert!(!dropped.get());
+    let host = eval(&mut context, "host").as_object().unwrap();
+    let holder = host.downcast_ref::<Holder>().unwrap();
+    let held = holder.held.clone();
+    drop(holder);
+    let answer = held.get(js_string!("answer"), &mut context).unwrap();
+    assert_eq!(answer.as_i32(), Some(42));
+    drop((host, held));
+    eval(&mut context, "host = null");
+    context.collect_garbage();
+    context.collect_garbage();
+    assert!(dropped.get());
+}
+
+#[test]
+fn native_classes_construct_and_keep_their_captures() {
+    let mut context = Context::default();
+    let base = eval(&mut context, "({tag: 'kept'})").as_object().unwrap();
+    let constructor = NativeFunction::from_copy_closure_with_captures(
+        |new_target, args, base: &JsObject, context| {
+            if new_target.is_undefined() {
+                return Err(JsNativeError::typ().with_message("use new").into());
+            }
+            let prototype = new_target
+                .as_object()
+                .unwrap()
+                .get(js_string!("prototype"), context)?
+                .as_object()
+                .unwrap();
+            let object = JsObject::from_proto_and_data(prototype, ());
+            let tag = base.get(js_string!("tag"), context)?;
+            object.set(js_string!("tag"), tag, true, context)?;
+            let value = args.first().cloned().unwrap_or_default();
+            object.set(js_string!("value"), value, true, context)?;
+            Ok(object.into())
+        },
+        base,
+    );
+    let class = ConstructorBuilder::new(&mut context, constructor)
+        .name("Point")
+        .length(1)
+        .method(
+            NativeFunction::from_fn_ptr(|this, _, context| {
+                this.as_object()
+                    .ok_or_else(|| JsNativeError::typ().with_message("no this"))?
+                    .get(js_string!("value"), context)
+            }),
+            js_string!("read"),
+            0,
+        )
+        .static_property(js_string!("origin"), 0, Attribute::ENUMERABLE)
+        .build();
+    context
+        .register_global_property(js_string!("Point"), class.constructor(), Attribute::all())
+        .unwrap();
+    context.collect_garbage();
+    assert_eq!(
+        text(
+            &mut context,
+            "class Sub extends Point {}; const p = new Sub(5);
+             [p.read(), p.tag, p instanceof Point, p instanceof Sub,
+              Point.name, Point.length, Point.origin].join()"
+        ),
+        "5,kept,true,true,Point,1,0"
+    );
+    assert_eq!(
+        text(&mut context, "try { Point() } catch (e) { e.message }"),
+        "use new"
+    );
+}
+
+#[test]
+fn property_descriptors_are_defined_and_read_back() {
+    let mut context = Context::default();
+    let object = ObjectInitializer::new(&mut context)
+        .property(js_string!("fixed"), 1, Attribute::ENUMERABLE)
+        .function(
+            NativeFunction::from_fn_ptr(|_, _, _| Ok(2.into())),
+            js_string!("two"),
+            0,
+        )
+        .build();
+    let getter =
+        NativeFunction::from_fn_ptr(|_, _, _| Ok(3.into())).to_js_function(context.realm());
+    object
+        .define_property_or_throw(
+            js_string!("three"),
+            PropertyDescriptor::builder().get(getter).configurable(true),
+            &mut context,
+        )
+        .unwrap();
+    let fixed = object
+        .get_own_property(js_string!("fixed"), &mut context)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fixed.value(), Some(&1.into()));
+    assert_eq!(
+        (fixed.writable(), fixed.enumerable(), fixed.configurable()),
+        (Some(false), Some(true), Some(false))
+    );
+    let three = object
+        .get_own_property(js_string!("three"), &mut context)
+        .unwrap()
+        .unwrap();
+    assert!(three.is_accessor_descriptor());
+    assert_eq!(three.enumerable(), Some(false));
+    // A redefinition the property refuses throws a TypeError.
+    let error = object
+        .define_property_or_throw(
+            js_string!("fixed"),
+            PropertyDescriptor::builder().value(2),
+            &mut context,
+        )
+        .unwrap_err();
+    assert_eq!(kind(&mut context, &error), JsNativeErrorKind::Type);
+    context
+        .register_global_property(js_string!("o"), object, Attribute::all())
+        .unwrap();
+    assert_eq!(
+        text(
+            &mut context,
+            "[Object.keys(o), o.two(), o.two.name, o.three].join()"
+        ),
+        "fixed,2,two,3"
+    );
+}
+
+fn kind(context: &mut Context<'_>, error: &boa_engine::JsError) -> JsNativeErrorKind {
+    error.try_native(context).unwrap().kind().clone()
+}
+
+#[test]
+fn errors_cross_the_boundary_both_ways() {
+    let mut context = Context::default();
+    context
+        .register_global_builtin_callable(
+            js_string!("fail"),
+            0,
+            NativeFunction::from_fn_ptr(|_, _, _| {
+                Err(JsNativeError::range()
+                    .with_message("too far")
+                    .with_cause(JsNativeError::typ().with_message("why"))
+                    .into())
+            }),
+        )
+        .unwrap();
+    context
+        .register_global_builtin_callable(
+            js_string!("call"),
+            1,
+            NativeFunction::from_fn_ptr(|_, args, context| {
+                args[0]
+                    .as_callable()
+                    .unwrap()
+                    .call(&JsValue::undefined(), &[], context)
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        text(
+            &mut context,
+            "try { fail() } catch (e) { [e instanceof RangeError, e.message, e.cause.message].join() }"
+        ),
+        "true,too far,why"
+    );
+    // A value thrown in script passes through a host function unchanged.
+    assert_eq!(
+        text(
+            &mut context,
+            "const thrown = {}; try { call(() => { throw thrown }) } catch (e) { String(e === thrown) }"
+        ),
+        "true"
+    );
+    let error = context.eval(Source::from_bytes("null.x")).unwrap_err();
+    assert_eq!(kind(&mut context, &error), JsNativeErrorKind::Type);
+    assert!(error.to_string().starts_with("TypeError: "), "{error}");
+    let error = context.eval(Source::from_bytes("(")).unwrap_err();
+    assert_eq!(kind(&mut context, &error), JsNativeErrorKind::Syntax);
+    let error = context.eval(Source::from_bytes("throw 5")).unwrap_err();
+    assert!(error.is_catchable());
+    assert_eq!(error.as_opaque(), Some(&5.into()));
+}
+
+#[test]
+fn a_stack_overflow_is_a_range_error() {
+    let mut context = Context::default();
+    for source in [
+        "function f() { f() } f()",
+        "const o = { get x() { return this.x } }; o.x",
+        "const t = { toString() { return `${this}` } }; `${t}`",
+        "function g() { [1].forEach(g) } g()",
+        "function h() { new Function('h()'); eval('h()') } h()",
+        "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; String(a)",
+        "const o = { toJSON() { return { o } } }; JSON.stringify(o)",
+        "const p = new Proxy(function () {}, { apply() { return p() } }); p()",
+    ] {
+        let caught = format!("try {{ {source}; 'no error' }} catch (e) {{ e.constructor.name }}");
+        assert_eq!(text(&mut context, &caught), "RangeError", "{source}");
+    }
+    assert_eq!(eval(&mut context, "1 + 1").as_i32(), Some(2));
+}
+
+#[test]
+fn a_deadline_stops_a_script_and_no_catch_sees_it() {
+    let mut context = Context::default();
+    context.set_deadline(Some(Instant::now() + Duration::from_millis(20)));
+    let error = context
+        .eval(Source::from_bytes(
+            "var caught = 0; try { for (;;) {} } catch { caught = 1 } finally { caught = 2 }",
+        ))
+        .unwrap_err();
+    assert!(!error.is_catchable(), "{error}");
+    context.set_deadline(None);
+    assert_eq!(eval(&mut context, "caught").as_i32(), Some(0));
+
+    context
+        .runtime_limits_mut()
+        .set_loop_iteration_limit(100_000);
+    let error = context.eval(Source::from_bytes("for (;;) {}")).unwrap_err();
+    assert!(!error.is_catchable(), "{error}");
+    // The count starts again with each entry.
+    eval(&mut context, "for (let i = 0; i < 1000; i++) {}");
+}
+
+fn check(result: JsResult<JsValue>) -> JsValue {
+    result.unwrap()
+}
+
+#[test]
+fn a_host_function_stopped_by_the_deadline_stops_its_caller() {
+    let mut context = Context::default();
+    check(
+        context
+            .register_global_builtin_callable(
+                js_string!("call"),
+                1,
+                NativeFunction::from_fn_ptr(|_, args, context| {
+                    let spin = args[0].as_callable().unwrap();
+                    // Swallowing the stop must not let the script go on.
+                    drop(spin.call(&JsValue::undefined(), &[], context));
+                    Ok(JsValue::undefined())
+                }),
+            )
+            .map(|()| JsValue::undefined()),
+    );
+    context.set_deadline(Some(Instant::now() + Duration::from_millis(20)));
+    let error = context
+        .eval(Source::from_bytes(
+            "call(() => { for (;;) {} }); for (;;) {}",
+        ))
+        .unwrap_err();
+    assert!(!error.is_catchable(), "{error}");
+}
+
+#[test]
+fn source_nested_too_deeply_is_a_syntax_error() {
+    let mut context = Context::default();
+    for source in ["eval('['.repeat(1e6))", "JSON.parse('['.repeat(1e6))"] {
+        let caught = format!("try {{ {source} }} catch (e) {{ e.constructor.name }}");
+        assert_eq!(text(&mut context, &caught), "SyntaxError", "{source}");
+    }
+}
+
+#[test]
+fn the_loop_count_starts_again_with_each_job_and_module() {
+    let mut context = Context::default();
+    context
+        .runtime_limits_mut()
+        .set_loop_iteration_limit(100_000);
+    eval(
+        &mut context,
+        "var done = 0;
+         for (let n = 0; n < 50; n++)
+             Promise.resolve().then(() => { for (let i = 0; i < 10_000; i++); done++ });",
+    );
+    context.run_jobs().unwrap();
+    assert_eq!(eval(&mut context, "done").as_i32(), Some(50));
+
+    for _ in 0..50 {
+        let source = Source::from_bytes("for (let i = 0; i < 10_000; i++);");
+        let module = Module::parse(source, None, &mut context).unwrap();
+        let promise = module.load_link_evaluate(&mut context);
+        context.run_jobs().unwrap();
+        assert_eq!(
+            promise.state(&mut context),
+            PromiseState::Fulfilled(JsValue::undefined())
+        );
+    }
+}
