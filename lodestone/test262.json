@@ -6,22 +6,19 @@
       "PASS": 458
     },
     "annexB/language": {
-      "FAIL": 1,
-      "PASS": 894
+      "PASS": 895
     },
     "built-ins/AbstractModuleSource": {
-      "FAIL": 8
+      "PASS": 8
     },
     "built-ins/AggregateError": {
       "PASS": 50
     },
     "built-ins/Array": {
-      "FAIL": 2,
-      "PASS": 6137
+      "PASS": 6139
     },
     "built-ins/ArrayBuffer": {
-      "FAIL": 54,
-      "PASS": 390
+      "PASS": 444
     },
     "built-ins/ArrayIteratorPrototype": {
       "PASS": 48
@@ -45,8 +42,7 @@
       "PASS": 26
     },
     "built-ins/Atomics": {
-      "FAIL": 24,
-      "PASS": 772
+      "PASS": 796
     },
     "built-ins/BigInt": {
       "PASS": 154
@@ -55,8 +51,7 @@
       "PASS": 101
     },
     "built-ins/DataView": {
-      "FAIL": 22,
-      "PASS": 1098
+      "PASS": 1120
     },
     "built-ins/Date": {
       "FAIL": 16,
@@ -120,8 +115,7 @@
       "PASS": 306
     },
     "built-ins/RegExp": {
-      "FAIL": 16,
-      "PASS": 3776
+      "PASS": 3792
     },
     "built-ins/RegExpStringIteratorPrototype": {
       "PASS": 34
@@ -157,16 +151,13 @@
       "PASS": 28
     },
     "built-ins/TypedArray": {
-      "FAIL": 16,
-      "PASS": 2874
+      "PASS": 2890
     },
     "built-ins/TypedArrayConstructors": {
-      "FAIL": 12,
-      "PASS": 1442
+      "PASS": 1454
     },
     "built-ins/Uint8Array": {
-      "FAIL": 4,
-      "PASS": 136
+      "PASS": 140
     },
     "built-ins/WeakMap": {
       "PASS": 281
@@ -306,8 +297,8 @@
       "PASS": 3
     },
     "language/expressions": {
-      "FAIL": 28,
-      "PASS": 21535
+      "FAIL": 15,
+      "PASS": 21548
     },
     "language/function-code": {
       "PASS": 281
@@ -326,8 +317,7 @@
       "PASS": 535
     },
     "language/import": {
-      "FAIL": 6,
-      "PASS": 129
+      "PASS": 135
     },
     "language/keywords": {
       "PASS": 50
@@ -339,8 +329,8 @@
       "PASS": 1041
     },
     "language/module-code": {
-      "FAIL": 6,
-      "PASS": 598
+      "FAIL": 5,
+      "PASS": 599
     },
     "language/punctuators": {
       "PASS": 22
@@ -358,8 +348,8 @@
       "PASS": 160
     },
     "language/statements": {
-      "FAIL": 25,
-      "PASS": 18209
+      "FAIL": 23,
+      "PASS": 18211
     },
     "language/types": {
       "PASS": 211
@@ -390,8 +380,8 @@
       "PASS": 6
     },
     "staging/sm": {
-      "FAIL": 32,
-      "PASS": 2599
+      "FAIL": 26,
+      "PASS": 2605
     },
     "staging/source-phase-imports": {
       "FAIL": 2,
@@ -403,7 +393,7 @@
   },
   "revision": "2d7b22ad527737bf5017469aacffb5fa7ba19c60",
   "totals": {
-    "FAIL": 16483,
-    "PASS": 87485
+    "FAIL": 16296,
+    "PASS": 87672
   }
 }
