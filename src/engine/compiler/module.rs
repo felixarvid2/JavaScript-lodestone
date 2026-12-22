@@ -5,8 +5,6 @@
 //! while this parser-owned record retains source-order request and export
 //! tables until those slots have been seeded and linked.
 
-use crate::engine::compiler::lexer::Token;
-use oxide_core::vm::module::ImportPhase;
 use crate::engine::api::error::Error;
 use crate::engine::api::error::ErrorKind;
 use crate::engine::api::error::NativeErrorMessage;
@@ -17,6 +15,7 @@ use crate::engine::compiler::lexer::Keyword;
 use crate::engine::compiler::lexer::LexicalGoal;
 use crate::engine::compiler::lexer::Punctuator;
 use crate::engine::compiler::lexer::Span;
+use crate::engine::compiler::lexer::Token;
 use crate::engine::compiler::lexer::TokenKind;
 use crate::engine::compiler::model::bindings::BindingKind;
 use crate::engine::compiler::model::bindings::BindingStorage;
@@ -35,6 +34,7 @@ use crate::engine::compiler::parser::diagnostics::lex_error;
 use crate::engine::value::JsString;
 use crate::engine::value::PrimitiveValue as Value;
 use oxide_core::FxHashMap;
+use oxide_core::vm::module::ImportPhase;
 
 use crate::engine::code::module::{
     MODULE_DEFAULT_BINDING_NAME, MODULE_IMPORT_META_BINDING_NAME, ModuleExport, ModuleExportTarget,

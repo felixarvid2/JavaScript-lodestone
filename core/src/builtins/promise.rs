@@ -525,8 +525,8 @@ fn perform(
     // result is a fresh array made from it (CreateArrayFromList).
     let values = internal::array_create(cx, 0).map_err(|throw| (throw, false))?;
     root(cx, Value::object(values));
-    let shared = shared_state(cx, values, Value::UNDEFINED, capability)
-        .map_err(|throw| (throw, false))?;
+    let shared =
+        shared_state(cx, values, Value::UNDEFINED, capability).map_err(|throw| (throw, false))?;
     root(cx, Value::object(shared));
     let mut index = 0u32;
     loop {

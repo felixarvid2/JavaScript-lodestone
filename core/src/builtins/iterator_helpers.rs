@@ -188,7 +188,11 @@ fn setter_ignoring_prototype(
 
 /// `IteratorStepValue` over a record's iterator and `next`: the value, or
 /// `None` when done (`value` is not read then).
-pub(super) fn step_value(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Result<Option<Value>, Throw> {
+pub(super) fn step_value(
+    cx: &mut Cx<'_>,
+    iterator: Value,
+    next: Value,
+) -> Result<Option<Value>, Throw> {
     let result = crate::vm::call(cx, next, iterator, &[])?;
     step_result(cx, result)
 }
@@ -232,7 +236,11 @@ fn step_only(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Result<bool, Thro
 
 /// `GetIteratorFlattenable(value, primitives)` (7.4.x): the iterator and its
 /// `next`. A string primitive is iterated when `strings` allows it.
-pub(super) fn flattenable(cx: &mut Cx<'_>, value: Value, strings: bool) -> Result<(Value, Value), Throw> {
+pub(super) fn flattenable(
+    cx: &mut Cx<'_>,
+    value: Value,
+    strings: bool,
+) -> Result<(Value, Value), Throw> {
     if value.as_object().is_none() && !(strings && value.as_string().is_some()) {
         return Err(error::type_error(cx, "not an object"));
     }
@@ -711,9 +719,7 @@ fn create_chunker(cx: &mut Cx<'_>, site: CallSite, windows: bool) -> Result<Valu
     if windows {
         let undersized = site.arg(cx, 1);
         if !undersized.is_undefined() {
-            let text = undersized
-                .as_string()
-                .map(|text| cx.heap.string_text(text));
+            let text = undersized.as_string().map(|text| cx.heap.string_text(text));
             match text.as_deref() {
                 Some("only-full") => {}
                 Some("allow-partial") => partial = true,
@@ -974,9 +980,9 @@ pub(super) fn includes(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let skipped_elements = site.arg(cx, 1);
     let mut to_skip = 0.0;
     if !skipped_elements.is_undefined() {
-        let number = skipped_elements.as_f64().filter(|number| {
-            number.is_infinite() || crate::float::fract(*number) == 0.0
-        });
+        let number = skipped_elements
+            .as_f64()
+            .filter(|number| number.is_infinite() || crate::float::fract(*number) == 0.0);
         let Some(number) = number else {
             let throw = error::type_error(cx, "not an integral number");
             return Err(close_unread(cx, iterator, throw));

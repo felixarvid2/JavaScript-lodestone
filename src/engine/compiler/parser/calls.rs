@@ -1,6 +1,5 @@
 //! Call, constructor, super and import expression grammar.
 
-use oxide_core::vm::module::ImportPhase;
 use crate::engine::api::error::Error;
 use crate::engine::code::bytecode::ApplyKind;
 use crate::engine::code::bytecode::Instruction;
@@ -22,6 +21,7 @@ use crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME;
 use crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME;
 use crate::engine::compiler::stack_guard::ParserStackFrame;
 use crate::engine::value::PrimitiveValue as Value;
+use oxide_core::vm::module::ImportPhase;
 
 impl<'source> Parser<'source> {
     /// Parse the contents of an already-consumed call/construct `(`.
@@ -330,7 +330,10 @@ impl<'source> Parser<'source> {
         self.advance()?;
         if self.is_punctuator(Punctuator::Dot) {
             self.advance()?;
-            for (name, phase) in [("defer", ImportPhase::Defer), ("source", ImportPhase::Source)] {
+            for (name, phase) in [
+                ("defer", ImportPhase::Defer),
+                ("source", ImportPhase::Source),
+            ] {
                 if self.is_contextual_keyword(name) {
                     self.advance()?;
                     return self.parse_import_call(import_span, import_call_allowed, phase);

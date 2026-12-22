@@ -1,11 +1,11 @@
 //! The opcode table: every compiler [`Instruction`] and the per-opcode facts
 //! read by lowering and stack-size computation are declared once, in the
 //! style of QuickJS `quickjs-opcode.h`.
-use oxide_core::vm::module::ImportPhase;
 use super::bytecode::{
     ApplyKind, ArgumentsKind, DefineMethodKind, DynamicEnvironmentSource, EvalVariableSource,
     IteratorCallKind, PrivateNameSource,
 };
+use oxide_core::vm::module::ImportPhase;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StackEffect {

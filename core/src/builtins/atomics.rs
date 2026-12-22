@@ -352,13 +352,16 @@ pub(super) fn wait_async(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
                 Value::object(promise)
             }
             AsyncStart::Unsupported => {
-                return Err(error::type_error(cx, "waiting is not supported by this host"));
+                return Err(error::type_error(
+                    cx,
+                    "waiting is not supported by this host",
+                ));
             }
         };
         cx.heap.roots().push(value);
         let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
-        let result = super::plain_object(cx, Some(prototype), 2)
-            .map_err(|e| error::heap_error(cx, e))?;
+        let result =
+            super::plain_object(cx, Some(prototype), 2).map_err(|e| error::heap_error(cx, e))?;
         cx.heap.roots().push(Value::object(result));
         let pending = matches!(start, AsyncStart::Pending(_));
         for (name, value) in [("async", Value::bool(pending)), ("value", value)] {

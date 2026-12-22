@@ -319,14 +319,10 @@ pub(crate) fn lower_module_tree_into(
 #[cfg(feature = "test262-host")]
 pub(crate) fn tree_has_import_call(units: oxide_core::Units<'_>, root: CodeUnitId) -> bool {
     units.tree(root).into_iter().any(|unit| {
-        units
-            .get(unit)
-            .code
-            .iter()
-            .any(|insn| {
-                use oxide_core::bytecode::Opcode::{ImportCall, ImportDefer, ImportSource};
-                matches!(insn.op, ImportCall | ImportDefer | ImportSource)
-            })
+        units.get(unit).code.iter().any(|insn| {
+            use oxide_core::bytecode::Opcode::{ImportCall, ImportDefer, ImportSource};
+            matches!(insn.op, ImportCall | ImportDefer | ImportSource)
+        })
     })
 }
 
