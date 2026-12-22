@@ -3,6 +3,7 @@
 //! `map`, `filter`, `slice` and `subarray` create their result through
 //! `TypedArraySpeciesCreate`, the others one of the receiver's kind.
 
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -19,9 +20,12 @@ use crate::heap::object::{InternalData, InternalTag, ObjectKind};
 use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, Value};
+use crate::vm::bigint::Big;
 use crate::vm::native::CallSite;
-use crate::vm::object as internal;
+use crate::vm::object::{self as internal, root_keys};
 use crate::vm::{Cx, Throw, error, iter, ops, typed};
+
+mod bytes;
 
 const fn prototype_intrinsic(kind: ElementKind) -> Intrinsic {
     match kind {
@@ -401,6 +405,47 @@ fn set(cx: &mut Cx<'_>, object: ObjectId, index: usize, value: Value) -> Result<
     typed::set_element(cx, object, index as f64, value)
 }
 
+/// The bytes of the elements `first..last`, which the caller has checked
+/// against the current length. Borrowed where the store allows it.
+fn element_bytes<'a>(cx: &'a Cx<'_>, object: ObjectId, first: usize, last: usize) -> Cow<'a, [u8]> {
+    let (view, buffer) = typed::view(cx.heap, object);
+    let size = view.kind.size();
+    let (from, to) = (
+        view.byte_offset + first * size,
+        view.byte_offset + last * size,
+    );
+    let buffer = typed::buffer(cx.heap, buffer);
+    match buffer.owned_slice() {
+        Some(bytes) => Cow::Borrowed(&bytes[from..to]),
+        None => Cow::Owned(buffer.to_vec(from, to - from)),
+    }
+}
+
+/// Changes the bytes of the elements `0..length` in place (through a copy
+/// for a shared buffer).
+fn edit_elements(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    length: usize,
+    edit: impl FnOnce(&mut [u8]),
+) -> Result<(), Throw> {
+    let (view, buffer) = typed::view(cx.heap, object);
+    let (from, count) = (view.byte_offset, length * view.kind.size());
+    if count == 0 {
+        return Ok(());
+    }
+    let store = typed::writable(cx, buffer)?;
+    match store.owned_slice_mut() {
+        Some(bytes) => edit(&mut bytes[from..from + count]),
+        None => {
+            let mut bytes = store.to_vec(from, count);
+            edit(&mut bytes);
+            store.write(from, &bytes);
+        }
+    }
+    Ok(())
+}
+
 // ---- the constructors ----
 
 pub(super) fn abstract_constructor(cx: &mut Cx<'_>, _site: CallSite) -> Result<Value, Throw> {
@@ -515,30 +560,52 @@ fn copy_elements(
 ) -> Result<(), Throw> {
     let (source_view, source_buffer) = typed::view(cx.heap, source);
     let (target_view, target_buffer) = typed::view(cx.heap, target);
-    if source_view.kind == target_view.kind {
+    // Both BigInt kinds convert to the other by keeping the 64 bits.
+    let same_bytes = source_view.kind == target_view.kind
+        || source_view.kind.is_bigint() && target_view.kind.is_bigint();
+    if count == 0 {
+        return Ok(());
+    }
+    if same_bytes {
         let size = source_view.kind.size();
         let start = source_view.byte_offset + from * size;
         let dest = target_view.byte_offset + to * size;
         cx.heap.vm.work(count * size);
-        error::scratch(cx, count * size, &[])?;
-        let source = typed::buffer(cx.heap, source_buffer);
-        // The original static bytes remain valid even if the destination
-        // is another view of this same buffer and the write materializes it.
-        if let Some(bytes) = source.static_bytes() {
-            return typed::write(cx, target_buffer, dest, &bytes[start..start + count * size]);
+        if source_buffer == target_buffer {
+            typed::writable(cx, target_buffer)?.copy_within(start, dest, count * size);
+            return Ok(());
         }
-        let bytes = source.to_vec(start, count * size);
+        // The destination's bytes are taken out of its record while the
+        // source's are borrowed.
+        if let Some(mut memory) = typed::writable(cx, target_buffer)?
+            .owned_slice_mut()
+            .map(core::mem::take)
+        {
+            let source = typed::buffer(cx.heap, source_buffer);
+            source.read(start, &mut memory[dest..dest + count * size]);
+            if let Some(slot) = typed::buffer_mut(cx.heap, target_buffer).owned_slice_mut() {
+                *slot = memory;
+            }
+            return Ok(());
+        }
+        error::scratch(cx, count * size, &[])?;
+        let bytes = typed::buffer(cx.heap, source_buffer).to_vec(start, count * size);
         return typed::write(cx, target_buffer, dest, &bytes);
     }
-    let mut values = Vec::new();
-    error::reserve(cx, &mut values, count, &[])?;
-    for index in 0..count {
-        let value = get(cx, source, from + index)?;
-        root(cx, value);
-        values.push(value);
-    }
-    for (index, value) in values.into_iter().enumerate() {
-        set(cx, target, to + index, value)?;
+    // Numbers of another kind: no element conversion can run JavaScript, but
+    // the two ranges may overlap, so the source is copied first.
+    let size = source_view.kind.size();
+    error::scratch(cx, count * size, &[])?;
+    let elements = element_bytes(cx, source, from, from + count).into_owned();
+    let size_to = target_view.kind.size();
+    for (index, element) in elements.chunks_exact(size).enumerate() {
+        error::tick(cx)?;
+        let value = typed::decode(cx, source_view.kind, element)?;
+        let number = value.as_f64().expect("a number element");
+        let mut out = [0u8; 8];
+        typed::encode_number(target_view.kind, number, &mut out);
+        let at = target_view.byte_offset + (to + index) * size_to;
+        typed::write(cx, target_buffer, at, &out[..size_to])?;
     }
     Ok(())
 }
@@ -665,10 +732,12 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if let Some(values) = values {
         let target = create_from_constructor(cx, constructor, values.len() as u64)?;
         for (index, value) in values.into_iter().enumerate() {
+            error::tick(cx)?;
+            let mark = cx.heap.roots().mark();
             let value = map(cx, value, index)?;
             root(cx, value);
-            let key = internal::number_key(cx, index as f64)?;
-            internal::put(cx, target, key, value, true)?;
+            set(cx, target, index, value)?;
+            cx.heap.roots().truncate(mark);
         }
         return Ok(Value::object(target));
     }
@@ -679,10 +748,13 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     for index in 0..length {
         error::tick(cx)?;
         let key = internal::number_key(cx, index as f64)?;
+        let mark = cx.heap.roots().mark();
+        root_keys(cx, &[key]);
         let value = internal::get_property(cx, array_like, key)?;
         let value = map(cx, value, index as usize)?;
         root(cx, value);
-        internal::put(cx, target, key, value, true)?;
+        set(cx, target, index as usize, value)?;
+        cx.heap.roots().truncate(mark);
     }
     Ok(Value::object(target))
 }
@@ -696,8 +768,7 @@ pub(super) fn of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let target = create_from_constructor(cx, constructor, site.argc as u64)?;
     for index in 0..site.argc {
         let value = site.arg(cx, index);
-        let key = internal::number_key(cx, index as f64)?;
-        internal::put(cx, target, key, value, true)?;
+        set(cx, target, index, value)?;
     }
     Ok(Value::object(target))
 }
@@ -922,7 +993,7 @@ pub(super) fn fill(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (object, length) = this_typed(cx, &site)?;
     let kind = kind_of(cx, object);
     let value = site.arg(cx, 0);
-    let bytes = typed::convert(cx, kind, value)?;
+    let pattern = typed::convert(cx, kind, value)?;
     let (start, end) = (site.arg(cx, 1), site.arg(cx, 2));
     let first = relative(cx, start, length, 0)?;
     let last = relative(cx, end, length, length)?;
@@ -938,10 +1009,20 @@ pub(super) fn fill(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     /// Elements written between two polls.
     const CHUNK: usize = 1 << 16;
     for start in (first..last).step_by(CHUNK) {
+        let end = last.min(start + CHUNK);
         error::tick_n(cx, CHUNK >> 6)?;
         let store = typed::writable(cx, buffer)?;
-        for index in start..last.min(start + CHUNK) {
-            store.write(view.byte_offset + index * size, &bytes[..size]);
+        let (from, to) = (
+            view.byte_offset + start * size,
+            view.byte_offset + end * size,
+        );
+        match store.owned_slice_mut() {
+            Some(memory) => bytes::fill(&mut memory[from..to], &pattern, size),
+            None => {
+                for at in (from..to).step_by(size) {
+                    store.write(at, &pattern[..size]);
+                }
+            }
         }
     }
     Ok(Value::object(object))
@@ -986,12 +1067,11 @@ fn search(cx: &mut Cx<'_>, site: CallSite, mode: u8) -> Result<Value, Throw> {
     }
     let target = site.arg(cx, 0);
     let from = site.arg(cx, 1);
-    if mode == 2 {
+    // The elements to look at, `first..last`, from the only argument whose
+    // conversion can run JavaScript.
+    let (first, last) = if mode == 2 {
         let start = if site.argc > 1 {
             let relative = internal::to_integer_or_infinity(cx, from)?;
-            if relative == f64::NEG_INFINITY {
-                return Ok(not_found);
-            }
             if relative >= 0.0 {
                 relative.min(length as f64 - 1.0)
             } else {
@@ -1000,45 +1080,68 @@ fn search(cx: &mut Cx<'_>, site: CallSite, mode: u8) -> Result<Value, Throw> {
         } else {
             length as f64 - 1.0
         };
-        let mut index = start;
-        while index >= 0.0 {
-            error::tick(cx)?;
-            if let Some(value) = typed::get_element(cx, object, index)?
-                && ops::strict_eq(cx.heap, value, target)
-            {
-                return Ok(Value::number(index));
-            }
-            index -= 1.0;
+        if start < 0.0 {
+            return Ok(not_found);
         }
-        return Ok(not_found);
-    }
-    let relative = internal::to_integer_or_infinity(cx, from)?;
-    if relative == f64::INFINITY {
-        return Ok(not_found);
-    }
-    let mut index = if relative >= 0.0 {
-        relative
+        (0, start as usize + 1)
     } else {
-        (length as f64 + relative).max(0.0)
-    };
-    while index < length as f64 {
-        error::tick(cx)?;
-        let value = typed::get_element(cx, object, index)?;
-        let found = match value {
-            Some(value) if mode == 0 => internal::same_value_zero(cx, value, target),
-            Some(value) => ops::strict_eq(cx.heap, value, target),
-            None => mode == 0 && target.is_undefined(),
-        };
-        if found {
-            return Ok(if mode == 0 {
-                Value::TRUE
-            } else {
-                Value::number(index)
-            });
+        let relative = internal::to_integer_or_infinity(cx, from)?;
+        if relative >= length as f64 {
+            return Ok(not_found);
         }
-        index += 1.0;
+        let start = if relative >= 0.0 {
+            relative
+        } else {
+            (length as f64 + relative).max(0.0)
+        };
+        (start as usize, length)
+    };
+    // The conversion may have shrunk or detached the array: the elements past
+    // its end are absent, and `includes` reads them as `undefined`.
+    let current = typed::length(cx.heap, object).unwrap_or(0);
+    let end = last.min(current);
+    if mode == 0 && target.is_undefined() {
+        return Ok(Value::bool(last > current));
     }
-    Ok(not_found)
+    if first >= end {
+        return Ok(not_found);
+    }
+    let kind = kind_of(cx, object);
+    let needle = if kind.is_bigint() {
+        bigint_needle(cx, kind, target)
+    } else {
+        target
+            .as_f64()
+            .and_then(|number| bytes::Needle::number(kind, number, mode == 0))
+    };
+    let Some(needle) = needle else {
+        return Ok(not_found);
+    };
+    error::tick_n(cx, end - first)?;
+    let found = bytes::find(
+        kind,
+        &element_bytes(cx, object, first, end),
+        needle,
+        mode == 2,
+    );
+    Ok(match found {
+        _ if mode == 0 => Value::bool(found.is_some()),
+        Some(index) => Value::number((first + index) as f64),
+        None => not_found,
+    })
+}
+
+/// The needle for `target` among the elements of a BigInt kind: a BigInt the
+/// kind can hold.
+fn bigint_needle(cx: &Cx<'_>, kind: ElementKind, target: Value) -> Option<bytes::Needle> {
+    target.as_bigint()?;
+    let bits = typed::bigint_bits(cx.heap, target);
+    let element = if kind == ElementKind::BigInt64 {
+        Big::from_i64(bits as i64)
+    } else {
+        Big::from_u64(bits)
+    };
+    (element == ops::big(cx.heap, target)).then_some(bytes::Needle::Bytes(bits.to_le_bytes()))
 }
 
 pub(super) fn includes(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
@@ -1131,25 +1234,13 @@ pub(super) fn reduce_right(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
 
 pub(super) fn reverse(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (object, length) = this_typed(cx, &site)?;
-    let (view, buffer) = typed::view(cx.heap, object);
-    let size = view.kind.size();
+    let size = kind_of(cx, object).size();
     if length < 2 {
         return Ok(Value::object(object));
     }
     // Not polled: half a reversal is not a state to leave behind.
     cx.heap.vm.work(length);
-    let store = typed::writable(cx, buffer)?;
-    let (mut low, mut high) = (0, length);
-    let mut a = [0u8; 8];
-    let mut b = [0u8; 8];
-    while low + 1 < high {
-        high -= 1;
-        store.read(view.byte_offset + low * size, &mut a[..size]);
-        store.read(view.byte_offset + high * size, &mut b[..size]);
-        store.write(view.byte_offset + low * size, &b[..size]);
-        store.write(view.byte_offset + high * size, &a[..size]);
-        low += 1;
-    }
+    edit_elements(cx, object, length, |memory| bytes::reverse(memory, size))?;
     Ok(Value::object(object))
 }
 
@@ -1281,9 +1372,25 @@ fn comparator(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
     Ok(comparator)
 }
 
+/// The order without a comparator, on the bytes: nothing observes it.
+fn sort_in_place(cx: &mut Cx<'_>, object: ObjectId, length: usize) -> Result<(), Throw> {
+    let kind = kind_of(cx, object);
+    if length < 2 {
+        return Ok(());
+    }
+    // The decoded copy, and the work of sorting it.
+    error::scratch(cx, length * kind.size(), &[Value::object(object)])?;
+    error::tick_n(cx, length.saturating_mul(length.ilog2() as usize))?;
+    edit_elements(cx, object, length, |memory| bytes::sort(kind, memory))
+}
+
 pub(super) fn sort(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let comparator = comparator(cx, &site)?;
     let (object, length) = this_typed(cx, &site)?;
+    if comparator.is_undefined() {
+        sort_in_place(cx, object, length)?;
+        return Ok(Value::object(object));
+    }
     let values = sorted(cx, object, length, comparator)?;
     for (index, value) in values.into_iter().enumerate() {
         typed::set_element(cx, object, index as f64, value)?;
@@ -1296,6 +1403,11 @@ pub(super) fn to_sorted(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     let comparator = comparator(cx, &site)?;
     let (object, length) = this_typed(cx, &site)?;
     let result = same_type(cx, object, length as u64)?;
+    if comparator.is_undefined() {
+        copy_elements(cx, object, 0, result, 0, length)?;
+        sort_in_place(cx, result, length)?;
+        return Ok(Value::object(result));
+    }
     let values = sorted(cx, object, length, comparator)?;
     for (index, value) in values.into_iter().enumerate() {
         set(cx, result, index, value)?;
@@ -1306,10 +1418,9 @@ pub(super) fn to_sorted(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
 pub(super) fn to_reversed(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (object, length) = this_typed(cx, &site)?;
     let result = same_type(cx, object, length as u64)?;
-    for index in 0..length {
-        let value = get(cx, object, length - 1 - index)?;
-        set(cx, result, index, value)?;
-    }
+    copy_elements(cx, object, 0, result, 0, length)?;
+    let size = kind_of(cx, object).size();
+    edit_elements(cx, result, length, |memory| bytes::reverse(memory, size))?;
     Ok(Value::object(result))
 }
 
@@ -1334,14 +1445,14 @@ pub(super) fn with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         return Err(error::range_error(cx, "invalid array index"));
     }
     let result = same_type(cx, object, length as u64)?;
-    for index in 0..length {
-        let element = if index as f64 == actual {
-            value
-        } else {
-            get(cx, object, index)?
-        };
-        set(cx, result, index, element)?;
+    // The conversion may have shrunk the array: the elements past its end
+    // read as `undefined`.
+    let current = typed::length(cx.heap, object).unwrap_or(0).min(length);
+    copy_elements(cx, object, 0, result, 0, current)?;
+    for index in current..length {
+        set(cx, result, index, Value::UNDEFINED)?;
     }
+    set(cx, result, actual as usize, value)?;
     Ok(Value::object(result))
 }
 
