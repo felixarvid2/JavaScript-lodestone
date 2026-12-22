@@ -84,8 +84,27 @@ impl<'source> Parser<'source> {
             self.current_ir_mut().context.last_member_reference = None;
             self.current_ir_mut().context.last_identifier_reference = None;
             self.current_ir_mut().context.last_optional_chain = None;
+            self.current_ir_mut().context.last_call = None;
         }
         Ok(())
+    }
+
+    /// ECMA-262's web-compatibility rule: sloppy code may name a call as the
+    /// target of `=`, a compound assignment, `++`, `--` or a for-in/of head.
+    /// The call runs and a ReferenceError follows. The value the call left
+    /// stands in for the target's in the code after the throw.
+    pub(in crate::engine::compiler) fn take_tail_call_target(&mut self) -> Result<bool, Error> {
+        let function = self.current_ir_mut();
+        if function.strict
+            || function.context.last_optional_chain.is_some()
+            || function.context.last_call.is_none()
+            || function.context.last_call != function.ops.len().checked_sub(1)
+        {
+            return Ok(false);
+        }
+        function.context.last_call = None;
+        self.emit_instruction(Instruction::ThrowCallAssignment)?;
+        Ok(true)
     }
 
     /// Parse assignment targets through typed unresolved References. Keeping
@@ -221,6 +240,13 @@ impl<'source> Parser<'source> {
                 }
                 return Ok(());
             }
+            if self.take_tail_call_target()? {
+                self.advance()?;
+                self.parse_assignment_rhs()?;
+                self.emit_instruction_at(operation, source_offset(assignment_span)?)?;
+                self.anonymous_function_definition = None;
+                return Ok(());
+            }
             let Some(target) = self.promote_tail_member_get_for_compound()? else {
                 // QuickJS consumes the assignment operator before rejecting
                 // a non-Reference left side, so the diagnostic points at the
@@ -269,6 +295,14 @@ impl<'source> Parser<'source> {
                     IdentifierAccess::Set,
                 )?;
             }
+            self.anonymous_function_definition = None;
+            return Ok(());
+        }
+
+        if self.take_tail_call_target()? {
+            self.advance()?;
+            self.parse_assignment_rhs()?;
+            self.emit_instruction(Instruction::Nip)?;
             self.anonymous_function_definition = None;
             return Ok(());
         }
@@ -945,6 +979,8 @@ impl<'source> Parser<'source> {
                     }
                 }
                 self.anonymous_function_definition = None;
+                let function = self.current_ir_mut();
+                function.context.last_call = function.ops.len().checked_sub(1);
                 continue;
             }
             if optional_chain.is_some() && matches!(self.current().kind, TokenKind::Template(_)) {
@@ -1006,6 +1042,16 @@ impl<'source> Parser<'source> {
                         IdentifierAccess::Set
                     },
                 )?;
+            }
+            self.anonymous_function_definition = None;
+            return Ok(());
+        }
+
+        if self.take_tail_call_target()? {
+            self.emit_instruction_at(operation, source_offset(operator_span)?)?;
+            // A postfix update leaves the old value below the new one.
+            if postfix {
+                self.emit_instruction(Instruction::Nip)?;
             }
             self.anonymous_function_definition = None;
             return Ok(());

@@ -2342,6 +2342,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 self.emit(|b| b.key(Opcode::ThrowReference, message));
                 self.stack.push(Entry::Undefined);
             }
+            I::ThrowCallAssignment => {
+                let message = self.static_key("invalid assignment left-hand side")?;
+                self.emit(|b| b.key(Opcode::ThrowReference, message));
+            }
             I::ThrowReadOnly(name) => {
                 let key = self.name_key(name)?;
                 self.emit(|b| b.key(Opcode::ThrowConstAssign, key));

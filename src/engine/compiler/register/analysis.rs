@@ -166,6 +166,7 @@ pub(super) fn analyze_into(
             | Instruction::ThrowReadOnly(_)
             | Instruction::ThrowRedeclaration(_)
             | Instruction::ThrowDeleteSuper
+            | Instruction::ThrowCallAssignment
             | Instruction::ThrowIteratorMissingThrow => {}
             Instruction::Goto(t) => {
                 let t = target(t)?;

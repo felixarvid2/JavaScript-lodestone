@@ -221,6 +221,9 @@ opcode_table! {
         /// SuperProperty Reference operands are consumed conceptually and the
         /// terminal throw occupies the expression's one-value stack shape.
         ThrowDeleteSuper = (3, 1), CALL, ctrl Throw;
+        /// The ReferenceError of a sloppy assignment to a call's result. The
+        /// result stays as the stack shape of the code after it.
+        ThrowCallAssignment = (1, 1), CALL, ctrl Throw;
         Undefined = (0, 1), PURE;
         Null = (0, 1), PURE;
         PushFalse = (0, 1), PURE;

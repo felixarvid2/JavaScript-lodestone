@@ -407,6 +407,7 @@ impl BindingFlow {
                     | I::ThrowReadOnly(_)
                     | I::ThrowRedeclaration(_)
                     | I::ThrowDeleteSuper
+                    | I::ThrowCallAssignment
                     | I::ThrowIteratorMissingThrow => falls = false,
                     I::Goto(target) => {
                         again |= joins.meet(target as usize, &state) && target as usize <= pc;
@@ -459,6 +460,7 @@ impl BindingFlow {
                     | I::ThrowReadOnly(_)
                     | I::ThrowRedeclaration(_)
                     | I::ThrowDeleteSuper
+                    | I::ThrowCallAssignment
                     | I::ThrowIteratorMissingThrow => unused.fill(u64::MAX),
                     I::Goto(target) => {
                         read_early[target as usize] |= target as usize <= pc;

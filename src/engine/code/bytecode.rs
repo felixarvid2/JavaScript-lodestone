@@ -192,6 +192,7 @@ pub fn compute_stack_size(
             | Instruction::ThrowReadOnly(_)
             | Instruction::ThrowRedeclaration(_)
             | Instruction::ThrowDeleteSuper
+            | Instruction::ThrowCallAssignment
             | Instruction::ThrowIteratorMissingThrow => {}
             Instruction::Goto(target) => worklist.push_back((target as usize, next_depth, regions)),
             Instruction::IfFalse(target) | Instruction::IfTrue(target) => {

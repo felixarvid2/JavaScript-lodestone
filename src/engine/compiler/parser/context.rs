@@ -12,6 +12,9 @@ pub(in crate::engine::compiler) struct FunctionParseContext {
     /// `last_opcode_pos` for the same rewrite, but an explicit index prevents
     /// comma/conditional values from accidentally retaining a method receiver.
     pub(in crate::engine::compiler) last_member_reference: Option<usize>,
+    /// The last plain call, which sloppy code may name as an assignment
+    /// target.
+    pub(in crate::engine::compiler) last_call: Option<usize>,
     /// Parser-only Reference marker for a final identifier read. This lets
     /// parenthesized IdentifierReferences remain assignment targets while
     /// composed values (comma, conditional, logical and binary forms) do not.
@@ -48,6 +51,7 @@ impl FunctionParseContext {
     pub(super) fn new(body_scope: ScopeId) -> Self {
         Self {
             last_member_reference: None,
+            last_call: None,
             last_identifier_reference: None,
             last_optional_chain: None,
             break_controls: Vec::new(),

@@ -701,6 +701,16 @@ impl<'source> Parser<'source> {
                 is_destructuring: false,
             });
         }
+        if self.take_tail_call_target()? {
+            // Drops the call's value and the iteration's, as a put would.
+            self.emit_instruction(Instruction::Drop)?;
+            self.emit_instruction(Instruction::Drop)?;
+            return Ok(ForAssignmentTargetInfo {
+                declaration: ForAssignmentDeclaration::Assignment,
+                var_initializer: None,
+                is_destructuring: false,
+            });
+        }
         let Some(target) = self.take_tail_member_reference()? else {
             return Err(self.syntax_here("invalid for in/of left hand-side"));
         };
