@@ -134,3 +134,32 @@ eval/intrinsic / var objects and source order	QUICKJS-SPEC-101
 eval/intrinsic / private function expression names	QUICKJS-SPEC-101
 eval/intrinsic / a global Proxy prototype leaves a missing binding unresolvable	QUICKJS-SPEC-102
 object/super_eval / call-receiver / direct-eval super call reads from the base and invokes with the method receiver	QUICKJS-SPEC-041
+eval/import_phases / import.defer and import.source are calls	QUICKJS-SPEC-090
+atomics_non_shared/wait_async / waitAsync gives a settled result for an unequal value	QUICKJS-SPEC-091
+promise/keyed / allKeyed and allSettledKeyed are functions	QUICKJS-SPEC-092
+iterator/proposals / the proposed iterator functions exist	QUICKJS-SPEC-094
+regexp/source / source of an escaped line terminator reads back	QUICKJS-SPEC-098
+control_flow/annex_b_statements / the second of two same-name if arms is bound outside	QUICKJS-SPEC-095
+object/colonless_keys / a string key without a colon is rejected	QUICKJS-SPEC-096
+control_flow/annex_b_statements / if condition sees the entry closure before the authored Annex closure	QUICKJS-SPEC-095
+control_flow/annex_b_statements / same-name if else keeps the last lexical and first Annex child	QUICKJS-SPEC-095
+control_flow/annex_b_statements / executed duplicate else does not replace an existing Annex outer	QUICKJS-SPEC-095
+control_flow/annex_b_statements / same-name parameter suppresses only the Annex outer write	QUICKJS-SPEC-095
+control_flow/annex_b_statements / prior lexical suppresses an if-arm Annex outer without hiding its entry	QUICKJS-SPEC-095
+control_flow/annex_b_statements / nested if re-enters fresh lexical closures on every loop iteration	QUICKJS-SPEC-095
+control_flow/annex_b_statements / continue closes an escaped if lexical before the next iteration	QUICKJS-SPEC-095
+control_flow/annex_b_statements_cli / duplicate if lexical-last closure fault	QUICKJS-SPEC-095
+control_flow/annex_b_statements_cli / duplicate if lexical-last closure fault [-s]	QUICKJS-SPEC-095
+control_flow/try_catch_finally / caught throw preserves QuickJS intervening captured-cell reuse	QUICKJS-SPEC-105
+control_flow/try_catch_finally / return overridden by finally continue reuses the captured try lexical	QUICKJS-SPEC-105
+control_flow/try_catch_finally / return overridden by finally break reuses the captured try lexical after outer-loop re-entry	QUICKJS-SPEC-105
+control_flow/try_catch_finally / throw overridden by finally continue reuses the captured try lexical	QUICKJS-SPEC-105
+control_flow/try_catch_finally / throw overridden by finally break reuses the captured try lexical after outer-loop re-entry	QUICKJS-SPEC-105
+control_flow/try_catch_finally / nested finally throw then continue overrides return and re-enters the captured lexical	QUICKJS-SPEC-105
+control_flow/try_catch_finally / nested finally return then continue overrides throw and re-enters the captured lexical	QUICKJS-SPEC-105
+control_flow/with / an eval var object selected under syntactic with becomes the call receiver	QUICKJS-SPEC-099
+control_flow/with / eval variable objects use prototype-aware HasProperty under with	QUICKJS-SPEC-099
+object/bindings_cli / string property cannot take a nested pattern without a colon	QUICKJS-SPEC-096
+object/bindings_cli / keyword property cannot take a nested pattern without a colon	QUICKJS-SPEC-096
+object/bindings_cli / computed property cannot take a nested pattern without a colon	QUICKJS-SPEC-096
+regexp/compile / RegExp compile accepts a genuine derived instance like pinned QuickJS	QUICKJS-SPEC-097
