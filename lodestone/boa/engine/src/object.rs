@@ -83,7 +83,7 @@ impl<T: Trace> Drop for Object<T> {
 }
 
 /// Where a host object's data live: empty once the collector found the
-/// object dead while other dead data still held it.
+/// object dead while other dead data still held it, or the context is gone.
 struct HostCell<T: Trace>(RefCell<Option<Object<T>>>);
 
 /// The [`TraceFn`](oxide_core::heap::host::TraceFn) of a [`HostCell`].

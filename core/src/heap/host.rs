@@ -62,13 +62,14 @@ enum Pass<'a> {
     Count(&'a mut Vec<u32>),
     /// The marker's work list.
     Mark(&'a mut Vec<Value>),
-    /// The datum is dead and other dead data own it.
+    /// The datum is dead and other dead data own it, or the heap goes.
     Unlink,
 }
 
 impl HostTracer<'_> {
     /// Whether the datum is to drop what it owns instead of naming it: it is
-    /// dead, but in a ring of `Rc`s, which none of them leaves on its own.
+    /// dead, but in a ring of `Rc`s, which none of them leaves on its own. Or
+    /// the heap is being dropped, with every object in it.
     pub fn unlinks(&self) -> bool {
         matches!(self.pass, Pass::Unlink)
     }
@@ -237,5 +238,21 @@ impl Heap {
         let objects = &self.objects;
         self.traced_hosts
             .retain(|object| objects.is_marked(object.0));
+    }
+}
+
+/// No collection follows the last one, so the data of the objects that were
+/// still reachable would stay in their rings for good.
+impl Drop for Heap {
+    fn drop(&mut self) {
+        for object in mem::take(&mut self.traced_hosts) {
+            if let InternalData::Traced(datum) = &self.internal(object).data {
+                let mut tracer = HostTracer {
+                    heap: self,
+                    pass: Pass::Unlink,
+                };
+                (datum.trace)(&*datum.data, &mut tracer);
+            }
+        }
     }
 }
