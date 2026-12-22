@@ -1,0 +1,416 @@
+//! Line-delimited, test-only Test262 host over the embedding API. Each request
+//! gets a new runtime. No filesystem or network loader is installed: module
+//! fixtures come from the parent (`lodestone/test262.py`).
+//!
+//! Adapted from Lodestone's `crates/lode-js/examples/test262.rs`, with the
+//! same protocol and pass criteria so the counts are comparable.
+
+#![forbid(unsafe_code)]
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::io::{self, BufRead, Write};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use quickjs_oxide::engine::api::core::{
+    Context, Host, ModuleImportAttributes, ModuleLoader, ModuleScope, ModuleSource,
+    NativeErrorKind, PendingJobOutcome, PromiseState, Runtime, RuntimeError, RuntimeOptions,
+    Stream, Value, declare_thread_stack,
+};
+use serde_json::{Value as Json, json};
+
+const PRELUDE: &str = r#"
+var $262 = {global:globalThis, evalScript: (0,eval)};
+let __lode262done = 0;
+function print(s) {
+  if(s === 'Test262:AsyncTestComplete') __lode262done = __lode262done === 0 ? 1 : -1;
+  else if(typeof s === 'string' && s.startsWith('Test262:AsyncTestFailure:')) __lode262done = -1;
+}
+"#;
+
+/// Wall-clock budget of one script, as Lodestone's `Limits::deadline`.
+const DEADLINE: Duration = Duration::from_secs(1);
+const DEADLINE_ERROR: &str = "script deadline exceeded";
+const STACK: usize = 256 << 20;
+
+/// The deadline of the running script; output is discarded so that nothing
+/// but answers reaches the protocol's stream.
+struct DeadlineHost(Rc<Cell<Instant>>);
+
+impl Host for DeadlineHost {
+    fn write(&mut self, _stream: Stream, _text: &[u8]) {}
+
+    fn interrupt(&mut self) -> bool {
+        Instant::now() >= self.0.get()
+    }
+}
+
+/// `specifier` resolved against the URL `base`; `None` for a bare specifier,
+/// which Lodestone's empty import map rejects.
+fn resolve(base: &str, specifier: &str) -> Option<String> {
+    if specifier.contains("://") {
+        return Some(specifier.to_owned());
+    }
+    let (scheme, rest) = base.split_once("://")?;
+    let (authority, path) = rest.split_once('/')?;
+    let mut segments: Vec<&str> = if specifier.starts_with('/') {
+        Vec::new()
+    } else if specifier.starts_with("./") || specifier.starts_with("../") {
+        let mut directory: Vec<&str> = path.split('/').collect();
+        directory.pop();
+        directory
+    } else {
+        return None;
+    };
+    for part in specifier.trim_start_matches('/').split('/') {
+        match part {
+            "." => {}
+            ".." => {
+                segments.pop();
+            }
+            part => segments.push(part),
+        }
+    }
+    Some(format!("{scheme}://{authority}/{}", segments.join("/")))
+}
+
+struct Fixtures(HashMap<String, String>);
+
+fn type_error(scope: &mut ModuleScope<'_>, message: &str) -> Value {
+    scope
+        .new_native_error(NativeErrorKind::Type, message)
+        .unwrap_or(Value::Undefined)
+}
+
+impl ModuleLoader for Fixtures {
+    fn normalize(
+        &mut self,
+        scope: &mut ModuleScope<'_>,
+        referrer: &str,
+        specifier: &str,
+        _attributes: &ModuleImportAttributes,
+    ) -> Result<String, Value> {
+        resolve(referrer, specifier)
+            .ok_or_else(|| type_error(scope, &format!("cannot resolve module '{specifier}'")))
+    }
+
+    fn load(
+        &mut self,
+        scope: &mut ModuleScope<'_>,
+        name: &str,
+        _attributes: &ModuleImportAttributes,
+    ) -> Result<ModuleSource, Value> {
+        match self.0.get(name) {
+            Some(source) => Ok(ModuleSource::source(source.as_str())),
+            None => Err(type_error(scope, &format!("no module fixture '{name}'"))),
+        }
+    }
+}
+
+/// A failed step: the thrown value's type name and a description of it.
+struct Failure {
+    name: String,
+    text: String,
+}
+
+impl Failure {
+    fn other(text: impl Into<String>) -> Self {
+        Failure {
+            name: String::new(),
+            text: text.into(),
+        }
+    }
+}
+
+struct Case {
+    runtime: Runtime,
+    context: Context,
+    deadline: Rc<Cell<Instant>>,
+}
+
+impl Case {
+    fn new() -> Self {
+        let deadline = Rc::new(Cell::new(Instant::now() + DEADLINE));
+        let runtime = Runtime::with_host(
+            DeadlineHost(Rc::clone(&deadline)),
+            RuntimeOptions::default(),
+        );
+        let context = runtime.context();
+        Case {
+            runtime,
+            context,
+            deadline,
+        }
+    }
+
+    fn arm(&self) {
+        self.deadline.set(Instant::now() + DEADLINE);
+    }
+
+    fn string_property(&self, value: &Value, key: &str) -> Option<String> {
+        let Value::Object(object) = value else {
+            return None;
+        };
+        let key = self.runtime.intern_property_key(key).ok()?;
+        match self.context.get_property(object, &key).ok()? {
+            Value::String(text) => Some(text.to_utf8_lossy()),
+            _ => None,
+        }
+    }
+
+    /// The type name of a thrown value, as Test262 defines it: the name of
+    /// its constructor, else its `name`.
+    fn type_name(&self, thrown: &Value) -> Option<String> {
+        let Value::Object(object) = thrown else {
+            return None;
+        };
+        let key = self.runtime.intern_property_key("constructor").ok()?;
+        let constructor = self.context.get_property(object, &key).ok()?;
+        self.string_property(&constructor, "name")
+            .filter(|name| !name.is_empty() && name != "Object")
+            .or_else(|| self.string_property(thrown, "name"))
+    }
+
+    fn failure(&self, error: RuntimeError) -> Failure {
+        match error {
+            RuntimeError::Interrupted => Failure::other(DEADLINE_ERROR),
+            RuntimeError::Exception(thrown) => {
+                self.arm();
+                match self.type_name(&thrown) {
+                    Some(name) => {
+                        let message = self.string_property(&thrown, "message").unwrap_or_default();
+                        Failure {
+                            text: format!("{name}: {message}"),
+                            name,
+                        }
+                    }
+                    None => {
+                        let text = self
+                            .context
+                            .to_js_string(&thrown)
+                            .map_or_else(|_| "value".into(), |text| text.to_utf8_lossy());
+                        Failure::other(format!("thrown: {text}"))
+                    }
+                }
+            }
+            other => Failure::other(other.to_string()),
+        }
+    }
+
+    fn eval(&self, source: &str) -> Result<Value, Failure> {
+        self.arm();
+        self.context
+            .eval(source)
+            .map_err(|error| self.failure(error))
+    }
+
+    /// Runs the promise jobs. A job's own exception does not stop the queue.
+    fn drain(&self) -> Result<(), Failure> {
+        self.arm();
+        loop {
+            match self.runtime.run_pending_job() {
+                Ok(PendingJobOutcome::NoJob) => return Ok(()),
+                Ok(_) | Err(RuntimeError::Exception(_)) => {}
+                Err(error) => return Err(self.failure(error)),
+            }
+            if Instant::now() >= self.deadline.get() {
+                return Err(Failure::other(DEADLINE_ERROR));
+            }
+        }
+    }
+
+    /// Compiles `source` without running it.
+    fn parse(&self, source: &str, url: &str, module: bool) -> Result<(), Failure> {
+        self.arm();
+        let parsed = if module {
+            self.context
+                .compile_module_with_filename(source, url)
+                .map(drop)
+        } else {
+            self.context.compile_with_filename(source, url).map(drop)
+        };
+        parsed.map_err(|error| self.failure(error))
+    }
+
+    /// Runs the test itself, leaving the jobs drained.
+    fn execute(&self, source: &str, url: &str, module: bool) -> Result<(), Failure> {
+        self.arm();
+        if module {
+            let promise = self
+                .context
+                .compile_module_with_filename(source, url)
+                .and_then(|compiled| self.context.execute_module(&compiled))
+                .map_err(|error| self.failure(error))?;
+            let drained = self.drain();
+            let Value::Object(promise) = promise else {
+                return drained;
+            };
+            let snapshot = self
+                .context
+                .promise_snapshot(&promise)
+                .map_err(|error| self.failure(error))?;
+            match snapshot {
+                Some(snapshot) if snapshot.state() == PromiseState::Rejected => {
+                    Err(self.failure(RuntimeError::Exception(snapshot.result().clone())))
+                }
+                Some(snapshot) if snapshot.state() == PromiseState::Pending => {
+                    drained?;
+                    Err(Failure::other("module evaluation did not settle"))
+                }
+                _ => drained,
+            }
+        } else {
+            let result = self
+                .context
+                .compile_with_filename(source, url)
+                .and_then(|script| self.context.execute(&script))
+                .map(drop)
+                .map_err(|error| self.failure(error));
+            // As in Lodestone, the checkpoint runs after the script either way
+            // and only an async test depends on it.
+            let _ = self.drain();
+            result
+        }
+    }
+}
+
+fn run(request: &Json) -> Result<(), String> {
+    let source = request["source"].as_str().ok_or("missing source")?;
+    let url = request["url"].as_str().ok_or("missing url")?;
+    let module = request["module"] == true;
+    let phase = request["phase"].as_str().unwrap_or("");
+    let expected = request["type"].as_str().unwrap_or("");
+    let case = Case::new();
+    // Never execute a parse-negative test. Check early errors independently
+    // of linking so a broken fixture cannot masquerade as a parser success.
+    if matches!(phase, "parse" | "early" | "resolution") {
+        let parsed = case.parse(source, url, module);
+        if phase != "resolution" {
+            return match parsed {
+                Err(e) if e.name == "SyntaxError" && expected == "SyntaxError" => Ok(()),
+                Err(e) => Err(format!("parse: {}", e.text)),
+                Ok(()) => Err("expected parse error".into()),
+            };
+        }
+        parsed.map_err(|e| format!("early: {}", e.text))?;
+    }
+    // A parsed module stays registered under its name: the run uses a fresh
+    // runtime so that the preflight cannot influence it.
+    let case = Case::new();
+    let mut files = HashMap::new();
+    if let Some(fixtures) = request["files"].as_object() {
+        for (name, body) in fixtures {
+            files.insert(name.clone(), body.as_str().ok_or("invalid fixture")?.into());
+        }
+    }
+    case.runtime
+        .set_module_loader(Fixtures(files))
+        .map_err(|e| format!("loader: {e}"))?;
+    case.eval(PRELUDE)
+        .map_err(|e| format!("prelude: {}", e.text))?;
+    for lib in request["harness"].as_array().ok_or("missing harness")? {
+        case.eval(lib.as_str().ok_or("invalid include")?)
+            .map_err(|e| format!("harness: {}", e.text))?;
+    }
+    match case.execute(source, url, module) {
+        Err(e)
+            if matches!(phase, "runtime" | "resolution")
+                && !expected.is_empty()
+                && e.name == expected =>
+        {
+            return Ok(());
+        }
+        Err(e) => return Err(e.text),
+        Ok(()) if !phase.is_empty() => return Err(format!("expected {phase} {expected}")),
+        Ok(()) => {}
+    }
+    if request["async"] == true {
+        case.drain().map_err(|e| e.text)?;
+        if !matches!(
+            case.eval("__lode262done"),
+            Ok(Value::Int(1) | Value::Float(1.0))
+        ) {
+            return Err("async failure or missing completion".into());
+        }
+    }
+    Ok(())
+}
+
+fn serve() -> io::Result<()> {
+    declare_thread_stack(STACK);
+    for line in io::stdin().lock().lines() {
+        let request: Json = serde_json::from_str(&line?)?;
+        let error = run(&request)
+            .err()
+            .map(|s| s.chars().take(240).collect::<String>());
+        let mut out = io::stdout().lock();
+        writeln!(out, "{}", json!({ "error": error }))?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+fn main() -> io::Result<()> {
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(serve)?
+        .join()
+        .expect("test worker")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(extra: Json) -> Result<(), String> {
+        let mut request = json!({
+            "source": "", "url": "https://test262.invalid/test/a/main.js",
+            "harness": [], "files": {}, "module": false, "async": false,
+        });
+        for (key, value) in extra.as_object().expect("an object") {
+            request[key] = value.clone();
+        }
+        run(&request)
+    }
+
+    #[test]
+    fn negative_phases_compare_the_type_name() {
+        let parse =
+            json!({"source": "$DONOTEVALUATE(); var 1;", "phase": "parse", "type": "SyntaxError"});
+        assert_eq!(request(parse), Ok(()));
+        let accepted = json!({"source": "throw 1", "phase": "parse", "type": "SyntaxError"});
+        assert_eq!(request(accepted), Err("expected parse error".into()));
+        let runtime = json!({"source": "null.x", "phase": "runtime", "type": "TypeError"});
+        assert_eq!(request(runtime), Ok(()));
+        let custom =
+            json!({"source": "function E(){}; throw new E", "phase": "runtime", "type": "E"});
+        assert_eq!(request(custom), Ok(()));
+    }
+
+    #[test]
+    fn async_completes_exactly_once() {
+        let once = "Promise.resolve().then(() => print('Test262:AsyncTestComplete'))";
+        assert_eq!(request(json!({"source": once, "async": true})), Ok(()));
+        let twice = "print('Test262:AsyncTestComplete'); print('Test262:AsyncTestComplete')";
+        assert!(request(json!({"source": twice, "async": true})).is_err());
+        assert!(request(json!({"source": "1", "async": true})).is_err());
+    }
+
+    #[test]
+    fn modules_resolve_fixtures_by_url() {
+        let files = json!({"https://test262.invalid/test/a/b_FIXTURE.js": "export default 2;"});
+        let ok = json!({"module": true, "files": files,
+            "source": "import b from './b_FIXTURE.js'; if (b !== 2) throw new Error"});
+        assert_eq!(request(ok), Ok(()));
+        let missing = json!({"module": true, "source": "import './nope.js'",
+            "phase": "resolution", "type": "TypeError"});
+        assert_eq!(request(missing), Ok(()));
+    }
+
+    #[test]
+    fn a_looping_script_meets_the_deadline() {
+        let loops = json!({"source": "for(;;){}"});
+        assert_eq!(request(loops), Err(DEADLINE_ERROR.into()));
+    }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "ljs-conformance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Lodestone's line-delimited Test262 host over the embedding API"
+
+[lints]
+workspace = true
+
+[dependencies]
+quickjs-oxide = { workspace = true }
+# The runner speaks JSON lines; only this tool crate depends on it.
+serde_json = "1"
