@@ -1208,9 +1208,11 @@ impl<'source> Parser<'source> {
         };
         // The Reference is resolved before the right side runs: a `with`
         // object, or the variables a sloppy direct `eval` on the right adds,
-        // must not change which binding it names.
-        let object_environment =
-            self.parser_scope_has_authored_with(function_id, *scope)? || self.eval_ahead();
+        // must not change which binding it names. (A call has no right side.)
+        let with = self.parser_scope_has_authored_with(function_id, *scope)?;
+        let early =
+            !with && reference_access != IdentifierReferenceAccess::Call && self.eval_ahead();
+        let object_environment = with || early;
         let span_id = *span;
         let reference = IdentifierReference {
             name: *name,
@@ -1218,6 +1220,10 @@ impl<'source> Parser<'source> {
             scope: *scope,
             object_environment,
         };
+        if early {
+            let start = reference.span.start.byte_offset;
+            self.current_ir_mut().early_references.push(start);
+        }
         let function = self.current_ir_mut();
         function.context.last_identifier_reference = None;
         if object_environment {
@@ -1332,11 +1338,9 @@ impl<'source> Parser<'source> {
                 "identifier Reference operation disappeared",
             ));
         };
-        // The Reference is resolved before the right side runs: a `with`
-        // object, or the variables a sloppy direct `eval` on the right adds,
-        // must not change which binding it names.
-        let object_environment =
-            self.parser_scope_has_authored_with(function_id, *scope)? || self.eval_ahead();
+        let with = self.parser_scope_has_authored_with(function_id, *scope)?;
+        let early = !with && self.eval_ahead();
+        let object_environment = with || early;
         let span_id = *span;
         let reference = IdentifierReference {
             name: *name,
@@ -1344,6 +1348,10 @@ impl<'source> Parser<'source> {
             scope: *scope,
             object_environment,
         };
+        if early {
+            let start = reference.span.start.byte_offset;
+            self.current_ir_mut().early_references.push(start);
+        }
         let function = self.current_ir_mut();
         function.context.last_identifier_reference = None;
         if object_environment {

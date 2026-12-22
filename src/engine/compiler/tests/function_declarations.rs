@@ -101,7 +101,7 @@ fn scoped_function_declarations_keep_entry_and_annex_closures_distinct() {
         ),
         (
             "(function(){var inside;{function f(){return 1}function f(){return 2}inside=f}return inside()+'|'+f()+'|'+(inside===f)})()",
-            "2|1|false",
+            "2|2|false",
         ),
         (
             "(function(){'use strict';var inside;{function f(){return 3}inside=f}return typeof f+'|'+inside()})()",
@@ -149,39 +149,40 @@ fn scoped_function_declarations_keep_entry_and_annex_closures_distinct() {
         })
         .collect::<Vec<_>>();
     assert_eq!(closures, [1, 0, 0, 1]);
-    assert!(outer.code().windows(4).any(|window| matches!(
-        window,
-        [
-            Instruction::FClosure(0),
-            Instruction::Dup,
-            Instruction::PutLocal(_),
-            Instruction::Drop,
-        ]
-    )));
-    assert!(!outer.code().windows(3).any(|window| matches!(
-        window,
-        [
-            Instruction::FClosure(1),
-            Instruction::Dup,
-            Instruction::PutLocal(_),
-        ]
-    )));
+    // Each declaration writes the `var`, so the last one wins (Annex B as
+    // Test262 reads it; QuickJS writes the first one only).
+    for constant in [0, 1] {
+        assert!(outer.code().windows(4).any(|window| matches!(
+            window,
+            [
+                Instruction::FClosure(closure),
+                Instruction::Dup,
+                Instruction::PutLocal(_),
+                Instruction::Drop,
+            ] if *closure == constant
+        )));
+    }
 
+    // A block function named `arguments` replaces the arguments object after
+    // its block, as Annex B says (QuickJS keeps the object).
     let arguments_script =
         compile_unlinked_script("(function(){{function arguments(){return 3}}return 1})").unwrap();
     let arguments_outer = arguments_script.constants()[0].as_child().unwrap();
-    assert_eq!(arguments_outer.local_definitions().len(), 1);
-    assert_eq!(
-        arguments_outer.local_definitions()[0].name.as_ref(),
-        Some(&JsString::from_static("arguments"))
-    );
-    assert!(arguments_outer.local_definitions()[0].is_lexical);
     assert!(
-        !arguments_outer
+        arguments_outer
+            .local_definitions()
+            .iter()
+            .any(
+                |local| local.name.as_ref() == Some(&JsString::from_static("arguments"))
+                    && !local.is_lexical
+            )
+    );
+    assert!(
+        arguments_outer
             .code()
             .iter()
             .any(|instruction| matches!(instruction, Instruction::Dup)),
-        "implicit arguments name incorrectly created an Annex root write"
+        "a block function named arguments writes the function's arguments"
     );
 
     let shadow_script = compile_unlinked_script(
