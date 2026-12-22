@@ -344,6 +344,8 @@ pub enum InternalTag {
     AsyncDisposableStack,
     /// The namespace of an `import defer`, laid out as a module namespace.
     DeferredNamespace,
+    /// The legacy static properties of `%RegExp%`.
+    RegExpLegacy,
 }
 
 /// Non-value state of an internal record.

@@ -39,6 +39,7 @@ mod promise;
 mod proxy;
 mod reflect;
 mod regexp;
+mod regexp_legacy;
 mod species;
 mod string;
 mod symbol;
@@ -400,6 +401,13 @@ natives! {
 
     RegExpConstructor => regexp::constructor, "RegExp", 2, constructor;
     RegExpEscape => regexp::escape, "escape", 1;
+    RegExpLegacyInput => regexp_legacy::input, "input", 0;
+    RegExpLegacySetInput => regexp_legacy::set_input, "input", 1;
+    RegExpLegacyLastMatch => regexp_legacy::last_match_text, "lastMatch", 0;
+    RegExpLegacyLastParen => regexp_legacy::last_paren, "lastParen", 0;
+    RegExpLegacyLeftContext => regexp_legacy::left_context, "leftContext", 0;
+    RegExpLegacyRightContext => regexp_legacy::right_context, "rightContext", 0;
+    RegExpLegacyParen => regexp_legacy::paren, "paren", 0;
     RegExpCompile => regexp::compile, "compile", 2;
     RegExpExec => regexp::exec, "exec", 1;
     RegExpTest => regexp::test, "test", 1;

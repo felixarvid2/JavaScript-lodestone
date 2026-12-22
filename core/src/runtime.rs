@@ -137,6 +137,8 @@ intrinsics! {
     ArrayValues,
     /// The global lexical environment's dictionary.
     GlobalLexical,
+    /// Holds what `RegExp.input`, `lastMatch`, `$1` and the like report.
+    RegExpLegacy,
 }
 
 macro_rules! names {
