@@ -551,9 +551,9 @@ pub(super) fn from_entries(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
             let Some(entry) = entry.as_object() else {
                 return Err(error::type_error(cx, "not an object"));
             };
-            let key = internal::get_property(cx, entry, PropertyKey::index(0).unwrap())?;
+            let key = entry_part(cx, entry, 0)?;
             root(cx, key);
-            let value = internal::get_property(cx, entry, PropertyKey::index(1).unwrap())?;
+            let value = entry_part(cx, entry, 1)?;
             root(cx, value);
             let key = ops::to_property_key(cx, key)?;
             root(cx, key.to_value());
@@ -565,6 +565,19 @@ pub(super) fn from_entries(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
         }
     }
     Ok(Value::object(object))
+}
+
+/// `Get(entry, index)` of a key-value pair. A stored array element is an own
+/// data property, so it is the value without a lookup.
+pub(super) fn entry_part(cx: &mut Cx<'_>, entry: ObjectId, index: u32) -> Result<Value, Throw> {
+    if cx.heap.object_kind(entry) == ObjectKind::Array {
+        let value = cx.heap.get_element(entry, index);
+        if !value.is_empty() {
+            return Ok(value);
+        }
+    }
+    let key = PropertyKey::index(index).expect("a small index");
+    internal::get_property(cx, entry, key)
 }
 
 /// `Object.getOwnPropertyDescriptor(O, P)`.

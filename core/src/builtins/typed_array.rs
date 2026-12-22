@@ -1175,6 +1175,7 @@ pub(super) fn map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let result = species_create(cx, object, length as u64)?;
     for index in 0..length {
         let value = get(cx, object, index)?;
+        let mark = cx.heap.roots().mark();
         root(cx, value);
         let mapped = crate::vm::call(
             cx,
@@ -1184,6 +1185,7 @@ pub(super) fn map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         )?;
         root(cx, mapped);
         set(cx, result, index, mapped)?;
+        cx.heap.roots().truncate(mark);
     }
     Ok(Value::object(result))
 }
@@ -1204,8 +1206,9 @@ fn reduce_impl(cx: &mut Cx<'_>, site: CallSite, right: bool) -> Result<Value, Th
             None => return Err(error::type_error(cx, "empty array")),
         }
     };
-    root(cx, accumulator);
     for index in indices {
+        let mark = cx.heap.roots().mark();
+        root(cx, accumulator);
         let value = get(cx, object, index)?;
         root(cx, value);
         accumulator = crate::vm::call(
@@ -1219,7 +1222,7 @@ fn reduce_impl(cx: &mut Cx<'_>, site: CallSite, right: bool) -> Result<Value, Th
                 Value::object(object),
             ],
         )?;
-        root(cx, accumulator);
+        cx.heap.roots().truncate(mark);
     }
     Ok(accumulator)
 }
@@ -1503,17 +1506,24 @@ pub(super) fn subarray(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let last = relative(cx, end, length, length)?;
     let size = view.kind.size();
     let begin = view.byte_offset + first * size;
-    let mut args = vec![Value::object(buffer), Value::number(begin as f64)];
-    if !tracking {
-        args.push(Value::number(last.saturating_sub(first) as f64));
-    }
+    let offset = Value::number(begin as f64);
+    let count = if tracking {
+        Value::UNDEFINED
+    } else {
+        Value::number(last.saturating_sub(first) as f64)
+    };
     if let Some(constructor) = species_of(cx, object)? {
+        let mut args = vec![Value::object(buffer), offset];
+        if !tracking {
+            args.push(count);
+        }
         return create_species(cx, object, constructor, &args).map(Value::object);
     }
-    let constructor = Value::object(cx.realm.intrinsic(constructor_intrinsic(view.kind)));
-    let result = crate::vm::construct(cx, constructor, &args, constructor)?;
-    root(cx, result);
-    validate(cx, result).map(|(object, _)| Value::object(object))
+    // The intrinsic constructor over a buffer: nothing can observe the call.
+    let prototype = cx.realm.intrinsic(prototype_intrinsic(view.kind));
+    let result = from_buffer(cx, view.kind, prototype, buffer, offset, count)?;
+    // The result must still be in bounds (`ValidateTypedArray`).
+    validate(cx, Value::object(result)).map(|(object, _)| Value::object(object))
 }
 
 pub(super) fn to_locale_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {

@@ -180,3 +180,27 @@ fn map_and_set_after_deleting_from_the_front() {
         "1,2,3,9;2,3,4;1,3,2;true;3",
     );
 }
+
+#[test]
+fn subarray_pairs_and_typed_callbacks() {
+    check(
+        "var r = new ArrayBuffer(8, { maxByteLength: 8 }), t = new Uint8Array(r, 4), e = [];
+         r.resize(2);
+         try { t.subarray(0); } catch (x) { e.push(x.name); }
+         r.resize(8); var s = new Uint8Array(r).subarray(2, 4);
+         e.push(s.byteOffset, s.length, s.constructor === Uint8Array);
+         var u = new Uint8Array(r).subarray(2); r.resize(6); e.push(u.length);
+         e.join()",
+        "RangeError,2,2,true,4",
+    );
+    check(
+        "var p = ['k', 1]; Object.defineProperty(p, 1, { get: () => 2 });
+         var q = [, 3];
+         var proto = { 0: 'i', 1: 'j' };
+         var o = Object.fromEntries([p, q, ['z', 4], proto]);
+         [JSON.stringify(o), [...new Map([p, ['z', 4]])].join(' '),
+          new Uint8Array([1, 2, 3]).map(x => x * 2), new Uint8Array([1, 2]).reduce((a, b) => a + b, 0)]
+             .join(';')",
+        r#"{"k":2,"undefined":3,"z":4,"i":"j"};k,2 z,4;2,4,6;3"#,
+    );
+}
