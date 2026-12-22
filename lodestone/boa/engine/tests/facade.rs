@@ -361,6 +361,7 @@ fn a_stack_overflow_is_a_range_error() {
         "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; String(a)",
         "const o = { toJSON() { return { o } } }; JSON.stringify(o)",
         "const p = new Proxy(function () {}, { apply() { return p() } }); p()",
+        "JSON.parse('['.repeat(1e6))",
     ] {
         let caught = format!("try {{ {source}; 'no error' }} catch (e) {{ e.constructor.name }}");
         assert_eq!(text(&mut context, &caught), "RangeError", "{source}");
@@ -440,10 +441,8 @@ fn a_host_function_stopped_by_the_deadline_stops_its_caller() {
 #[test]
 fn source_nested_too_deeply_is_a_syntax_error() {
     let mut context = Context::default();
-    for source in ["eval('['.repeat(1e6))", "JSON.parse('['.repeat(1e6))"] {
-        let caught = format!("try {{ {source} }} catch (e) {{ e.constructor.name }}");
-        assert_eq!(text(&mut context, &caught), "SyntaxError", "{source}");
-    }
+    let caught = "try { eval('['.repeat(1e6)) } catch (e) { e.constructor.name }";
+    assert_eq!(text(&mut context, caught), "SyntaxError");
 }
 
 #[test]

@@ -259,13 +259,15 @@ impl Parser<'_> {
         }
         // QuickJS's budget runs out at a value nested this deep, a leaf
         // included (an empty innermost container is one value shallower).
+        // Running out is not a fault of the text: every stack overflow's
+        // error, not QuickJS's `SyntaxError`.
         if depth > MAX_DEPTH {
-            return self.syntax("stack overflow");
+            return Err(Failure::Throw(error::stack_overflow(cx)));
         }
         let value = match unit {
             0x7b | 0x5b => {
                 if !cx.heap.vm.enter_native() {
-                    return self.syntax("stack overflow");
+                    return Err(Failure::Throw(error::stack_overflow(cx)));
                 }
                 let result = if unit == 0x7b {
                     self.object(cx, depth)
