@@ -25,6 +25,11 @@ pub trait Engine {
     /// Parses and compiles a classic script without running it. Whatever the
     /// engine keeps of the compiled code stays alive in `context`.
     fn compile(context: &mut Self::Context, source: &str, name: &str) -> Result<(), String>;
+    /// Compiles as a page's script is: functions may wait for their first
+    /// call. The CPU time in µs.
+    fn compile_lazy(_context: &mut Self::Context, _source: &str) -> Result<f64, String> {
+        Err("no lazy compilation".into())
+    }
     /// Sets up what `compile` needs, outside the measured interval.
     fn prepare_compile(_context: &mut Self::Context) -> Result<(), String> {
         Ok(())
@@ -138,6 +143,13 @@ fn run<E: Engine>(heap: Option<&dyn Heap>, args: &[String]) -> Result<Fields, St
             fields.push(("cpu_us", number(cpu_us() - start)));
             end(before, &mut fields);
             result?;
+        }
+        "parse-lazy" => {
+            let source = read(arg(1)?)?;
+            let mut context = E::start(counting)?;
+            let before = begin();
+            fields.push(("cpu_us", number(E::compile_lazy(&mut context, &source)?)));
+            end(before, &mut fields);
         }
         "startup" => {
             let n = count(1)?;

@@ -57,6 +57,19 @@ impl Engine for Ours {
             .map_err(|failure| format!("{failure:?}"))
     }
 
+    /// Only `eval` compiles lazily, so the script stops at its first line.
+    fn compile_lazy(state: &mut State, source: &str) -> Result<f64, String> {
+        state.eval("var __stop = true")?;
+        let source = format!("if (__stop) throw 'stopped';{source}");
+        let start = cpu_us();
+        let result = state.context.eval(&source);
+        let took = cpu_us() - start;
+        match result {
+            Err(RuntimeError::Exception(Value::String(_))) => Ok(took),
+            other => Err(format!("{other:?}")),
+        }
+    }
+
     fn prepare_compile(state: &mut State) -> Result<(), String> {
         state.worker = Some(worker()?);
         Ok(())

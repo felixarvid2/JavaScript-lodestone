@@ -212,6 +212,13 @@ def parse(args, out):
                     peaks[engine, label] = result["heap_peak"]
                 else:
                     errors[engine, label] = "memory run: " + result["error"]
+    lazy = {}
+    for label, path in files:
+        results = [measure("ours", "parse-lazy", path) for _ in range(reps)]
+        if all(r["ok"] for r in results):
+            lazy[label] = [r["cpu_us"] for r in results]
+        else:
+            errors["ours", label + " (lazy)"] = next(r["error"] for r in results if not r["ok"])
     common = [l for l, _ in files
               if all((e, l) in times and (e, l) in peaks for e in ENGINES)]
     total = sum(sizes.values()) / 1e6
@@ -230,6 +237,10 @@ def parse(args, out):
         ])
     out.append(table(["engine", "CPU s (min)", "CPU s (median)", "peak MiB, summed",
                       "peak MiB, worst file", "errors"], rows))
+    if all(l in lazy for l in common):
+        out.append("As a page's script, with functions waiting for their first call, ours takes "
+                   f"{sum(min(lazy[l]) for l in common) / 1e6:.3f} s (min), "
+                   f"{sum(statistics.median(lazy[l]) for l in common) / 1e6:.3f} s (median).\n")
     out.append("Largest files (CPU ms min; peak MiB):\n")
     rows = []
     for label in sorted(common, key=lambda l: -sizes[l])[:8]:

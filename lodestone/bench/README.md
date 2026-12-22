@@ -27,6 +27,8 @@ printed and written to `results/<part>.md` (gitignored). It is marked preliminar
 or when the load average is above 1.5 at the start. A full run takes about 10 minutes on a 4-core
 machine.
 
+`live.py` compares two builds of `lode-shell` on Lodestone's 50 live sites; see its docstring.
+
 ## What is measured
 
 - **Octane**: each program in its own process, 60 s limit, the program's own score (wall clock). zlib is left out (it
