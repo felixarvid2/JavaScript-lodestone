@@ -1,0 +1,597 @@
+name: Engine CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 9 * * *"
+    - cron: "47 18 * * *"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Validation tier to run
+        required: true
+        default: fast
+        type: choice
+        options:
+          - fast
+          - test262-focused
+          - quickjs-differential
+          - test262-full
+          - test262-receipt
+          - suite-stress
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  RUST_VERSION: "1.99.0"
+
+jobs:
+  fast:
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.tier == 'fast')
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal --component rustfmt,clippy
+          rustup default "${RUST_VERSION}"
+
+      - name: Install gate dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ripgrep
+
+      - name: Cache Cargo inputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ env.RUST_VERSION }}-
+
+      - name: Check the no_std core dependency closure
+        run: |
+          rustup target add --toolchain "${RUST_VERSION}" thumbv7em-none-eabi
+          cargo check --locked -p quickjs-oxide-core --lib --target thumbv7em-none-eabi
+          cargo check --locked -p quickjs-oxide-core --lib --all-features --target thumbv7em-none-eabi
+
+      - name: Check formatting and architecture gates
+        run: |
+          cargo fmt --all -- --check
+          python3 -m unittest discover -s scripts/benchmark -p 'test_*.py'
+          python3 -m unittest discover -s scripts/release -p 'test_*.py'
+          ./scripts/checks/check-no-test262-special-casing.sh
+          node scripts/checks/check-test262-artifact-inventory.mjs
+          node --check scripts/test262/audit-negative-diagnostics.mjs
+          node --check scripts/test262/test-negative-diagnostic-generator.mjs
+          node --check scripts/test262/generate-test262-dynamic-import-a.mjs
+          node --check scripts/test262/generate-test262-dynamic-import-b.mjs
+          node --check scripts/test262/generate-test262-tla-core-a.mjs
+          node --check scripts/test262/generate-test262-tla-b.mjs
+          node --check scripts/test262/test-generate-test262-tla-b.mjs
+          node --check scripts/test262/generate-test262-module-var-lexical-shadow-a.mjs
+          node --check scripts/test262/generate-test262-module-local-binding-a.mjs
+          node --check scripts/test262/generate-test262-module-import-attributes-a.mjs
+          node --check scripts/test262/test-generate-test262-module-import-attributes-a.mjs
+          node --check scripts/test262/generate-test262-module-json-a.mjs
+          node --check scripts/test262/test-generate-test262-module-json-a.mjs
+          ./scripts/checks/check-oracle-registry.sh
+          python3 scripts/checks/test-oracle-registry.py
+          ./scripts/quickjs/test-quickjs-fixtures.sh --validate
+          ./scripts/quickjs/test-quickjs-c-oracles.sh --validate
+          ./scripts/quickjs/test-quickjs-dynamic-import-trace.sh --validate
+          ./scripts/checks/check-test262-host-boundary.sh
+          ./scripts/test262/test-test262.sh --spec dev-support/test262/current.conf --check
+          ./scripts/test262/test-test262.sh --spec dev-support/test262/current.conf --runner-provenance
+          node scripts/test262/current-test262-metrics.mjs --check-docs
+          python3 scripts/checks/check-docs-current.py
+          python3 scripts/checks/check-source-layout.py
+          ./scripts/checks/check-rust-only.sh
+
+      - name: Run fast engine tests
+        run: |
+          cargo test --locked --workspace --all-targets
+          cargo test --locked --workspace --doc
+          cargo test --locked --workspace --features test262-host --lib --bins
+          cargo test --locked --features test262-host \
+            --test unsupported_diagnostics
+          cargo test --locked --features test262-host \
+            --test oracle test262_
+          ./scripts/checks/check-oracle-registry.sh --compiled
+          # The core's whole suite again with a collection at every allocation.
+          cargo test --locked -p quickjs-oxide-core --features gc-stress
+          cargo test --locked -p quickjs-oxide-core --features gc-stress,static-code --test static_code
+          cargo test --locked -p quickjs-oxide --features gc-stress,static-code --test script_image
+          # The lowering and the corpus under stress.
+          cargo test --locked -p quickjs-oxide --features gc-stress --lib compiler::register
+          # The driver under stress: the fixed probes at smoke size and the corpus.
+          cargo build --locked -p quickjs-oxide-cli --features gc-stress --bin qjs
+          python3 scripts/checks/check-gc-stress.py --qjs target/debug/qjs
+
+      # The release workflow publishes these; each must build from its
+      # packaged sources alone.
+      - name: Package the published crates
+        run: |
+          # Each package carries copies of the license and notices.
+          for crate in core regexp adapters/native apps/cli; do
+            for file in LICENSE NOTICE LICENSES/QuickJS-MIT.txt LICENSES/Unicode-3.0.txt LICENSES/Libm.txt; do
+              cmp "${file}" "${crate}/${file}"
+            done
+          done
+          ./scripts/checks/package-crates.sh
+
+      - name: Lint targets
+        run: |
+          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo clippy --locked --workspace --lib --bins -- -D warnings
+          cargo clippy --locked --test oracle -- -D warnings
+          cargo clippy --locked --workspace --features test262-host \
+            --lib --bins -- -D warnings
+          cargo clippy --locked --workspace --features test262-host \
+            --test unsupported_diagnostics --test oracle \
+            -- -D warnings
+
+  test262-focused:
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.tier == 'test262-focused')
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      QJS_ORACLE_CACHE: ${{ github.workspace }}-oracle-cache
+      TEST262_WORKERS: "2"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal
+          rustup default "${RUST_VERSION}"
+
+      - name: Install Test262 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential curl git ripgrep xz-utils
+
+      - name: Restore authenticated input caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ github.workspace }}-oracle-cache
+          key: >-
+            ${{ runner.os }}-test262-${{ env.RUST_VERSION }}-${{
+            hashFiles('Cargo.lock', 'compat/upstream.toml',
+            'scripts/quickjs/build-quickjs-oracle.sh', 'scripts/test262/prepare-test262.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-test262-${{ env.RUST_VERSION }}-
+
+      - name: Replay the frozen focused Test262 vector
+        run: ./scripts/test262/test-test262.sh --spec dev-support/test262/current.conf --focused
+
+  # The 37 benchmark suite programs at one run() per benchmark under the stress collector, against a one-run
+  # suite manifest.
+  # The suite build needs the pinned upstream checkouts, so it is nightly.
+  suite-stress:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '23 9 * * *') ||
+      (github.event_name == 'workflow_dispatch' && inputs.tier == 'suite-stress')
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal
+          rustup default "${RUST_VERSION}"
+
+      - name: Check out the pinned benchmark sources
+        run: |
+          fetch() {
+            git init --quiet "$1"
+            git -C "$1" fetch --quiet --depth 1 "$2" "$3"
+            git -C "$1" checkout --quiet FETCH_HEAD
+          }
+          fetch "$RUNNER_TEMP/v8" https://github.com/ahaoboy/js-engine-benchmark.git 2034d98fc8c5f8044e186267593f5d5ea5232caf
+          fetch "$RUNNER_TEMP/octane" https://github.com/chromium/octane.git 570ad1ccfe86e3eecba0636c8f932ac08edec517
+          fetch "$RUNNER_TEMP/awfy" https://github.com/smarr/are-we-fast-yet.git 74306fec151070fd07157cefeacf19e7e0bcdc89
+
+      - name: Build the one-run suite
+        run: |
+          python3 scripts/benchmark/bench.py suite build --pilot 1 \
+            --v8-source "$RUNNER_TEMP/v8" --octane-source "$RUNNER_TEMP/octane" \
+            --awfy-source "$RUNNER_TEMP/awfy" --output "$RUNNER_TEMP/suite"
+
+      - name: Run the suite programs under the stress collector
+        run: |
+          cargo build --locked --release -p quickjs-oxide-cli --features gc-stress --bin qjs
+          python3 scripts/checks/check-suite-gc-stress.py \
+            --qjs target/release/qjs --suite "$RUNNER_TEMP/suite"
+
+  quickjs-differential:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '23 9 * * *') ||
+      (github.event_name == 'workflow_dispatch' && inputs.tier == 'quickjs-differential')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      QJS_ORACLE_CACHE: ${{ github.workspace }}-oracle-cache
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal
+          rustup default "${RUST_VERSION}"
+
+      - name: Install oracle dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential curl git ripgrep xz-utils
+
+      - name: Restore authenticated input caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ github.workspace }}-oracle-cache
+          key: >-
+            ${{ runner.os }}-differential-${{ env.RUST_VERSION }}-${{
+            hashFiles('Cargo.lock', 'compat/upstream.toml',
+            'scripts/quickjs/build-quickjs-oracle.sh', 'scripts/test262/prepare-test262.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-differential-${{ env.RUST_VERSION }}-
+
+      - name: Run the pinned QuickJS differential corpus
+        run: |
+          oracle_source=$(./scripts/quickjs/build-quickjs-oracle.sh --test262-oracles)
+          oracle="$oracle_source/qjs"
+          QJS_ORACLE_ARCHIVE_FIXTURE="$QJS_ORACLE_CACHE/quickjs-2026-06-04.tar.xz" \
+            ./scripts/quickjs/test-build-quickjs-oracle-cache.sh
+          QJS_ORACLE_ARCHIVE="$QJS_ORACLE_CACHE/quickjs-2026-06-04.tar.xz" \
+            ./scripts/quickjs/test-quickjs-dynamic-import-trace.sh
+          suite=$(./scripts/test262/prepare-test262.sh)
+          node scripts/test262/generate-test262-dynamic-import-a.mjs \
+            --suite "$suite" --check-current
+          node scripts/test262/generate-test262-tla-core-a.mjs \
+            --suite "$suite" --check-current
+          node scripts/test262/test-generate-test262-tla-b.mjs --suite "$suite"
+          node scripts/test262/generate-test262-tla-b.mjs \
+            --suite "$suite" --check-current
+          node scripts/test262/generate-test262-module-var-lexical-shadow-a.mjs \
+            --suite "$suite" \
+            --quickjs-runner "$oracle_source/run-test262" \
+            --quickjs-config "$oracle_source/test262.conf" \
+            --check-current
+          node scripts/test262/generate-test262-module-local-binding-a.mjs \
+            --suite "$suite" \
+            --quickjs-runner "$oracle_source/run-test262" \
+            --quickjs-config "$oracle_source/test262.conf" \
+            --check-current
+          node scripts/test262/audit-negative-diagnostics.mjs \
+            --contracts dev-support/test262/negative-diagnostics.tsv \
+            --rules dev-support/test262/negative-diagnostic-rules.tsv \
+            --suite "$suite" --qjs "$oracle"
+          node scripts/test262/test-generate-test262-module-import-attributes-a.mjs \
+            --suite "$suite" \
+            --quickjs-runner "$oracle_source/run-test262" \
+            --quickjs-config "$oracle_source/test262.conf"
+          node scripts/test262/generate-test262-module-import-attributes-a.mjs \
+            --suite "$suite" \
+            --quickjs-runner "$oracle_source/run-test262" \
+            --quickjs-config "$oracle_source/test262.conf" \
+            --check-current
+          node scripts/test262/test-generate-test262-module-json-a.mjs \
+            --suite "$suite" \
+            --quickjs-runner "$oracle_source/run-test262" \
+            --quickjs-config "$oracle_source/test262.conf"
+          node scripts/test262/generate-test262-module-json-a.mjs \
+            --suite "$suite" \
+            --quickjs-runner "$oracle_source/run-test262" \
+            --quickjs-config "$oracle_source/test262.conf" \
+            --check-current
+          cargo build --locked --bin qjs
+          node scripts/test262/test-negative-diagnostic-generator.mjs \
+            --suite "$suite" --qjs "$oracle" --oxide ./target/debug/qjs
+          ./scripts/quickjs/test-quickjs-fixtures.sh --all --oxide ./target/debug/qjs
+          ./scripts/quickjs/test-quickjs-c-oracles.sh --check
+          QJS_ORACLE="$oracle" cargo test --locked --workspace --all-targets \
+            --features test262-host
+
+  test262-full:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '47 18 * * *') ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.tier == 'test262-full' || inputs.tier == 'test262-receipt'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      QJS_ORACLE_CACHE: ${{ github.workspace }}-oracle-cache
+      TEST262_WORKERS: "2"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: |
+          rustup toolchain install "${RUST_VERSION}" --profile minimal
+          rustup default "${RUST_VERSION}"
+
+      - name: Install Test262 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential curl git ripgrep xz-utils
+
+      - name: Restore authenticated input caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ github.workspace }}-oracle-cache
+          key: >-
+            ${{ runner.os }}-test262-${{ env.RUST_VERSION }}-${{
+            hashFiles('Cargo.lock', 'compat/upstream.toml',
+            'scripts/quickjs/build-quickjs-oracle.sh', 'scripts/test262/prepare-test262.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-test262-${{ env.RUST_VERSION }}-
+
+      - name: Run the complete frozen Test262 vector
+        env:
+          TEST262_RECEIPT_CAPTURE: >-
+            ${{ github.event_name == 'workflow_dispatch' &&
+                inputs.tier == 'test262-receipt' }}
+        run: |
+          set -o pipefail
+          set +e
+          mkdir -p target
+          ./scripts/test262/test-test262.sh --spec dev-support/test262/current.conf --full \
+            2>&1 | tee target/test262-full.log
+          pipeline_status=("${PIPESTATUS[@]}")
+          set -e
+
+          test262_status=${pipeline_status[0]}
+          tee_status=${pipeline_status[1]}
+          if (( tee_status != 0 )); then
+            exit "$tee_status"
+          fi
+          if (( test262_status == 0 )); then
+            exit 0
+          fi
+          if [[ "$TEST262_RECEIPT_CAPTURE" != true ]] || (( test262_status != 1 )); then
+            exit "$test262_status"
+          fi
+
+          expected_error="error: full TSV result body drifted: $PWD/target/test262-full.tsv"
+          error_count=$(grep -c '^error:' target/test262-full.log || true)
+          expected_error_count=$(grep -Fxc "$expected_error" target/test262-full.log || true)
+          if [[ "$error_count" != 1 || "$expected_error_count" != 1 ]]; then
+            exit "$test262_status"
+          fi
+
+          node --input-type=module <<'NODE'
+          import { execFileSync } from "node:child_process";
+          import { createHash } from "node:crypto";
+          import { lstatSync, readFileSync, realpathSync } from "node:fs";
+          import { isAbsolute, relative, resolve, sep } from "node:path";
+
+          function fail(message) {
+            throw new Error(`receipt capture rejected: ${message}`);
+          }
+
+          function sha256(bytes) {
+            return createHash("sha256").update(bytes).digest("hex");
+          }
+
+          function lineCount(bytes, label) {
+            if (bytes.length === 0 || bytes.at(-1) !== 0x0a) {
+              fail(`${label} lacks a final newline`);
+            }
+            let count = 0;
+            for (const byte of bytes) if (byte === 0x0a) count += 1;
+            return count;
+          }
+
+          function utf8(bytes, label) {
+            const text = bytes.toString("utf8");
+            if (!Buffer.from(text, "utf8").equals(bytes)) {
+              fail(`${label} is not canonical UTF-8`);
+            }
+            return text;
+          }
+
+          function regular(path, label) {
+            const stat = lstatSync(path, { throwIfNoEntry: false });
+            if (
+              stat === undefined || !stat.isFile() || stat.isSymbolicLink() ||
+              stat.nlink !== 1
+            ) {
+              fail(`${label} is not a single-link regular file`);
+            }
+            if (realpathSync(path) !== path) fail(`${label} path is not canonical`);
+            return readFileSync(path);
+          }
+
+          function parseSpec(bytes) {
+            const text = utf8(bytes, "current.conf");
+            lineCount(bytes, "current.conf");
+            const values = new Map();
+            for (const line of text.slice(0, -1).split("\n")) {
+              if (line === "" || line.startsWith("#")) continue;
+              const match = /^([a-z][a-z0-9_]*)=(.*)$/.exec(line);
+              if (match === null) {
+                fail(`malformed current.conf line: ${JSON.stringify(line)}`);
+              }
+              if (values.has(match[1])) fail(`duplicate current.conf key: ${match[1]}`);
+              values.set(match[1], match[2]);
+            }
+            return values;
+          }
+
+          function required(spec, key) {
+            const value = spec.get(key);
+            if (value === undefined || value === "") {
+              fail(`missing current.conf key: ${key}`);
+            }
+            return value;
+          }
+
+          function repositoryPath(root, path, label) {
+            if (
+              path === "" || isAbsolute(path) || path.includes("\\") ||
+              path.split("/").some((part) => part === "" || part === "." || part === "..")
+            ) {
+              fail(`unsafe ${label} path`);
+            }
+            const absolute = resolve(root, ...path.split("/"));
+            const inside = relative(root, absolute);
+            if (
+              inside === "" || inside === ".." || inside.startsWith(`..${sep}`) ||
+              isAbsolute(inside)
+            ) {
+              fail(`${label} escaped repository root`);
+            }
+            return absolute;
+          }
+
+          const root = realpathSync(process.env.GITHUB_WORKSPACE);
+          const specPath = resolve(root, "dev-support/test262/current.conf");
+          const tsvPath = resolve(root, "target/test262-full.tsv");
+          const jsonPath = resolve(root, "target/test262-full.jsonl");
+          const spec = parseSpec(regular(specPath, "current.conf"));
+          const shaPattern = /^[0-9a-f]{64}$/;
+          const countPattern = /^[1-9][0-9]*$/;
+          const expectedTsvBody = required(spec, "full_tsv_body_sha256");
+          const expectedJsonBody = required(spec, "full_jsonl_body_sha256");
+          const expectedTsvLines = required(spec, "full_tsv_lines");
+          const expectedJsonLines = required(spec, "full_jsonl_lines");
+          const expectedToolHash = required(spec, "engine_fingerprint_tool_sha256");
+          const expectedToolLines = required(spec, "engine_fingerprint_tool_lines");
+          for (const [label, value] of [
+            ["full TSV body", expectedTsvBody],
+            ["full JSONL body", expectedJsonBody],
+            ["fingerprint tool", expectedToolHash],
+          ]) {
+            if (!shaPattern.test(value)) fail(`invalid ${label} SHA-256`);
+          }
+          for (const [label, value] of [
+            ["full TSV", expectedTsvLines],
+            ["full JSONL", expectedJsonLines],
+            ["fingerprint tool", expectedToolLines],
+          ]) {
+            if (!countPattern.test(value)) fail(`invalid ${label} line count`);
+          }
+
+          const toolPath = repositoryPath(
+            root,
+            required(spec, "engine_fingerprint_tool"),
+            "fingerprint tool",
+          );
+          const toolBytes = regular(toolPath, "fingerprint tool");
+          if (sha256(toolBytes) !== expectedToolHash) {
+            fail("fingerprint tool checksum drifted");
+          }
+          if (lineCount(toolBytes, "fingerprint tool") !== Number(expectedToolLines)) {
+            fail("fingerprint tool line count drifted");
+          }
+          const fingerprintOutput = execFileSync(process.execPath, [
+            toolPath,
+            "--root", root,
+            "--worktree",
+            "--files", required(spec, "engine_semantics_files"),
+            "--trees", "adapters,apps,conformance,core,examples,regexp,src,tests",
+          ], {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "inherit"],
+          });
+          if (!/^[0-9a-f]{64}\n$/.test(fingerprintOutput)) {
+            fail("fingerprint tool output drifted");
+          }
+          const current = fingerprintOutput.trim();
+
+          const tsvBytes = regular(tsvPath, "full TSV receipt");
+          const jsonBytes = regular(jsonPath, "full JSONL receipt");
+          if (
+            lineCount(tsvBytes, "full TSV receipt") !== Number(expectedTsvLines) ||
+            lineCount(jsonBytes, "full JSONL receipt") !== Number(expectedJsonLines)
+          ) {
+            fail("full receipt line count drifted");
+          }
+          const tsv = utf8(tsvBytes, "full TSV receipt");
+          const json = utf8(jsonBytes, "full JSONL receipt");
+          const tsvIdentity =
+            `# quickjs-oxide Test262 outcome vector v5 ` +
+            `engine_semantics_sha256=${current}\n`;
+          if (!tsv.startsWith(tsvIdentity)) {
+            fail("full TSV identity line drifted");
+          }
+          const firstNewline = json.indexOf("\n");
+          if (firstNewline === -1) fail("full JSONL metadata line is missing");
+          let metadata;
+          try {
+            metadata = JSON.parse(json.slice(0, firstNewline));
+          } catch {
+            fail("full JSONL metadata is invalid JSON");
+          }
+          if (
+            metadata.kind !== "metadata" ||
+            metadata.engine_semantics_sha256 !== current
+          ) {
+            fail("full JSONL metadata fingerprint drifted");
+          }
+
+          const tsvBodyHash = sha256(tsvBytes.subarray(tsvBytes.indexOf(0x0a) + 1));
+          const jsonBodyHash = sha256(jsonBytes.subarray(jsonBytes.indexOf(0x0a) + 1));
+          if (tsvBodyHash === expectedTsvBody && jsonBodyHash === expectedJsonBody) {
+            fail("receipt capture requires changed full result bodies");
+          }
+          console.log(`full_tsv_body_sha256=${tsvBodyHash}`);
+          console.log(`full_jsonl_body_sha256=${jsonBodyHash}`);
+          console.log(`workspace_engine_semantics_sha256=${current}`);
+          NODE
+
+      - name: Upload complete Test262 receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test262-full-${{ github.sha }}
+          path: |
+            target/test262-full.tsv
+            target/test262-full.jsonl
+            target/test262-full.log
+            dev-support/test262/current.conf
+            dev-support/test262/negative-diagnostics.tsv
+            compat/upstream.toml
+          if-no-files-found: warn
+          retention-days: 30

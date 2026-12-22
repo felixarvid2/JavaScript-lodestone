@@ -1,0 +1,15 @@
+{
+  "name": "quickjs-oxide-site",
+  "private": true,
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "test:browser": "node scripts/web/test-site-browser.mjs"
+  },
+  "devDependencies": {
+    "marked": "18.0.14",
+    "playwright": "1.62.1",
+    "shiki": "4.5.0"
+  }
+}

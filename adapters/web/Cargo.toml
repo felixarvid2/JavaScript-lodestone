@@ -1,0 +1,17 @@
+[package]
+name = "quickjs-oxide-web-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Browser host services for quickjs-oxide on wasm32"
+
+[lints]
+workspace = true
+
+[dependencies]
+quickjs-oxide = { workspace = true }
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }

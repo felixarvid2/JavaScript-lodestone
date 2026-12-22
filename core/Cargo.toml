@@ -1,0 +1,37 @@
+[package]
+name = "quickjs-oxide-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "The new quickjs-oxide core: 8-byte values, typed arenas and a mark-sweep heap"
+homepage.workspace = true
+
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE", "/LICENSES"]
+
+[lib]
+name = "oxide_core"
+
+[lints]
+workspace = true
+
+[dependencies]
+# The allocation-only backend for the existing internal hash tables.
+hashbrown = { workspace = true }
+# Fixed no_std math backend, without platform-libm fallback.
+libm = { workspace = true }
+# The regular-expression engine.
+oxide-regexp = { workspace = true }
+
+[features]
+default = []
+# The host compiler exports code. Loading only needs the default core.
+image-encode = []
+# Collects before every allocation.
+gc-stress = []
+# Counts inline-cache hits and misses per kind and site.
+ic-stats = []
+# Execute typed, read-only instructions with a per-runtime atom table.
+static-code = []

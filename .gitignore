@@ -1,0 +1,10 @@
+/target/
+/node_modules/
+*.profraw
+*.profdata
+__pycache__/
+
+# Raw performance evidence belongs outside the versioned source tree.
+/docs/performance/receipts/
+/perf.data
+/perf.data.*

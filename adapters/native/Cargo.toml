@@ -1,0 +1,24 @@
+[package]
+name = "quickjs-oxide-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Native host services (time, timezone, randomness, output) for quickjs-oxide"
+
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE", "/LICENSES"]
+
+[lints]
+workspace = true
+
+[dependencies]
+oxide-core = { workspace = true }
+quickjs-oxide = { workspace = true, optional = true }
+tz-rs = { workspace = true }
+
+[features]
+default = ["api"]
+api = ["dep:quickjs-oxide"]
+engine-test-support = ["api"]
