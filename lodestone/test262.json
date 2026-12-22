@@ -1,96 +1,81 @@
 {
-  "aborts": [
-    "test/staging/sm/String/replace-math.js sloppy CRASH",
-    "test/staging/sm/String/replace-math.js strict CRASH"
-  ],
+  "aborts": [],
   "files": 54110,
   "groups": {
     "annexB/built-ins": {
-      "FAIL": 70,
-      "PASS": 388
+      "PASS": 458
     },
     "annexB/language": {
-      "FAIL": 59,
-      "PASS": 836
+      "FAIL": 1,
+      "PASS": 894
     },
     "built-ins/AbstractModuleSource": {
       "FAIL": 8
     },
     "built-ins/AggregateError": {
-      "FAIL": 2,
-      "PASS": 48
+      "PASS": 50
     },
     "built-ins/Array": {
-      "FAIL": 356,
-      "PASS": 5783
+      "FAIL": 2,
+      "PASS": 6137
     },
     "built-ins/ArrayBuffer": {
-      "FAIL": 94,
-      "PASS": 350
+      "FAIL": 54,
+      "PASS": 390
     },
     "built-ins/ArrayIteratorPrototype": {
-      "FAIL": 2,
-      "PASS": 46
+      "PASS": 48
     },
     "built-ins/AsyncDisposableStack": {
-      "FAIL": 208
+      "PASS": 208
     },
     "built-ins/AsyncFromSyncIteratorPrototype": {
       "PASS": 76
     },
     "built-ins/AsyncFunction": {
-      "FAIL": 2,
-      "PASS": 34
+      "PASS": 36
     },
     "built-ins/AsyncGeneratorFunction": {
-      "FAIL": 4,
-      "PASS": 42
+      "PASS": 46
     },
     "built-ins/AsyncGeneratorPrototype": {
       "PASS": 96
     },
     "built-ins/AsyncIteratorPrototype": {
-      "FAIL": 18,
-      "PASS": 8
+      "PASS": 26
     },
     "built-ins/Atomics": {
-      "FAIL": 362,
-      "PASS": 434
+      "FAIL": 24,
+      "PASS": 772
     },
     "built-ins/BigInt": {
-      "FAIL": 2,
-      "PASS": 152
+      "PASS": 154
     },
     "built-ins/Boolean": {
-      "FAIL": 2,
-      "PASS": 99
+      "PASS": 101
     },
     "built-ins/DataView": {
-      "FAIL": 190,
-      "PASS": 930
+      "FAIL": 22,
+      "PASS": 1098
     },
     "built-ins/Date": {
-      "FAIL": 22,
-      "PASS": 1206
+      "FAIL": 16,
+      "PASS": 1212
     },
     "built-ins/DisposableStack": {
-      "FAIL": 186
+      "PASS": 186
     },
     "built-ins/Error": {
-      "FAIL": 76,
-      "PASS": 110
+      "PASS": 186
     },
     "built-ins/FinalizationRegistry": {
-      "FAIL": 2,
-      "PASS": 92
+      "PASS": 94
     },
     "built-ins/Function": {
-      "FAIL": 26,
-      "PASS": 867
+      "PASS": 893
     },
     "built-ins/GeneratorFunction": {
-      "FAIL": 4,
-      "PASS": 42
+      "PASS": 46
     },
     "built-ins/GeneratorPrototype": {
       "PASS": 122
@@ -99,16 +84,13 @@
       "PASS": 10
     },
     "built-ins/Iterator": {
-      "FAIL": 438,
-      "PASS": 1008
+      "PASS": 1446
     },
     "built-ins/JSON": {
-      "FAIL": 4,
-      "PASS": 328
+      "PASS": 332
     },
     "built-ins/Map": {
-      "FAIL": 2,
-      "PASS": 408
+      "PASS": 410
     },
     "built-ins/MapIteratorPrototype": {
       "PASS": 22
@@ -120,38 +102,32 @@
       "PASS": 10
     },
     "built-ins/NativeErrors": {
-      "FAIL": 12,
-      "PASS": 176
+      "PASS": 188
     },
     "built-ins/Number": {
-      "FAIL": 2,
-      "PASS": 678
+      "PASS": 680
     },
     "built-ins/Object": {
-      "FAIL": 2,
-      "PASS": 6807
+      "PASS": 6809
     },
     "built-ins/Promise": {
-      "FAIL": 210,
-      "PASS": 1256
+      "PASS": 1466
     },
     "built-ins/Proxy": {
-      "FAIL": 82,
-      "PASS": 525
+      "PASS": 607
     },
     "built-ins/Reflect": {
       "PASS": 306
     },
     "built-ins/RegExp": {
-      "FAIL": 94,
-      "PASS": 3698
+      "FAIL": 16,
+      "PASS": 3776
     },
     "built-ins/RegExpStringIteratorPrototype": {
       "PASS": 34
     },
     "built-ins/Set": {
-      "FAIL": 2,
-      "PASS": 764
+      "PASS": 766
     },
     "built-ins/SetIteratorPrototype": {
       "PASS": 22
@@ -160,53 +136,46 @@
       "FAIL": 124
     },
     "built-ins/SharedArrayBuffer": {
-      "FAIL": 18,
-      "PASS": 192
+      "PASS": 210
     },
     "built-ins/String": {
-      "FAIL": 7,
-      "PASS": 2466
+      "PASS": 2473
     },
     "built-ins/StringIteratorPrototype": {
       "PASS": 14
     },
     "built-ins/SuppressedError": {
-      "FAIL": 44
+      "PASS": 44
     },
     "built-ins/Symbol": {
-      "FAIL": 42,
-      "PASS": 150
+      "PASS": 192
     },
     "built-ins/Temporal": {
       "FAIL": 9256
     },
     "built-ins/ThrowTypeError": {
-      "FAIL": 2,
-      "PASS": 26
+      "PASS": 28
     },
     "built-ins/TypedArray": {
-      "FAIL": 518,
-      "PASS": 2372
+      "FAIL": 16,
+      "PASS": 2874
     },
     "built-ins/TypedArrayConstructors": {
-      "FAIL": 162,
-      "PASS": 1292
+      "FAIL": 12,
+      "PASS": 1442
     },
     "built-ins/Uint8Array": {
-      "FAIL": 12,
-      "PASS": 128
+      "FAIL": 4,
+      "PASS": 136
     },
     "built-ins/WeakMap": {
-      "FAIL": 2,
-      "PASS": 279
+      "PASS": 281
     },
     "built-ins/WeakRef": {
-      "FAIL": 2,
-      "PASS": 56
+      "PASS": 58
     },
     "built-ins/WeakSet": {
-      "FAIL": 2,
-      "PASS": 168
+      "PASS": 170
     },
     "built-ins/decodeURI": {
       "PASS": 110
@@ -242,8 +211,7 @@
       "PASS": 12
     },
     "harness": {
-      "FAIL": 4,
-      "PASS": 232
+      "PASS": 236
     },
     "intl402": {
       "FAIL": 44
@@ -311,8 +279,7 @@
       "PASS": 2
     },
     "language/arguments-object": {
-      "FAIL": 2,
-      "PASS": 458
+      "PASS": 460
     },
     "language/asi": {
       "PASS": 204
@@ -321,52 +288,46 @@
       "PASS": 287
     },
     "language/comments": {
-      "FAIL": 1,
-      "PASS": 80
+      "PASS": 81
     },
     "language/computed-property-names": {
       "PASS": 96
     },
     "language/destructuring": {
-      "FAIL": 1,
-      "PASS": 36
+      "PASS": 37
     },
     "language/directive-prologue": {
-      "FAIL": 4,
-      "PASS": 58
+      "PASS": 62
     },
     "language/eval-code": {
-      "FAIL": 230,
-      "PASS": 224
+      "PASS": 454
     },
     "language/export": {
       "PASS": 3
     },
     "language/expressions": {
-      "FAIL": 549,
-      "PASS": 21014
+      "FAIL": 28,
+      "PASS": 21535
     },
     "language/function-code": {
-      "FAIL": 1,
-      "PASS": 280
+      "PASS": 281
     },
     "language/future-reserved-words": {
       "PASS": 85
     },
     "language/global-code": {
-      "FAIL": 15,
-      "PASS": 60
+      "PASS": 75
     },
     "language/identifier-resolution": {
-      "FAIL": 6,
-      "PASS": 16
+      "FAIL": 1,
+      "PASS": 21
     },
     "language/identifiers": {
       "PASS": 535
     },
     "language/import": {
-      "FAIL": 117,
-      "PASS": 18
+      "FAIL": 6,
+      "PASS": 129
     },
     "language/keywords": {
       "PASS": 50
@@ -375,12 +336,11 @@
       "PASS": 82
     },
     "language/literals": {
-      "FAIL": 1,
-      "PASS": 1040
+      "PASS": 1041
     },
     "language/module-code": {
-      "FAIL": 10,
-      "PASS": 594
+      "FAIL": 6,
+      "PASS": 598
     },
     "language/punctuators": {
       "PASS": 22
@@ -389,8 +349,7 @@
       "PASS": 53
     },
     "language/rest-parameters": {
-      "FAIL": 20,
-      "PASS": 22
+      "PASS": 42
     },
     "language/source-text": {
       "PASS": 2
@@ -399,12 +358,11 @@
       "PASS": 160
     },
     "language/statements": {
-      "FAIL": 542,
-      "PASS": 17692
+      "FAIL": 25,
+      "PASS": 18209
     },
     "language/types": {
-      "FAIL": 5,
-      "PASS": 206
+      "PASS": 211
     },
     "language/white-space": {
       "PASS": 134
@@ -426,19 +384,18 @@
       "PASS": 10
     },
     "staging/explicit-resource-management": {
-      "FAIL": 97,
-      "PASS": 8
+      "PASS": 105
     },
     "staging/set-methods": {
       "PASS": 6
     },
     "staging/sm": {
-      "CRASH": 2,
-      "FAIL": 401,
-      "PASS": 2228
+      "FAIL": 32,
+      "PASS": 2599
     },
     "staging/source-phase-imports": {
-      "FAIL": 4
+      "FAIL": 2,
+      "PASS": 2
     },
     "staging/top-level-await": {
       "PASS": 1
@@ -446,9 +403,8 @@
   },
   "revision": "2d7b22ad527737bf5017469aacffb5fa7ba19c60",
   "totals": {
-    "CRASH": 2,
-    "FAIL": 21572,
-    "PASS": 82394
+    "FAIL": 16483,
+    "PASS": 87485
   },
   "variable_deadlines": [
     "test/built-ins/decodeURI/S15.1.3.1_A2.5_T1.js sloppy",
