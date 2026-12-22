@@ -1697,6 +1697,8 @@ pub(crate) fn ordinary_has_instance(
         ));
     };
     loop {
+        // A proxy in the chain can make it endless: stay interruptible.
+        error::tick(cx)?;
         let next = get_prototype_of(cx, object)?;
         match next.as_object() {
             None => return Ok(false),

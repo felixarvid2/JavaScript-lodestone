@@ -1469,6 +1469,8 @@ fn own_keys_with_arguments(heap: &Heap, object: ObjectId) -> Vec<PropertyKey> {
 pub(crate) fn for_in_next(cx: &mut Cx<'_>, iterator: Value) -> Result<Option<Value>, Throw> {
     let iterator = iterator.as_object().expect("a for-in enumeration");
     loop {
+        // A proxy in the chain can make the levels endless.
+        super::error::tick(cx)?;
         let heap = &mut *cx.heap;
         let cursor = heap.header(iterator).payload;
         let count = heap.raw_slot(iterator, 1).as_int32().unwrap_or(0) as u32;
@@ -1532,6 +1534,7 @@ fn for_in_next_level(
         // QuickJS's `js_for_in_prepare_prototype_chain_enum`.
         let mut current = object;
         loop {
+            super::error::tick(cx)?;
             let prototype = super::object::get_prototype_of(cx, current)?;
             let Some(prototype) = prototype.as_object() else {
                 return Ok(false);

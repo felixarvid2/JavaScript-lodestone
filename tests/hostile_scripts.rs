@@ -30,6 +30,11 @@ type Case = (&'static str, &'static str, &'static str);
 
 #[rustfmt::skip]
 const CASES: &[Case] = &[
+    // Prototype cycles through a proxy make a chain walk endless.
+    ("cycle-instanceof", "let t = [1]; let p = new Proxy(t, {}); Object.setPrototypeOf(t, p)", "p instanceof Error"),
+    ("cycle-isPrototypeOf", "let t = [1]; let p = new Proxy(t, {}); Object.setPrototypeOf(t, p)", "Object.prototype.isPrototypeOf.call({}, p)"),
+    ("cycle-lookupGetter", "let t = [1]; let p = new Proxy(t, {}); Object.setPrototypeOf(t, p)", "Object.prototype.__lookupGetter__.call(p, 'zz')"),
+    ("cycle-for-in", "let t = [1]; let p = new Proxy(t, {}); Object.setPrototypeOf(t, p)", "for (let k in p);"),
     // Arrays and array-likes.
     ("fill", "", "new Array(2**32-1).fill(0)"),
     ("fill-arraylike", "", "Array.prototype.fill.call({length: 2**53-1}, 0)"),
