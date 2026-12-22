@@ -288,10 +288,10 @@ impl<'source> Parser<'source> {
             super_span,
             IdentifierAccess::Get,
         )?;
-        self.emit_instruction(Instruction::GetSuper)?;
 
         let member_span = self.current().span;
         if self.is_punctuator(Punctuator::Dot) {
+            self.emit_instruction(Instruction::GetSuper)?;
             self.advance()?;
             let token = *self.current();
             let name = match token.kind {
@@ -313,6 +313,11 @@ impl<'source> Parser<'source> {
             self.advance_expression_start()?;
             self.parse_expression()?;
             self.expect_punctuator(Punctuator::RightBracket)?;
+            // `super[expr]` reads the home object's prototype after the
+            // expression, which may have changed it.
+            self.emit_instruction(Instruction::Swap)?;
+            self.emit_instruction(Instruction::GetSuper)?;
+            self.emit_instruction(Instruction::Swap)?;
         }
         let operation =
             self.emit_instruction_at(Instruction::GetSuperValue, source_offset(member_span)?)?;
