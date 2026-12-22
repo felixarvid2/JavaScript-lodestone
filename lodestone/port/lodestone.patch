@@ -1,4 +1,4 @@
-From ffaaad46ce08bf15e19872a3dd49939e2c36acf4 Mon Sep 17 00:00:00 2001
+From f9cc4714064f3fc29906e011d4a1e4e2320b29a5 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 02:28:12 +0000
 Subject: [PATCH] Run lode-js on the Lodestone JavaScript engine
@@ -8,6 +8,10 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
 ---
  Cargo.lock                                    | 584 ++----------------
  Cargo.toml                                    |  15 +-
+ crates/lode-js/Cargo.toml                     |   4 +
+ crates/lode-js/build.rs                       |  65 ++
+ crates/lode-js/examples/page.rs               |  88 +++
+ crates/lode-js/examples/start.rs              |  88 +++
  crates/lode-js/src/base_frame.rs              | 309 ---------
  crates/lode-js/src/console.rs                 |  22 +-
  crates/lode-js/src/dom/aria.rs                |   2 +-
@@ -16,6 +20,7 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  crates/lode-js/src/dom/channels.rs            |   2 +-
  crates/lode-js/src/dom/collections.rs         |  11 +-
  crates/lode-js/src/dom/collections/indexed.rs |   6 +-
+ crates/lode-js/src/dom/custom.rs              |   8 +-
  crates/lode-js/src/dom/errors.rs              |   2 +-
  crates/lode-js/src/dom/event_handlers.rs      |  76 +--
  crates/lode-js/src/dom/events.rs              |   6 +-
@@ -39,7 +44,7 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  crates/lode-js/src/event_loop.rs              | 162 +----
  crates/lode-js/src/event_loop/import_jobs.rs  | 110 ----
  crates/lode-js/src/global_names.rs            | 269 --------
- crates/lode-js/src/lib.rs                     | 210 +++----
+ crates/lode-js/src/lib.rs                     | 214 +++----
  crates/lode-js/src/modules.rs                 | 268 ++++----
  crates/lode-js/src/origin.rs                  |  77 ++-
  crates/lode-js/tests/dom_events.rs            |  16 +-
@@ -49,7 +54,10 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  crates/lode-js/tests/lazy_bindings.rs         |   7 +-
  crates/lode-js/tests/listener_errors.rs       |   7 +-
  crates/lode-js/tests/trusted_types.rs         |   5 +-
- 43 files changed, 503 insertions(+), 1956 deletions(-)
+ 48 files changed, 754 insertions(+), 1962 deletions(-)
+ create mode 100644 crates/lode-js/build.rs
+ create mode 100644 crates/lode-js/examples/page.rs
+ create mode 100644 crates/lode-js/examples/start.rs
  delete mode 100644 crates/lode-js/src/base_frame.rs
  delete mode 100644 crates/lode-js/src/event_loop/import_jobs.rs
  delete mode 100644 crates/lode-js/src/global_names.rs
@@ -975,6 +983,277 @@ index 3d38c5e..ebc6601 100644
 -boa_parser = { path = "third_party/boa/boa_parser" }
 +boa_engine = { path = "/home/user/JavaScript-lodestone/lodestone/boa/engine" }
 +boa_gc = { path = "/home/user/JavaScript-lodestone/lodestone/boa/gc" }
+diff --git a/crates/lode-js/Cargo.toml b/crates/lode-js/Cargo.toml
+index b8bd4c3..296dccd 100644
+--- a/crates/lode-js/Cargo.toml
++++ b/crates/lode-js/Cargo.toml
+@@ -51,3 +51,7 @@ roxmltree.workspace = true
+ flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+ regex-lite = "0.1.9"
+ unicode-segmentation.workspace = true
++
++[build-dependencies]
++# Compiles the bindings' scripts (build.rs).
++boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b"] }
+diff --git a/crates/lode-js/build.rs b/crates/lode-js/build.rs
+new file mode 100644
+index 0000000..eef227c
+--- /dev/null
++++ b/crates/lode-js/build.rs
+@@ -0,0 +1,65 @@
++//! Compiles the bindings' own scripts, so that a page's context loads them instead of parsing
++//! them. The image of a script holds its source: positions, `toString` and errors are the same.
++
++use std::fmt::Write as _;
++use std::path::{Path, PathBuf};
++use std::{env, fs};
++
++fn scripts(directory: &Path, found: &mut Vec<PathBuf>) {
++    for entry in fs::read_dir(directory).expect("a source directory") {
++        let path = entry.expect("a directory entry").path();
++        if path.is_dir() {
++            scripts(&path, found);
++        } else if path.extension().is_some_and(|extension| extension == "js") {
++            found.push(path);
++        }
++    }
++}
++
++fn compile_all() {
++    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
++    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
++    println!("cargo:rerun-if-changed=src");
++    let mut found = Vec::new();
++    scripts(&root.join("src"), &mut found);
++    found.sort();
++    let source = |path: &Path| fs::read_to_string(path).expect("a script");
++    let custom = out.join("custom.js");
++    fs::write(
++        &custom,
++        format!(
++            "(function(n,...hooks){{const validation=({})(...hooks);return ({})(n,validation)}})",
++            source(&root.join("src/dom/validation.js")),
++            source(&root.join("src/dom/custom_core.js"))
++        ),
++    )
++    .expect("a script");
++    found.push(custom);
++    let mut table = String::from("&[\n");
++    for (index, script) in found.iter().enumerate() {
++        // The path the script is parsed with: `PATH` in src/sort.rs.
++        let path = script.ends_with("src/sort.js").then_some("lodestone:sort");
++        let image = boa_engine::images::compile(&source(script), path)
++            .unwrap_or_else(|error| panic!("{}: {error}", script.display()));
++        let file = out.join(format!("{index}.oxc"));
++        fs::write(&file, image).expect("an image");
++        writeln!(
++            table,
++            "    boa_engine::images::Image {{ source: include_str!({script:?}), path: {path:?}, \
++             image: include_bytes!({file:?}) }},"
++        )
++        .expect("a string");
++    }
++    table.push(']');
++    fs::write(out.join("images.rs"), table).expect("the table");
++}
++
++fn main() {
++    // An unoptimized parser needs more stack than a build script's main thread has.
++    std::thread::Builder::new()
++        .stack_size(256 << 20)
++        .spawn(compile_all)
++        .expect("a thread")
++        .join()
++        .expect("the scripts compile");
++}
+diff --git a/crates/lode-js/examples/page.rs b/crates/lode-js/examples/page.rs
+new file mode 100644
+index 0000000..c28d32e
+--- /dev/null
++++ b/crates/lode-js/examples/page.rs
+@@ -0,0 +1,88 @@
++//! Runs the inline scripts of an HTML file with the bindings but no layout, `N` times, and
++//! prints the median time of each part in milliseconds: `page FILE.html [N]`.
++
++use std::cell::RefCell;
++use std::rc::Rc;
++use std::time::{Duration, Instant};
++
++use lode_js::dom::navigation::{Navigation, Position};
++use lode_js::{EventLoop, Limits, LoopLimits};
++
++fn scripts(html: &str) -> Vec<String> {
++    let mut found = Vec::new();
++    let mut rest = html;
++    while let Some(start) = rest.find("<script>") {
++        let body = &rest[start + 8..];
++        let end = body.find("</script>").expect("a closed script");
++        found.push(body[..end].to_owned());
++        rest = &body[end..];
++    }
++    found
++}
++
++fn main() {
++    let mut args = std::env::args().skip(1);
++    let file = args.next().expect("a file");
++    let runs: usize = args.next().map_or(1, |n| n.parse().expect("a count"));
++    let html = std::fs::read_to_string(&file).expect("the file");
++    std::thread::Builder::new()
++        .stack_size(256 << 20)
++        .spawn(move || {
++            let sources = scripts(&html);
++            let shell: String = sources.iter().fold(html.clone(), |html, source| {
++                html.replace(source.as_str(), "")
++            });
++            let mut times = Vec::new();
++            for run in 0..runs {
++                let doc = lode_html::parse_document(&shell).document;
++                let limits = Limits {
++                    deadline: Some(Duration::from_secs(600)),
++                    ..Limits::default()
++                };
++                let start = Instant::now();
++                let mut page = EventLoop::new(limits, LoopLimits::default());
++                page.js_mut()
++                    .attach_document(Rc::new(RefCell::new(doc)))
++                    .expect("the bindings");
++                let position = Position {
++                    index: 0,
++                    length: 1,
++                    state: None,
++                    manual: false,
++                };
++                let nav = Navigation::new(
++                    url::Url::parse("https://a.test/").expect("a URL"),
++                    position,
++                    |_, u| u.clone(),
++                    |_, _| true,
++                    |_, _, _| {},
++                );
++                page.js_mut()
++                    .attach_navigation(Rc::new(RefCell::new(nav)))
++                    .expect("a window");
++                let started = start.elapsed();
++                for source in &sources {
++                    if let Err(error) = page.js_mut().eval(source)
++                        && run == 0
++                    {
++                        println!("{error:?}");
++                    }
++                }
++                let ran = start.elapsed();
++                if run == 0 {
++                    println!("title {:?}", page.js_mut().eval("document.title"));
++                }
++                times.push((ran, started));
++            }
++            times.sort();
++            let (ran, started) = times[times.len() / 2];
++            println!(
++                "{file}: start {:.1} scripts {:.1}",
++                started.as_secs_f64() * 1e3,
++                (ran - started).as_secs_f64() * 1e3
++            );
++        })
++        .unwrap()
++        .join()
++        .unwrap();
++}
+diff --git a/crates/lode-js/examples/start.rs b/crates/lode-js/examples/start.rs
+new file mode 100644
+index 0000000..0287a5c
+--- /dev/null
++++ b/crates/lode-js/examples/start.rs
+@@ -0,0 +1,88 @@
++//! What a page's script context costs before the page's own scripts, and what the first use of
++//! some lazily installed bindings adds: medians in milliseconds.
++
++use std::cell::RefCell;
++use std::rc::Rc;
++use std::time::Instant;
++
++use lode_js::{EventLoop, JsContext, Limits, LoopLimits};
++
++const USES: &[(&str, &str)] = &[
++    (
++        "events",
++        "document.addEventListener('x', function(){}); document.dispatchEvent(new Event('x'))",
++    ),
++    (
++        "elements",
++        "var d=document.createElement('div'); d.className='a'; d.id='b'; document.documentElement.appendChild(d); d.classList.add('c')",
++    ),
++    ("fetch", "new Request('https://a.test/'); new Headers()"),
++    ("streams", "new ReadableStream()"),
++    ("url", "new URL('https://a.test/x').href"),
++    ("intl", "new Intl.DateTimeFormat('sv').format(0)"),
++    (
++        "custom",
++        "customElements.define('x-a', class extends HTMLElement{})",
++    ),
++    ("forms", "document.createElement('input').value='a'"),
++];
++
++fn page() -> EventLoop {
++    let doc = lode_html::parse_document("<!doctype html><body><p>a").document;
++    let mut page = EventLoop::new(Limits::default(), LoopLimits::default());
++    page.js_mut()
++        .attach_document(Rc::new(RefCell::new(doc)))
++        .expect("the bindings");
++    page
++}
++
++fn median(mut times: Vec<f64>) -> f64 {
++    times.sort_by(f64::total_cmp);
++    times[times.len() / 2]
++}
++
++fn main() {
++    std::thread::Builder::new()
++        .stack_size(256 << 20)
++        .spawn(|| {
++            let runs = 31;
++            let time = |use_: Option<&str>| {
++                median(
++                    (0..runs)
++                        .map(|_| {
++                            let start = Instant::now();
++                            let mut page = page();
++                            if let Some(source) = use_ {
++                                if let Err(error) = page.js_mut().eval(source) {
++                                    println!("{source}: {error:?}");
++                                }
++                            }
++                            let took = start.elapsed().as_secs_f64() * 1e3;
++                            drop(page);
++                            took
++                        })
++                        .collect(),
++                )
++            };
++            println!(
++                "bare engine {:.3}",
++                median(
++                    (0..runs)
++                        .map(|_| {
++                            let start = Instant::now();
++                            std::hint::black_box(JsContext::new(Limits::default()));
++                            start.elapsed().as_secs_f64() * 1e3
++                        })
++                        .collect()
++                )
++            );
++            let base = time(None);
++            println!("page        {base:.3}");
++            for (name, source) in USES {
++                println!("{name:11} +{:.3}", time(Some(source)) - base);
++            }
++        })
++        .unwrap()
++        .join()
++        .unwrap();
++}
 diff --git a/crates/lode-js/src/base_frame.rs b/crates/lode-js/src/base_frame.rs
 deleted file mode 100644
 index 8fda741..0000000
@@ -1450,6 +1729,27 @@ index d42dcba..1e5d678 100644
      let f = ctx
          .get_data::<Reflect>()
          .ok_or_else(illegal)?
+diff --git a/crates/lode-js/src/dom/custom.rs b/crates/lode-js/src/dom/custom.rs
+index fcc917c..fc1083a 100644
+--- a/crates/lode-js/src/dom/custom.rs
++++ b/crates/lode-js/src/dom/custom.rs
+@@ -218,14 +218,10 @@ pub(super) fn install(
+ ) -> JsResult<()> {
+     use super::lazy::{HIDDEN, READ_ONLY};
+     ctx.insert_data(Documents::default());
+-    let source = format!(
+-        "(function(n,...hooks){{const validation=({})(...hooks);return ({})(n,validation)}})",
+-        include_str!("validation.js"),
+-        include_str!("custom_core.js")
+-    );
+     let core = factory(
+         ctx,
+-        &source,
++        // validation.js and custom_core.js as one script (build.rs).
++        include_str!(concat!(env!("OUT_DIR"), "/custom.js")),
+         &[
+             name,
+             validity,
 diff --git a/crates/lode-js/src/dom/errors.rs b/crates/lode-js/src/dom/errors.rs
 index 40291c0..23aaf2b 100644
 --- a/crates/lode-js/src/dom/errors.rs
@@ -2692,10 +2992,10 @@ index adc77e3..0000000
 -    }
 -}
 diff --git a/crates/lode-js/src/lib.rs b/crates/lode-js/src/lib.rs
-index dda906b..a0bd97a 100644
+index dda906b..ae265e3 100644
 --- a/crates/lode-js/src/lib.rs
 +++ b/crates/lode-js/src/lib.rs
-@@ -44,11 +44,9 @@
+@@ -44,23 +44,21 @@
  //! its call frames on Boa's VM stack, so every later call returns [`JsError::Poisoned`] and the
  //! caller must drop the context. All other errors leave the context usable.
  
@@ -2707,7 +3007,11 @@ index dda906b..a0bd97a 100644
  pub mod modules;
  mod origin;
  mod sort;
-@@ -57,10 +55,7 @@ pub use console::ConsoleLevel;
+ 
++/// The scripts in this crate as build.rs compiled them.
++static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
++
+ pub use console::ConsoleLevel;
  pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
  pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
  
@@ -2718,7 +3022,7 @@ index dda906b..a0bd97a 100644
  use std::time::{Duration, Instant};
  
  use boa_engine::builtins::promise::PromiseState;
-@@ -82,7 +77,8 @@ pub struct Limits {
+@@ -82,7 +80,8 @@ pub struct Limits {
      /// Longest run of prefix-operator characters (`! ~ + -`, whitespace ignored) accepted.
      /// Default 128.
      pub max_operator_run: usize,
@@ -2728,7 +3032,7 @@ index dda906b..a0bd97a 100644
      pub loop_iteration_limit: u64,
      /// Nested JS calls allowed. Default 256.
      pub recursion_limit: usize,
-@@ -100,7 +96,7 @@ impl Default for Limits {
+@@ -100,7 +99,7 @@ impl Default for Limits {
              max_source_bytes: 1 << 20,
              max_nesting: 128,
              max_operator_run: 128,
@@ -2737,7 +3041,7 @@ index dda906b..a0bd97a 100644
              recursion_limit: 256,
              stack_size_limit: 10 * 1024,
              deadline: Some(Duration::from_secs(1)),
-@@ -180,7 +176,7 @@ pub enum Value {
+@@ -180,7 +179,7 @@ pub enum Value {
  /// A Boa context with [`Limits`]. One realm; no host objects until [`JsContext::attach_document`]
  /// or an [`EventLoop`] adds some; no I/O.
  pub struct JsContext {
@@ -2746,7 +3050,7 @@ index dda906b..a0bd97a 100644
      limits: Limits,
      poisoned: bool,
      /// The original throw is retained for one evaluation so ErrorEvent.error
-@@ -200,9 +196,6 @@ pub struct JsContext {
+@@ -200,9 +199,6 @@ pub struct JsContext {
      pub(crate) dom: Option<Rc<dom::Shared>>,
      /// The module loader (see the `modules` module); shared with Boa.
      modules: Rc<modules::WebModuleLoader>,
@@ -2756,7 +3060,15 @@ index dda906b..a0bd97a 100644
  }
  
  /// Characters of padding a context puts in front of all its scripts together to move them to
-@@ -278,21 +271,18 @@ impl JsContext {
+@@ -260,6 +256,7 @@ impl JsContext {
+     /// kinds get [`modules::WebModuleLoader`], which only loads sources the host fetched and,
+     /// without a resolver from the host, refuses every import.
+     fn builder(modules: &Rc<modules::WebModuleLoader>) -> ContextBuilder {
++        boa_engine::images::install(IMAGES);
+         ContextBuilder::new().module_loader(modules.clone())
+     }
+ 
+@@ -278,21 +275,18 @@ impl JsContext {
      }
  
      fn with_context(
@@ -2780,7 +3092,7 @@ index dda906b..a0bd97a 100644
          rt.set_stack_size_limit(limits.stack_size_limit);
          Self {
              ctx,
-@@ -305,7 +295,6 @@ impl JsContext {
+@@ -305,7 +299,6 @@ impl JsContext {
              rejections: None,
              dom: None,
              modules,
@@ -2788,7 +3100,7 @@ index dda906b..a0bd97a 100644
          }
      }
  
-@@ -411,7 +400,7 @@ impl JsContext {
+@@ -411,7 +404,7 @@ impl JsContext {
              .on_base(move |ctx| module.load_link_evaluate(ctx))
              .map_err(convert_error)?;
          let drained = self.drain_jobs(deadline);
@@ -2797,7 +3109,7 @@ index dda906b..a0bd97a 100644
              PromiseState::Rejected(reason) => {
                  // The error is reported here, so the evaluation promise is not also an unhandled
                  // rejection. It is taken off the tracker directly: adding a handler with `catch`
-@@ -425,7 +414,7 @@ impl JsContext {
+@@ -425,7 +418,7 @@ impl JsContext {
                  {
                      tracker.handle(&p);
                  }
@@ -2806,7 +3118,7 @@ index dda906b..a0bd97a 100644
              }
              _ => Ok(()),
          };
-@@ -455,7 +444,7 @@ impl JsContext {
+@@ -455,7 +448,7 @@ impl JsContext {
              {
                  let obj = p.clone().upcast();
                  if let Ok(promise) = JsPromise::from_object(obj.clone())
@@ -2815,7 +3127,7 @@ index dda906b..a0bd97a 100644
                  {
                      let index = pending
                          .iter()
-@@ -470,16 +459,19 @@ impl JsContext {
+@@ -470,16 +463,19 @@ impl JsContext {
              .into_iter()
              .enumerate()
              .filter(|(i, _)| !cancelled.contains(i))
@@ -2840,7 +3152,7 @@ index dda906b..a0bd97a 100644
              .collect()
      }
  
-@@ -669,7 +661,7 @@ impl JsContext {
+@@ -669,7 +665,7 @@ impl JsContext {
      /// call of this method or at the end of the next event-loop task.
      pub fn collect_garbage(&mut self) {
          self.ctx.clear_kept_objects();
@@ -2849,7 +3161,7 @@ index dda906b..a0bd97a 100644
          self.sweep_wrappers();
          // The listeners of nodes the host freed since the last sweep go too.
          if let Some(d) = &self.dom {
-@@ -749,7 +741,6 @@ impl JsContext {
+@@ -749,7 +745,6 @@ impl JsContext {
          ) {
              return Err(JsError::TooDeeplyNested);
          }
@@ -2857,7 +3169,7 @@ index dda906b..a0bd97a 100644
          // The script's code is attributed to the location in effect (see the `origin` module).
          let path = origin::script_path(&self.ctx);
          let padded = self.pad(source, line, column);
-@@ -765,7 +756,6 @@ impl JsContext {
+@@ -765,7 +760,6 @@ impl JsContext {
          })?;
          let start = Instant::now();
          let deadline = self.limits.deadline.map(|d| start + d);
@@ -2865,7 +3177,7 @@ index dda906b..a0bd97a 100644
          let value = {
              let harvested = self
                  .on_base(dom::observer::harvest)
-@@ -778,13 +768,11 @@ impl JsContext {
+@@ -778,13 +772,11 @@ impl JsContext {
              // script that defined the element, not to this one, so they run like the checkpoint:
              // with an unknown location, and an error they throw is muted for the page.
              if dom::custom::pending(&self.ctx) {
@@ -2881,7 +3193,7 @@ index dda906b..a0bd97a 100644
              match run {
                  Ok(Some(r)) => r,
                  Ok(None) => {
-@@ -841,13 +829,12 @@ impl JsContext {
+@@ -841,13 +833,12 @@ impl JsContext {
          Ok(Value::Undefined)
      }
  
@@ -2899,7 +3211,7 @@ index dda906b..a0bd97a 100644
      }
  
      fn mark_checkpoint_error(&mut self, r: &Result<(), JsError>) {
-@@ -897,7 +884,6 @@ impl JsContext {
+@@ -897,7 +888,6 @@ impl JsContext {
      fn deliver_reactions(
          &mut self,
          source: &'static str,
@@ -2907,7 +3219,7 @@ index dda906b..a0bd97a 100644
          deadline: Option<Instant>,
      ) -> Result<(), JsError> {
          let cell = self
-@@ -911,9 +897,7 @@ impl JsContext {
+@@ -911,9 +901,7 @@ impl JsContext {
          let r = (|| {
              let delivery = Script::parse(Source::from_bytes(source), None, &mut self.ctx)
                  .map_err(convert_error)?;
@@ -2918,7 +3230,7 @@ index dda906b..a0bd97a 100644
              match run {
                  Ok(Some(result)) => result.map(|_| ()).map_err(convert_error),
                  Ok(None) => {
-@@ -931,7 +915,7 @@ impl JsContext {
+@@ -931,7 +919,7 @@ impl JsContext {
  
      fn drain_jobs_inner(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
          if dom::layers::pending(&self.ctx) {
@@ -2927,7 +3239,7 @@ index dda906b..a0bd97a 100644
          }
          self.on_base(dom::observer::checkpoint)
              .and_then(|r| r)
-@@ -970,7 +954,7 @@ impl JsContext {
+@@ -970,7 +958,7 @@ impl JsContext {
              JsVariant::Float64(r) => Value::Number(r),
              JsVariant::String(s) => Value::String(s.to_std_string_escaped()),
              // `display` renders without running script (no getters, no `toString` overrides).
@@ -2936,7 +3248,7 @@ index dda906b..a0bd97a 100644
          })
      }
  }
-@@ -999,6 +983,8 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize)
+@@ -999,6 +987,8 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize)
  /// longer punctuator). Strings, templates, comments and regular expressions are skipped.
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  pub(crate) enum Token<'a> {
@@ -2945,7 +3257,7 @@ index dda906b..a0bd97a 100644
      Word(&'a [u8]),
      Punct(u8),
  }
-@@ -1065,9 +1051,11 @@ pub(crate) fn scan<'a>(
+@@ -1065,9 +1055,11 @@ pub(crate) fn scan<'a>(
              b'\'' | b'"' => {
                  // A string ends at its quote or, malformed, at a line break.
                  i += 1;
@@ -2957,7 +3269,7 @@ index dda906b..a0bd97a 100644
                  i += 1;
                  run = 0;
                  regex_ok = false;
-@@ -1176,19 +1164,18 @@ pub(crate) fn scan<'a>(
+@@ -1176,19 +1168,18 @@ pub(crate) fn scan<'a>(
      true
  }
  
@@ -2989,7 +3301,7 @@ index dda906b..a0bd97a 100644
      }
  }
  
-@@ -1203,7 +1190,7 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
+@@ -1203,7 +1194,7 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
      if let Some(m) = dom::describe_exception(&e) {
          return JsError::Thrown(origin::clean(m));
      }
@@ -2998,7 +3310,7 @@ index dda906b..a0bd97a 100644
  }
  
  #[cfg(test)]
-@@ -1421,48 +1408,25 @@ mod tests {
+@@ -1421,48 +1412,25 @@ mod tests {
      fn deep_recursion_hits_the_recursion_limit() {
          on_big_stack(|| {
              let mut c = quick();
@@ -3060,7 +3372,7 @@ index dda906b..a0bd97a 100644
      #[test]
      fn uncaught_throws_across_a_frame_do_not_exhaust_the_stack() {
          let mut c = JsContext::new(Limits {
-@@ -1483,27 +1447,7 @@ mod tests {
+@@ -1483,27 +1451,7 @@ mod tests {
      }
  
      #[test]
@@ -3089,7 +3401,7 @@ index dda906b..a0bd97a 100644
          let mut c = quick();
          let stack = c.eval(
              "function f() { return new Error('x').stack; }\n\
-@@ -1514,21 +1458,17 @@ mod tests {
+@@ -1514,21 +1462,17 @@ mod tests {
              panic!("{stack:?}")
          };
          assert!(stack.starts_with("    at f ("), "{stack}");
@@ -3113,7 +3425,7 @@ index dda906b..a0bd97a 100644
          // The accessor looks as before: same name, length, attributes and setter behaviour.
          assert_eq!(
              c.eval(
-@@ -1587,13 +1527,12 @@ mod tests {
+@@ -1587,13 +1531,12 @@ mod tests {
              ),
              Ok(Value::String("q".into()))
          );
@@ -3129,7 +3441,7 @@ index dda906b..a0bd97a 100644
          assert!(m.contains("at f ("), "{m}");
      }
  
-@@ -1622,25 +1561,21 @@ mod tests {
+@@ -1622,25 +1565,21 @@ mod tests {
                  ..Limits::default()
              });
              let r = c.eval("function f(a, b, c, d) { return f(a, b, c, d) + 1; } f(1, 2, 3, 4)");
@@ -3163,7 +3475,7 @@ index dda906b..a0bd97a 100644
          });
      }
  
-@@ -1653,7 +1588,10 @@ mod tests {
+@@ -1653,7 +1592,10 @@ mod tests {
              });
              let r = c.eval("var a = []; while (true) { a.push(a.length); }");
              assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::LoopIteration)));
