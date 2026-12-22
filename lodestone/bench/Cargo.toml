@@ -1,0 +1,32 @@
+# Outside the engine's workspace on purpose: the engine must never depend on Boa or C.
+[workspace]
+
+[package]
+name = "lode-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# `test262-host` for its worker, the public compile-without-running call.
+quickjs-oxide = { path = "../..", features = ["test262-host"] }
+quickjs-oxide-host = { path = "../../adapters/native" }
+# As lode-js depends on it; the patch below is Lodestone's copy (run.py setup).
+boa_engine = { version = "0.22.0", default-features = false, features = ["annex-b"] }
+# QuickJS (C). `allocator` lets the memory binary count its allocations.
+rquickjs = { version = "0.15", features = ["allocator"] }
+# Safe process CPU clock.
+rustix = { version = "1", features = ["time"] }
+# The counting allocator of the memory binary.
+peakmem-alloc = "0.3"
+# Current heap bytes (peakmem-alloc only gives the peak).
+cap = "0.1"
+
+[patch.crates-io]
+boa_ast = { path = "vendor/lodestone/third_party/boa/boa_ast" }
+boa_engine = { path = "vendor/lodestone/third_party/boa/boa_engine" }
+boa_parser = { path = "vendor/lodestone/third_party/boa/boa_parser" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
