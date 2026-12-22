@@ -16,14 +16,14 @@ template true
 superProperty true
 spread true
 inner outer <eval> true false true
-caller <eval> ""
+caller <eval> "Error"
 make <eval> true
 TypeError
 TypeError
 number 64
 64
 3 deep deep deep
-""
+"Error"
 true
 64
 64

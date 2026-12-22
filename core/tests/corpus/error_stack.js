@@ -13,13 +13,16 @@ e.stack = 'mine';
 print(e.stack, Object.keys(e).join(), get.call(e) !== 'mine');
 
 // The names of the frames a text lists, and the places of those that have one.
+function frames(stack) {
+    return stack.split('\n').filter(function (line) { return /^    at /.test(line); });
+}
 function names(stack) {
-    return stack.split('\n').filter(Boolean).map(function (line) {
+    return frames(stack).map(function (line) {
         return line.trim().split(' ')[1];
     }).join(' ');
 }
 function placed(stack) {
-    return stack.split('\n').filter(Boolean).map(function (line) {
+    return frames(stack).map(function (line) {
         return /:\d+:\d+\)$/.test(line) || /\(native\)$/.test(line);
     }).every(Boolean);
 }
@@ -65,7 +68,7 @@ try { Error.captureStackTrace(Object.preventExtensions({})); } catch (x) { print
 
 print(typeof Error.stackTraceLimit, Error.stackTraceLimit);
 function deep(n) { return n ? deep(n - 1) : new Error().stack; }
-function count() { return deep(100).split('\n').length - 1; }
+function count() { return frames(deep(100)).length; }
 print(count());
 Error.stackTraceLimit = 3; print(count(), names(deep(5)));
 Error.stackTraceLimit = 0; print(JSON.stringify(new Error().stack));

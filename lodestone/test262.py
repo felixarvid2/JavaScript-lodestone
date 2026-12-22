@@ -40,8 +40,16 @@ def url(path):
 
 @functools.lru_cache(maxsize=32)
 def fixtures(directory):
-    return {url(p.relative_to(ROOT)): p.read_text(encoding="utf-8")
-            for p in (ROOT / directory).glob("*_FIXTURE.js")}
+    return {url(p.relative_to(ROOT)): contents(p.read_bytes())
+            for p in (ROOT / directory).glob("*_FIXTURE*")}
+
+
+def contents(data):
+    """A fixture's bytes for JSON: a string if they are UTF-8, else a list."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return list(data)
 
 
 def cases(path):
@@ -58,6 +66,8 @@ def cases(path):
     includes.extend(meta.get("includes", []))
     harness = [LIB[name] for name in includes]
     files = fixtures(path.parent) if "module" in flags or "import(" in source else {}
+    if files:
+        files = {**files, url(path): source}  # for a test that imports itself
     for mode in variants(flags):
         code = source
         if mode == "strict":

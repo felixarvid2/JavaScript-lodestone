@@ -199,8 +199,13 @@ pub(super) fn stack_get(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     if !cx.heap.header(object).has(flags::ERROR) {
         return Ok(Value::UNDEFINED);
     }
-    let text = vm_error::captured_stack(cx.heap, cx.realm, object).unwrap_or(cx.realm.names.empty);
-    Ok(Value::string(text))
+    let trace = vm_error::captured_stack(cx.heap, cx.realm, object).unwrap_or(cx.realm.names.empty);
+    let Some(header) = vm_error::captured_header(cx.heap, cx.realm, object) else {
+        return Ok(Value::string(trace));
+    };
+    let header = ops::units(cx.heap, header);
+    let text = vm_error::joined_stack(header, cx.heap.string(trace).repr().units());
+    ops::alloc_units(cx, &text)
 }
 
 /// `set Error.prototype.stack`: `SetterThatIgnoresPrototypeProperties`, for a
@@ -235,8 +240,14 @@ pub(super) fn capture_stack_trace(cx: &mut Cx<'_>, site: CallSite) -> Result<Val
     };
     let below = below.as_object().filter(|_| cx.heap.is_callable(below));
     let trace = vm_error::backtrace(cx, true, None, 0, below);
-    let text =
-        vm_error::trace_string(cx, &trace.text).map_err(|error| vm_error::heap_error(cx, error))?;
+    let header = vm_error::stack_header(cx, object);
+    // The printer leaves the header out of an error's own `stack`.
+    if cx.heap.header(object).has(flags::ERROR) {
+        vm_error::set_stack_header(cx, object, &header)
+            .map_err(|error| vm_error::heap_error(cx, error))?;
+    }
+    let text = vm_error::joined_stack(header, trace.text.encode_utf16());
+    let text = ops::alloc_units(cx, &text)?;
     cx.heap.roots().push(text);
     let descriptor = Descriptor::data(text, true, false, true);
     let key = Names::key(cx.realm.names.stack);

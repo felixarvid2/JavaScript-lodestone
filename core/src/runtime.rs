@@ -317,9 +317,10 @@ pub struct Realm {
     pub(crate) symbols: WellKnown,
     /// The private key under which a home object keeps its class's brand.
     pub(crate) brand: SymbolId,
-    /// The private key under which an error object keeps the text that
-    /// `Error.prototype.stack` returns.
+    /// The private keys under which an error object keeps the backtrace and
+    /// the header that `Error.prototype.stack` returns.
     pub(crate) error_stack: SymbolId,
+    pub(crate) error_header: SymbolId,
     /// `%RegExp.prototype%`'s flag accessors as installed, for the `flags`
     /// getter's fast path.
     pub(crate) regexp_flags: core::cell::Cell<Option<crate::builtins::RegExpFlagCache>>,
@@ -662,6 +663,8 @@ impl Runtime {
         heap.add_fixed_root(Value::symbol(brand));
         let error_stack = heap.alloc_symbol(None, true)?;
         heap.add_fixed_root(Value::symbol(error_stack));
+        let error_header = heap.alloc_symbol(None, true)?;
+        heap.add_fixed_root(Value::symbol(error_header));
         let realm = Realm {
             global: core::cell::Cell::new(base.global),
             lazy_builtins: config.lazy_builtins,
@@ -671,6 +674,7 @@ impl Runtime {
             symbols,
             brand,
             error_stack,
+            error_header,
             regexp_flags: core::cell::Cell::new(None),
             regexp_instance_shape: core::cell::Cell::new(None),
         };

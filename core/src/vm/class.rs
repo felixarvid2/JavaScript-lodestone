@@ -280,8 +280,12 @@ fn class_op_rooted(
             let Some(target) = target.as_object() else {
                 return Err(error::type_error(cx, "invalid 'in' operand"));
             };
-            let key = private_name(cx, name)?;
-            let has = cx.heap.lookup_own(target, key).is_some();
+            // A name a computed key reads before its class created it: no
+            // object has it yet.
+            let has = name.as_symbol().is_some_and(|name| {
+                let key = PropertyKey::symbol(name);
+                cx.heap.lookup_own(target, key).is_some()
+            });
             set_reg(cx, frame, insn.a, Value::bool(has));
         }
         Opcode::GetPrivateMethod => {
@@ -309,7 +313,8 @@ fn class_op_rooted(
             let Some(target) = target.as_object() else {
                 return Err(error::type_error(cx, "invalid 'in' operand"));
             };
-            let has = brand_check(cx, Value::object(target), method)?;
+            // Likewise for a method whose class has no brand yet.
+            let has = has_brand(cx, method) && brand_check(cx, Value::object(target), method)?;
             set_reg(cx, frame, insn.a, Value::bool(has));
         }
         Opcode::CopyData => {
@@ -435,7 +440,7 @@ fn private_key(name: Value) -> PropertyKey {
 fn private_name(cx: &mut Cx<'_>, name: Value) -> Result<PropertyKey, Throw> {
     match name.as_symbol() {
         Some(symbol) => Ok(PropertyKey::symbol(symbol)),
-        None => Err(error::type_error(cx, "private class field is not defined")),
+        None => Err(error::type_error(cx, "not a symbol")),
     }
 }
 
@@ -627,6 +632,18 @@ fn brand_check(cx: &mut Cx<'_>, target: Value, method: Value) -> Result<bool, Th
     let brand = cx.heap.get_slot(ObjectId(home), slot);
     let target = private_target(cx, target)?;
     Ok(cx.heap.lookup_own(target, private_key(brand)).is_some())
+}
+
+/// Whether `method`'s class has made its brand.
+#[cold]
+#[inline(never)]
+fn has_brand(cx: &Cx<'_>, method: Value) -> bool {
+    let key = PropertyKey::symbol(cx.realm.brand);
+    method
+        .as_object()
+        .filter(|&method| cx.heap.object_kind(method) == crate::ObjectKind::Function)
+        .map(|method| cx.heap.function_record(method).home_object)
+        .is_some_and(|home| home != NONE && cx.heap.lookup_own(ObjectId(home), key).is_some())
 }
 
 fn check_brand(cx: &mut Cx<'_>, target: Value, method: Value) -> Result<(), Throw> {

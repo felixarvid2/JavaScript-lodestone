@@ -805,7 +805,15 @@ impl Printer<'_, '_> {
             (!flags.has(PropertyFlags::ACCESSOR)).then_some(())
         };
         if heap.lookup_own(object, key).is_some() || prototype_data().is_some() {
-            return self.raw_string(object, name);
+            let mut units = self.raw_string(object, name)?;
+            // The header is printed from `name` and `message`, so a `stack`
+            // that starts with the captured one (`captureStackTrace`, or
+            // `e.stack = e.stack`) is shown without it.
+            if let Some(header) = crate::vm::error::captured_header(heap, self.cx.realm, object) {
+                let header = heap.string(header).repr();
+                crate::vm::error::strip_header(&mut units, header.units());
+            }
+            return Some(units);
         }
         let id = crate::vm::error::captured_stack(heap, self.cx.realm, object)?;
         Some(heap.string(id).repr().units().collect())

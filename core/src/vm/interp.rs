@@ -1756,7 +1756,9 @@ fn set_global(
         cx.heap.ics.count_miss(site, filled);
         return Ok(());
     }
-    if strict && !property::has(cx, global, key)? {
+    // HasBinding: a proxy in the global object's prototype chain sees it in
+    // sloppy code too.
+    if !property::has(cx, global, key)? && strict {
         return Err(key_error(
             cx,
             ErrorKind::Reference,
@@ -1851,8 +1853,12 @@ fn delete_global(cx: &mut Cx<'_>, key: PropertyKey) -> Result<Value, Throw> {
     if cx.heap.lookup_own(lexical, key).is_some() {
         return Ok(Value::FALSE);
     }
-    let global = Value::object(cx.realm.global());
-    property::delete(cx, global, key, false).map(Value::bool)
+    let global = cx.realm.global();
+    // HasBinding, which a proxy in the global's prototype chain sees.
+    if !property::has(cx, global, key)? {
+        return Ok(Value::TRUE);
+    }
+    property::delete(cx, Value::object(global), key, false).map(Value::bool)
 }
 
 /// The declaration forms and checks of a script's prologue.

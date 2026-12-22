@@ -78,7 +78,7 @@ fn for_await_requires_the_contextual_keyword_and_an_of_head() {
         });
     }
     for source in [
-        "function f(values){ for (async() of values) {} }",
+        "'use strict'; function f(values){ for (async() of values) {} }",
         "function f(values){ for (async?.value of values) {} }",
     ] {
         assert_eq!(

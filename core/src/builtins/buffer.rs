@@ -729,21 +729,23 @@ pub(super) fn data_view_buffer(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
     Ok(cx.heap.internal_slot(object, 0))
 }
 
-/// `get DataView.prototype.byteLength`: +0 when the view is out of bounds
-/// (its buffer detached or shrunk), as for a typed array.
+/// `get DataView.prototype.byteLength`: a TypeError when the view is out of
+/// bounds (its buffer detached or shrunk).
 pub(super) fn data_view_byte_length(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_view(cx, &site)?;
-    let length = view_length(cx.heap, object).unwrap_or(0);
+    let Some(length) = view_length(cx.heap, object) else {
+        return Err(error::type_error(cx, "ArrayBuffer is detached or resized"));
+    };
     Ok(Value::number(length as f64))
 }
 
 /// `get DataView.prototype.byteOffset`, likewise.
 pub(super) fn data_view_byte_offset(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_view(cx, &site)?;
-    let offset = match view_length(cx.heap, object) {
-        Some(_) => typed::view(cx.heap, object).0.byte_offset,
-        None => 0,
-    };
+    if view_length(cx.heap, object).is_none() {
+        return Err(error::type_error(cx, "ArrayBuffer is detached or resized"));
+    }
+    let offset = typed::view(cx.heap, object).0.byte_offset;
     Ok(Value::number(offset as f64))
 }
 

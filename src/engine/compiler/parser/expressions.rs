@@ -131,7 +131,36 @@ impl<'source> Parser<'source> {
         // valid References but intentionally do not trigger NamedEvaluation.
         let direct_identifier_start = matches!(self.current().kind, TokenKind::Identifier(_))
             .then_some(self.current().span.start.byte_offset);
+        let start = self.current().span.start.byte_offset;
         self.parse_conditional()?;
+        if matches!(
+            self.current().kind,
+            TokenKind::Punctuator(
+                Punctuator::Equal
+                    | Punctuator::PlusAssign
+                    | Punctuator::MinusAssign
+                    | Punctuator::MultiplyAssign
+                    | Punctuator::DivideAssign
+                    | Punctuator::RemainderAssign
+                    | Punctuator::ExponentAssign
+                    | Punctuator::ShiftLeftAssign
+                    | Punctuator::ShiftRightAssign
+                    | Punctuator::UnsignedShiftRightAssign
+                    | Punctuator::BitAndAssign
+                    | Punctuator::BitOrAssign
+                    | Punctuator::BitXorAssign
+            )
+        ) && self.is_web_compat_target(start)
+        {
+            self.advance()?;
+            // The call is made, then the reference throws; the right side is
+            // only parsed.
+            self.emit_instruction(Instruction::ThrowInvalidAssignment)?;
+            self.parse_assignment_rhs()?;
+            self.emit_instruction(Instruction::Drop)?;
+            self.anonymous_function_definition = None;
+            return Ok(());
+        }
         if self.current_ir().context.last_optional_chain.is_some()
             && matches!(
                 self.current().kind,
@@ -295,6 +324,14 @@ impl<'source> Parser<'source> {
         // identifier assignment such as `x = obj.p = function(){}`.
         self.anonymous_function_definition = None;
         self.emit_member_put(target)
+    }
+
+    /// Whether the expression from `start` just parsed is a call in sloppy
+    /// code: Annex B's web-compatible assignment target, which throws a
+    /// ReferenceError when it runs instead of failing to parse.
+    pub(in crate::engine::compiler) fn is_web_compat_target(&self, start: usize) -> bool {
+        let function = self.current_ir();
+        !function.strict && function.context.last_call == Some((function.ops.len(), start))
     }
 
     /// Identifier logical assignment is QuickJS's depth-zero lvalue case. The
@@ -632,8 +669,9 @@ impl<'source> Parser<'source> {
             // QuickJS passes no power flag for a prefix-update operand. This
             // leaves `**` for the outer update expression, so `++x ** 2` is
             // valid while the operand itself must still be an lvalue.
+            let operand = self.current().span.start.byte_offset;
             self.parse_unary_with_power(PowerMode::None)?;
-            self.lower_update_expression(operator_span, increment, false)?;
+            self.lower_update_expression(operator_span, increment, false, operand)?;
             return self.parse_power_suffix(power_mode);
         }
         if matches!(self.current().kind, TokenKind::Keyword(Keyword::Await)) {
@@ -818,6 +856,7 @@ impl<'source> Parser<'source> {
     }
 
     pub(in crate::engine::compiler) fn parse_postfix(&mut self) -> Result<(), Error> {
+        let operand = self.current().span.start.byte_offset;
         self.parse_left_hand_side_expression()?;
         if !self.current().line_terminator_before
             && matches!(
@@ -827,7 +866,7 @@ impl<'source> Parser<'source> {
         {
             let operator_span = self.current().span;
             let increment = self.is_punctuator(Punctuator::Increment);
-            self.lower_update_expression(operator_span, increment, true)?;
+            self.lower_update_expression(operator_span, increment, true, operand)?;
             self.advance()?;
         }
         Ok(())
@@ -838,7 +877,21 @@ impl<'source> Parser<'source> {
     pub(in crate::engine::compiler) fn parse_left_hand_side_expression(
         &mut self,
     ) -> Result<(), Error> {
+        let start = self.current().span.start.byte_offset;
+        let parenthesized = self.is_punctuator(Punctuator::LeftParen);
         self.parse_primary(true)?;
+        // `(f())` is the call `f()`.
+        if parenthesized
+            && let Some((end, inner)) = self.current_ir().context.last_call
+            && end == self.current_ir().ops.len()
+            && self
+                .lexer
+                .source()
+                .get(start + 1..inner)
+                .is_some_and(|between| between.trim().is_empty())
+        {
+            self.current_ir_mut().context.last_call = Some((end, start));
+        }
         let mut optional_chain: Option<PendingOptionalChain> = None;
         loop {
             let optional_call = if self.is_punctuator(Punctuator::OptionalChain) {
@@ -945,6 +998,10 @@ impl<'source> Parser<'source> {
                     }
                 }
                 self.anonymous_function_definition = None;
+                if optional_chain.is_none() {
+                    let end = self.current_ir().ops.len();
+                    self.current_ir_mut().context.last_call = Some((end, start));
+                }
                 continue;
             }
             if optional_chain.is_some() && matches!(self.current().kind, TokenKind::Template(_)) {
@@ -970,7 +1027,13 @@ impl<'source> Parser<'source> {
         operator_span: Span,
         increment: bool,
         postfix: bool,
+        operand: usize,
     ) -> Result<(), Error> {
+        if self.is_web_compat_target(operand) {
+            self.emit_instruction(Instruction::ThrowInvalidAssignment)?;
+            self.anonymous_function_definition = None;
+            return Ok(());
+        }
         if self.current_ir().context.last_optional_chain.is_some() {
             return Err(self.syntax_here("invalid increment/decrement operand"));
         }

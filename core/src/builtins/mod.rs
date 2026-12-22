@@ -48,6 +48,7 @@ mod typed_array;
 mod uri;
 
 use crate::heap::HeapError;
+use crate::heap::atom::PropertyKey;
 use crate::heap::object::ObjectKind;
 use crate::heap::string::StringRepr;
 use crate::runtime::{Intrinsic, Names};
@@ -1293,9 +1294,32 @@ fn install_rooted(cx: &mut Cx<'_>) -> Result<ObjectId, HeapError> {
     regexp::record_flag_cache(cx)?;
     to_string_tag(cx, global, "global")?;
     order_globals(cx, global)?;
+    out_of_memory_error(cx)
+}
+
+/// The error an exhausted heap throws, made while the heap has room. Its
+/// strings are atoms: the pinned atoms stay a prefix that the keys of a
+/// loaded image extend.
+fn out_of_memory_error(cx: &mut Cx<'_>) -> Result<ObjectId, HeapError> {
     let message = cx.heap.intern("out of memory")?;
-    let error = vm_error::new_error(cx, ErrorKind::Internal, Value::string(message))?;
-    Ok(error.as_object().unwrap())
+    let header = cx.heap.intern("InternalError: out of memory")?;
+    let error = vm_error::new_bare_error(cx, ErrorKind::Internal)?;
+    let object = error.as_object().unwrap();
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(error);
+    let stack = PropertyKey::symbol(cx.realm.error_stack);
+    let properties = [
+        (Names::key(cx.realm.names.message), message),
+        (stack, cx.realm.names.empty),
+        (PropertyKey::symbol(cx.realm.error_header), header),
+    ];
+    for (key, value) in properties {
+        let flags = PropertyFlags::data(true, false, true);
+        cx.heap
+            .add_property(object, key, flags, Value::string(value))?;
+    }
+    cx.heap.roots().truncate(mark);
+    Ok(object)
 }
 
 /// The global object's properties in QuickJS's order: its

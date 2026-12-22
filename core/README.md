@@ -436,7 +436,8 @@ realm or check the prototype.
   takes `name`, `message` and `stack` from own data properties (the
   prototype's `name`, then its `constructor`'s) without running
   JavaScript.
-- Errors get `stack` at construction, from the frame table and the unit's
+- Errors get `stack` at construction: a `Name: message` header kept apart
+  from the lines of the frames, which come from the frame table and the unit's
   sparse `positions` table (a line and column from an instruction on), which
   the lowering derives from the front end's pc-to-source table. A JSON
   module's syntax error carries its position in the module.

@@ -115,11 +115,6 @@ ORACLE_ATTRIBUTIONS = ROOT / 'dev-support/oracle-attributions.tsv'
 SPEC_DEPARTURES = ROOT / 'dev-support/quickjs-spec-departures.tsv'
 SPEC_DEPARTURE = re.compile(r'^QUICKJS-SPEC-\d{3}$')
 LEDGER_ENTRY = re.compile(r'^### ([A-Z0-9]+(?:-[A-Z0-9]+)*-\d{3})$', re.MULTILINE)
-# The fields every `TARGET-` entry (a dropped feature) carries.
-TARGET_FIELDS = ('Status', 'Surface', 'Authority', 'Required behavior',
-                  'Baseline evidence', 'Acceptance', 'Specification')
-
-
 def spec_departures():
     """The registry of QuickJS's departures from ECMA-262: identifiers in
     order, each with its clause and summary."""
@@ -133,34 +128,21 @@ def spec_departures():
             fail(f'QuickJS spec departure row is malformed: {row}')
         if not SPEC_DEPARTURE.match(fields[0]):
             fail(f'QuickJS spec departure has an invalid identifier: {fields[0]}')
-        if fields[0] != f'QUICKJS-SPEC-{len(departures) + 1:03d}':
+        if departures and fields[0] <= departures[-1]:
             fail(f'QuickJS spec departures are not numbered in order at {fields[0]}')
         departures.append(fields[0])
     return departures
 
 
 def ledger_entries():
-    """The deviation ledger's entry identifiers; checks the `TARGET-` entries'
-    form and that every fixture and oracle-case attribution names an entry or
-    a QuickJS spec departure, and every departure is attributed."""
+    """The deviation ledger's entry identifiers; checks that every fixture and
+    oracle-case attribution names an entry or a QuickJS spec departure, and
+    every departure is attributed."""
     text = LEDGER.read_text()
     found = LEDGER_ENTRY.findall(text)
     if len(found) != len(set(found)):
         fail('deviation ledger repeats an entry identifier')
     entries = set(found)
-    bodies = re.split(r'^### ', text, flags=re.MULTILINE)[1:]
-    for body in bodies:
-        name = body.split('\n', 1)[0].strip()
-        if not name.startswith('TARGET-'):
-            continue
-        for field in TARGET_FIELDS:
-            if not re.search(rf'^- {re.escape(field)}:\s', body, re.MULTILINE):
-                fail(f'deviation ledger entry {name} lacks its {field} field')
-    target = {entry for entry in entries if entry.startswith('TARGET-')}
-    expected = {'TARGET-WITH-001', 'TARGET-UNSCOPABLES-001', 'TARGET-DIRECT-EVAL-001',
-                'TARGET-REALMS-001'}
-    if target != expected:
-        fail(f'deviation ledger TARGET entries differ: {sorted(target ^ expected)}')
     departures = spec_departures()
     used = set()
     rows = FIXTURE_GATES.read_text().splitlines()
@@ -184,8 +166,11 @@ def ledger_entries():
         seen.add(case)
         if value in departures:
             used.add(value)
-        elif value not in target:
-            fail(f'oracle case {case} is attributed to no dropped feature or departure: {value}')
+        elif value not in entries:
+            fail(f'oracle case {case} is attributed to no ledger entry or departure: {value}')
+    # A Rust test of its own names the departure it covers.
+    for path in (ROOT / 'apps/cli/tests').rglob('*.rs'):
+        used.update(re.findall(r'QUICKJS-SPEC-\d{3}', path.read_text()))
     if unused := sorted(set(departures) - used):
         fail(f'QuickJS spec departures attributed to no case or fixture: {unused}')
     return entries

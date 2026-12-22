@@ -153,6 +153,7 @@ impl<'a> Compiler<'a> {
         let prototype = self.realm.intrinsic(kind.prototype());
         let mark = self.heap.roots().mark();
         self.heap.roots().push(stack);
+        let message_text = message;
         let message = self.heap.alloc_string(message)?;
         self.heap.roots().push(Value::string(message));
         let result = (|| {
@@ -161,6 +162,7 @@ impl<'a> Compiler<'a> {
                 .alloc_object(crate::ObjectKind::Ordinary, Some(prototype), 1)?;
             self.heap
                 .set_object_flag(object, crate::heap::object::flags::ERROR);
+            self.heap.roots().push(Value::object(object));
             let key = crate::runtime::Names::key(self.realm.names.message);
             self.heap.add_property(
                 object,
@@ -174,6 +176,20 @@ impl<'a> Compiler<'a> {
                 key,
                 crate::PropertyFlags::data(true, false, true),
                 stack,
+            )?;
+            let name = kind.name();
+            let separator = if message_text.is_empty() { "" } else { ": " };
+            let header: alloc::vec::Vec<u16> = [name, separator, message_text]
+                .iter()
+                .flat_map(|part| part.encode_utf16())
+                .collect();
+            let header = self.heap.alloc_string_units(&header)?;
+            let key = crate::heap::atom::PropertyKey::symbol(self.realm.error_header);
+            self.heap.add_property(
+                object,
+                key,
+                crate::PropertyFlags::data(true, false, true),
+                Value::string(header),
             )?;
             Ok(Value::object(object))
         })();

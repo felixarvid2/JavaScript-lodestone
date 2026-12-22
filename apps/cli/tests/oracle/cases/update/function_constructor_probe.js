@@ -1,6 +1,8 @@
 // mode: print
 function frames(stack, count) {
-    return String(stack).split("\n").slice(0, count).join("|");
+    return String(stack).split("\n").filter(function (line) {
+        return /^    at /.test(line);
+    }).slice(0, count).join("|");
 }
 function text(value) {
     return value === undefined ? "undefined" : String(value);

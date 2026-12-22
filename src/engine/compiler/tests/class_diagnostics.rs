@@ -157,7 +157,7 @@ fn private_field_early_error_diagnostics_match_quickjs() {
 fn invalid_assignment_diagnostics_advance_to_rhs_like_quickjs() {
     for (source, column) in [
         ("1 = 0", 5),
-        ("f() += 0", 8),
+        ("'use strict'; f() += 0", 22),
         ("1 = @", 5),
         ("1 &&= 0", 7),
         ("f() ||= 0", 9),
@@ -186,7 +186,10 @@ fn invalid_assignment_diagnostics_advance_to_rhs_like_quickjs() {
 
 #[test]
 fn invalid_for_in_of_assignment_target_diagnostics_match_quickjs() {
-    for source in ["for(f() in {}) {}", "for(f() of []) {}"] {
+    for source in [
+        "'use strict';for(f() in {}) {}",
+        "'use strict';for(f() of []) {}",
+    ] {
         let error = compile_unlinked_script(source).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Syntax, "{source}");
         assert_eq!(
@@ -197,10 +200,10 @@ fn invalid_for_in_of_assignment_target_diagnostics_match_quickjs() {
         let span = error
             .span()
             .expect("invalid for-in/of target error lost its span");
-        assert_eq!((span.start.line, span.start.column), (1, 9), "{source}");
+        assert_eq!((span.start.line, span.start.column), (1, 22), "{source}");
     }
 
-    let ordinary_assignment = compile_unlinked_script("f() = 1").unwrap_err();
+    let ordinary_assignment = compile_unlinked_script("'use strict';f() = 1").unwrap_err();
     assert_eq!(ordinary_assignment.kind(), ErrorKind::Syntax);
     assert_eq!(
         ordinary_assignment.message(),
@@ -209,7 +212,11 @@ fn invalid_for_in_of_assignment_target_diagnostics_match_quickjs() {
     let span = ordinary_assignment
         .span()
         .expect("invalid assignment error lost its span");
-    assert_eq!((span.start.line, span.start.column), (1, 7));
+    assert_eq!((span.start.line, span.start.column), (1, 20));
+    // Annex B: in sloppy code these throw when they run.
+    for source in ["f() = 1", "for(f() in {}) {}", "for(f() of []) {}"] {
+        compile_unlinked_script(source).unwrap();
+    }
 }
 
 #[test]

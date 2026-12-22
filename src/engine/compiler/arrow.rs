@@ -105,6 +105,8 @@ impl<'source> Parser<'source> {
         let child = self.functions.len();
         let parent_scope = self.functions[parent].context.current_scope;
         let parent_execution_kind = self.functions[parent].execution_kind;
+        let parent_in_arrow_parameters = self.functions[parent].kind == FunctionKind::Arrow
+            && !self.functions[parent].context.in_function_body;
         let parent_is_class_static_block = self.functions[parent].class_initializer_kind
             == Some(ClassInitializerKind::StaticBlock);
         let super_capabilities = SuperCapabilities {
@@ -156,7 +158,10 @@ impl<'source> Parser<'source> {
                 parent_execution_kind,
                 BytecodeFunctionKind::Async | BytecodeFunctionKind::AsyncGenerator
             )
-            || parent_is_class_static_block;
+            || parent_is_class_static_block
+            // In the parameters of an arrow, `await` stays reserved as it is
+            // around them (ArrowFormalParameters[?Await]).
+            || (parent_in_arrow_parameters && parent_context.async_function);
         self.set_future_lex_context(parameter_context);
 
         match head {

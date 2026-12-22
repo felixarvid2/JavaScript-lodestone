@@ -24,6 +24,8 @@ use crate::vm::{Cx, Throw, error, number, ops, property};
 
 /// QuickJS's nesting limit for `JSON.parse`.
 const MAX_DEPTH: usize = 10_891;
+/// The containers `JSON.stringify` may have open at once.
+const MAX_STRINGIFY_DEPTH: usize = 100_000;
 
 pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     let object_prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
@@ -1148,6 +1150,11 @@ impl Serializer {
                     }
                 }
                 Prepared::Container(child, is_array) => {
+                    // The levels are on the heap, so nothing but this stops
+                    // a `toJSON` that nests a new object for ever.
+                    if levels.len() >= MAX_STRINGIFY_DEPTH {
+                        return Err(error::stack_overflow(cx));
+                    }
                     levels.last_mut().expect("a level").any = true;
                     let level = self.open(cx, child, is_array, child_mark)?;
                     error::reserve(cx, &mut levels, 1, &[])?;

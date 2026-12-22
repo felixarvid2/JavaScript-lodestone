@@ -663,7 +663,19 @@ impl<'source> Parser<'source> {
                 async_span,
             ));
         }
+        let start = self.current().span.start.byte_offset;
         self.parse_left_hand_side_expression()?;
+        if self.is_web_compat_target(start) {
+            // The value of the iteration and the call's are left unused.
+            self.emit_instruction(Instruction::ThrowInvalidAssignment)?;
+            self.emit_instruction(Instruction::Drop)?;
+            self.emit_instruction(Instruction::Drop)?;
+            return Ok(ForAssignmentTargetInfo {
+                declaration: ForAssignmentDeclaration::Assignment,
+                var_initializer: None,
+                is_destructuring: false,
+            });
+        }
         if self.current_ir().context.last_optional_chain.is_some() {
             return Err(self.syntax_here("invalid for in/of left hand-side"));
         }

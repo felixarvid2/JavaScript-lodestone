@@ -451,10 +451,13 @@ impl Context<'_> {
     /// What a developer is shown of `value`: `name: message` and where, for an
     /// error object. Runs no script.
     pub fn text_of(&mut self, value: &JsValue) -> Rc<str> {
-        match self.lower(value) {
+        let mark = self.cx().heap_mut().roots().mark();
+        let text = match self.lower(value) {
             Ok(value) => self.describe(value),
             Err(_) => value.display().to_string().into(),
-        }
+        };
+        self.cx().heap_mut().roots().truncate(mark);
+        text
     }
 
     /// The error of a full heap.
