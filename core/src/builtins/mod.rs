@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 pub mod agent;
 mod array;
+mod array_from_async;
 mod atomics;
 mod base64;
 mod bigint;
@@ -74,6 +75,8 @@ impl Native {
                 | Native::PromiseAllSettledRejectElement
                 | Native::PromiseAnyRejectElement
                 | Native::ProxyRevoke
+                | Native::ArrayFromAsyncFulfilled
+                | Native::ArrayFromAsyncRejected
                 | Native::AsyncFromSyncUnwrap
                 | Native::AsyncFromSyncCloseRejected
                 | Native::ModuleAsyncRejected
@@ -219,6 +222,9 @@ natives! {
 
     ArrayConstructor => array::constructor, "Array", 1, constructor;
     ArrayFrom => array::from, "from", 1;
+    ArrayFromAsync => array_from_async::from_async, "fromAsync", 1;
+    ArrayFromAsyncFulfilled => array_from_async::on_fulfilled, "", 1;
+    ArrayFromAsyncRejected => array_from_async::on_rejected, "", 1;
     ArrayIsArray => array::is_array, "isArray", 1;
     ArrayOf => array::of, "of", 0;
     ArrayAt => array::at, "at", 1;
