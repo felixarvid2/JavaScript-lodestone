@@ -532,9 +532,8 @@ pub(crate) fn to_property_key(cx: &mut Cx<'_>, value: Value) -> Result<PropertyK
                     PropertyKey::index(record.array_index).unwrap_or(PropertyKey::atom(id))
                 });
             }
-            let units = units(cx.heap, id);
             cx.heap
-                .property_key_units(&units)
+                .property_key_of(id)
                 .map_err(|error| heap_error(cx, error))
         }
         Kind::Symbol => Ok(PropertyKey::symbol(value.as_symbol().unwrap())),

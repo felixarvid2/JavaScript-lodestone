@@ -1659,6 +1659,34 @@ impl Heap {
         self.key_for_repr(StringRepr::from_units(units))
     }
 
+    /// The property key with the content of `string`: finding the atom of a
+    /// Latin-1 one copies nothing.
+    pub(crate) fn property_key_of(&mut self, string: StringId) -> Result<PropertyKey, HeapError> {
+        /// A longer string may share a base, which an atom must not keep.
+        const SHARES_BELOW: usize = 1024;
+        let record = self.string(string);
+        let repr = record.repr();
+        if let string::UnitSlice::OneByte(bytes) = repr.view() {
+            let units = || bytes.iter().map(|&byte| u16::from(byte));
+            if let Some(key) =
+                string::array_index(bytes.len(), units()).and_then(PropertyKey::index)
+            {
+                return Ok(key);
+            }
+            let hash = string::content_hash(units());
+            if let Some(id) = self.atoms.find_one_byte(&self.strings, bytes, hash) {
+                self.retain_atom(id);
+                return Ok(PropertyKey::atom(id));
+            }
+        }
+        if repr.len() < SHARES_BELOW {
+            let repr = repr.clone();
+            return self.key_for_repr(repr);
+        }
+        let units: Vec<u16> = repr.units().collect();
+        self.property_key_units(&units)
+    }
+
     /// [`Self::property_key`] for the Latin-1 string `bytes`.
     pub fn property_key_latin1(&mut self, bytes: &[u8]) -> Result<PropertyKey, HeapError> {
         let units = || bytes.iter().map(|&byte| u16::from(byte));
