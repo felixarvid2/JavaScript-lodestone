@@ -1,0 +1,666 @@
+//! The context: a runtime between calls, or its view inside a host function.
+//!
+//! Boa's `Context` owns the engine everywhere. Here a host function borrows
+//! the running engine, so `Context` has a lifetime: signatures with
+//! `&mut Context` need no change, a field is a `Context<'static>`. What
+//! belongs to the context and not to the engine is the shared [`State`].
+
+use std::any::{Any, TypeId};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
+
+use oxide_core::heap::Heap;
+use oxide_core::heap::string::{Latin1, StringRepr};
+use oxide_core::value::Kind;
+use oxide_core::vm::INTERRUPT_INTERVAL;
+use oxide_core::{NativeCx, Runtime, RuntimeOptions, Throw, Value};
+
+use crate::builtins::promise::{OperationType, Promise};
+use crate::builtins_js::JsFunction;
+use crate::error::{EngineError, RuntimeLimitError};
+use crate::intrinsics::{Intrinsics, Originals};
+use crate::job::{Job, JobCallback, JobExecutor, SimpleJobExecutor};
+use crate::module::{IdleModuleLoader, Module, ModuleLoader};
+use crate::native_function::{NativeFunction, function_object};
+use crate::object::JsObject;
+use crate::property::{Attribute, PropertyDescriptor, PropertyKey};
+use crate::realm::Realm;
+use crate::string::Units;
+use crate::value::{JsBigInt, JsSymbol, JsVariant, SymbolRepr, immediate};
+use crate::{JsError, JsNativeError, JsResult, JsString, JsValue};
+
+type DataMap = HashMap<TypeId, Rc<dyn Any>>;
+
+/// How far a script may go.
+pub struct RuntimeLimits {
+    loop_iterations: Cell<u64>,
+    recursion: Cell<usize>,
+    stack: Cell<usize>,
+}
+
+/// What stops a running script, asked for while it runs.
+pub(crate) struct Watch {
+    deadline: Cell<Option<Instant>>,
+    limits: RuntimeLimits,
+    /// Loop back-edges and calls since the outermost entry.
+    iterations: Cell<u64>,
+    /// Why the script is being stopped.
+    stop: RefCell<Option<EngineError>>,
+}
+
+/// What a context and its host functions share.
+pub(crate) struct State {
+    data: RefCell<Rc<DataMap>>,
+    pub hooks: Rc<dyn HostHooks>,
+    pub executor: Rc<dyn JobExecutor>,
+    pub loader: Rc<dyn ModuleLoader>,
+    pub(crate) objects: OnceCell<Originals>,
+    watch: Rc<Watch>,
+    /// The modules by path, for `import()`.
+    pub modules: RefCell<HashMap<PathBuf, Module>>,
+}
+
+impl State {
+    pub fn objects(&self) -> &Originals {
+        self.objects.get().expect("a built context")
+    }
+}
+
+pub(crate) enum Cx<'a> {
+    Owned(Box<Runtime>),
+    Native(NativeCx<'a>),
+}
+
+/// A JavaScript context.
+pub struct Context<'a> {
+    pub(crate) cx: Cx<'a>,
+    pub(crate) state: Rc<State>,
+    /// The data map as of the last operation: what [`Context::get_data`]
+    /// lends. Only an operation through `&mut self` can change the map.
+    data: OnceCell<Rc<DataMap>>,
+    realm: Realm,
+}
+
+impl std::fmt::Debug for Context<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Context")
+    }
+}
+
+impl Default for Context<'static> {
+    fn default() -> Self {
+        ContextBuilder::new()
+            .build()
+            .expect("a default context builds")
+    }
+}
+
+/// The hooks an embedder can take over.
+pub trait HostHooks {
+    /// `HostMakeJobCallback`.
+    fn make_job_callback(&self, callback: JsFunction, _context: &mut Context<'_>) -> JobCallback {
+        JobCallback::new(callback, ())
+    }
+
+    /// `HostCallJobCallback`.
+    fn call_job_callback(
+        &self,
+        job: &JobCallback,
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context<'_>,
+    ) -> JsResult<JsValue> {
+        job.callback().call(this, args, context)
+    }
+
+    /// `HostPromiseRejectionTracker`.
+    fn promise_rejection_tracker(
+        &self,
+        _promise: &JsObject<Promise>,
+        _operation: OperationType,
+        _context: &mut Context<'_>,
+    ) {
+    }
+
+    /// How `Error.prototype.stack` shows the source path `path`: another name,
+    /// and whether the position follows it. Not in Boa.
+    fn shown_path(&self, _path: &str) -> Option<(String, bool)> {
+        None
+    }
+
+    /// `HostEnsureCanCompileStrings`.
+    fn ensure_can_compile_strings(
+        &self,
+        _realm: Realm,
+        _parameters: &[JsString],
+        _body: &JsString,
+        _direct: bool,
+        _context: &mut Context<'_>,
+    ) -> JsResult<()> {
+        Ok(())
+    }
+}
+
+/// Boa's defaults.
+#[derive(Clone, Copy, Debug)]
+pub struct DefaultHooks;
+
+impl HostHooks for DefaultHooks {}
+
+/// Builds a [`Context`].
+#[derive(Default)]
+pub struct ContextBuilder {
+    hooks: Option<Rc<dyn HostHooks>>,
+    executor: Option<Rc<dyn JobExecutor>>,
+    loader: Option<Rc<dyn ModuleLoader>>,
+    can_block: bool,
+}
+
+impl ContextBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn host_hooks<H: HostHooks + 'static>(mut self, hooks: Rc<H>) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
+    pub fn job_executor<Q: JobExecutor + 'static>(mut self, executor: Rc<Q>) -> Self {
+        self.executor = Some(executor);
+        self
+    }
+
+    pub fn module_loader<M: ModuleLoader + 'static>(mut self, loader: Rc<M>) -> Self {
+        self.loader = Some(loader);
+        self
+    }
+
+    pub const fn can_block(mut self, can_block: bool) -> Self {
+        self.can_block = can_block;
+        self
+    }
+
+    pub fn build(self) -> JsResult<Context<'static>> {
+        let watch = Rc::new(Watch {
+            deadline: Cell::new(None),
+            limits: RuntimeLimits {
+                loop_iterations: Cell::new(u64::MAX),
+                recursion: Cell::new(usize::MAX),
+                stack: Cell::new(usize::MAX),
+            },
+            iterations: Cell::new(0),
+            stop: RefCell::new(None),
+        });
+        let host = crate::host::SystemHost::new(Rc::clone(&watch));
+        let mut runtime = Runtime::with_host(RuntimeOptions::default(), Box::new(host))
+            .map_err(|error| JsNativeError::range().with_message(error.to_string()))?;
+        quickjs_oxide::engine::api::embedder::install(&mut runtime);
+        runtime.set_can_block(self.can_block);
+        let state = Rc::new(State {
+            data: RefCell::default(),
+            hooks: self.hooks.unwrap_or_else(|| Rc::new(DefaultHooks)),
+            executor: self
+                .executor
+                .unwrap_or_else(|| Rc::new(SimpleJobExecutor::new())),
+            loader: self.loader.unwrap_or_else(|| Rc::new(IdleModuleLoader)),
+            objects: OnceCell::new(),
+            modules: RefCell::default(),
+            watch,
+        });
+        crate::host::install(&mut runtime, &state);
+        let mut context = Context {
+            cx: Cx::Owned(Box::new(runtime)),
+            state,
+            data: OnceCell::new(),
+            realm: Realm::default(),
+        };
+        let global = context.global_object();
+        let mut member = |object: &JsObject, name: &'static str| {
+            let value = object.get(JsString::from_static(name), &mut context)?;
+            value.as_object().ok_or_else(|| {
+                JsError::from(JsNativeError::typ().with_message("a missing builtin"))
+            })
+        };
+        let weak_map = member(&global, "WeakMap")?;
+        let prototype = member(&weak_map, "prototype")?;
+        let objects = Originals {
+            error: member(&global, "Error")?,
+            reflect: member(&global, "Reflect")?,
+            proxy: member(&global, "Proxy")?,
+            parse_int: member(&global, "parseInt")?,
+            parse_float: member(&global, "parseFloat")?,
+            weak_map: weak_map.clone(),
+            weak_map_methods: [
+                member(&prototype, "get")?,
+                member(&prototype, "set")?,
+                member(&prototype, "has")?,
+                member(&prototype, "delete")?,
+            ],
+        };
+        let _ = context.state.objects.set(objects);
+        Ok(context)
+    }
+}
+
+impl Watch {
+    /// Polled while a script runs: whether to stop it.
+    pub fn poll(&self) -> bool {
+        if self.stop.borrow().is_some() {
+            return true;
+        }
+        let iterations = self
+            .iterations
+            .get()
+            .saturating_add(u64::from(INTERRUPT_INTERVAL));
+        self.iterations.set(iterations);
+        let stop = if iterations > self.limits.loop_iterations.get() {
+            EngineError::RuntimeLimit(RuntimeLimitError::LoopIteration)
+        } else if self
+            .deadline
+            .get()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            EngineError::Interrupted
+        } else {
+            return false;
+        };
+        self.stop.replace(Some(stop));
+        true
+    }
+}
+
+impl RuntimeLimits {
+    pub fn set_loop_iteration_limit(&self, limit: u64) {
+        self.loop_iterations.set(limit);
+    }
+
+    pub fn loop_iteration_limit(&self) -> u64 {
+        self.loop_iterations.get()
+    }
+
+    pub fn set_recursion_limit(&self, limit: usize) {
+        self.recursion.set(limit);
+    }
+
+    pub fn recursion_limit(&self) -> usize {
+        self.recursion.get()
+    }
+
+    pub fn set_stack_size_limit(&self, limit: usize) {
+        self.stack.set(limit);
+    }
+
+    pub fn stack_size_limit(&self) -> usize {
+        self.stack.get()
+    }
+}
+
+impl<'a> Context<'a> {
+    pub fn builder() -> ContextBuilder {
+        ContextBuilder::new()
+    }
+
+    pub(crate) fn new_native(cx: Cx<'a>, state: &Rc<State>) -> Self {
+        Context {
+            cx,
+            state: Rc::clone(state),
+            data: OnceCell::new(),
+            realm: Realm::default(),
+        }
+    }
+
+    /// The same context for a shorter borrow.
+    pub(crate) fn reborrow(&mut self) -> Context<'_> {
+        let state = Rc::clone(&self.state);
+        Context::new_native(Cx::Native(self.cx()), &state)
+    }
+
+    /// The engine, for one operation.
+    #[inline]
+    pub(crate) fn cx(&mut self) -> NativeCx<'_> {
+        self.data.take();
+        match &mut self.cx {
+            Cx::Owned(runtime) => runtime.native_cx(),
+            Cx::Native(cx) => cx.reborrow(),
+        }
+    }
+
+    pub(crate) fn heap_ref(&self) -> &Heap {
+        match &self.cx {
+            Cx::Owned(runtime) => runtime.heap(),
+            Cx::Native(cx) => cx.heap(),
+        }
+    }
+
+    pub(crate) fn realm_ref(&self) -> &oxide_core::Realm {
+        match &self.cx {
+            Cx::Owned(runtime) => runtime.realm(),
+            Cx::Native(cx) => cx.realm(),
+        }
+    }
+
+    /// Runs one operation: what it rooted is let go of at its end.
+    pub(crate) fn op<R>(&mut self, run: impl FnOnce(&mut Self) -> JsResult<R>) -> JsResult<R> {
+        if let Cx::Owned(runtime) = &mut self.cx {
+            quickjs_oxide::engine::api::embedder::enter(runtime);
+            self.state.watch.iterations.set(0);
+        }
+        let mark = self.cx().heap_mut().roots().mark();
+        let result = run(self);
+        self.cx().heap_mut().roots().truncate(mark);
+        self.announce();
+        result
+    }
+
+    /// Passes on what the engine has queued for its host.
+    #[inline]
+    pub(crate) fn announce(&mut self) {
+        if self.heap_ref().has_news() {
+            crate::host::announce(self);
+        }
+    }
+
+    /// Roots `value` until the running operation ends.
+    pub(crate) fn temp(&mut self, value: Value) {
+        self.cx().heap_mut().roots().push(value);
+    }
+
+    pub(crate) fn lift(&mut self, value: Value) -> JsValue {
+        JsValue(match value.kind() {
+            Kind::Undefined | Kind::Empty => JsVariant::Undefined,
+            Kind::Null => JsVariant::Null,
+            Kind::Bool => JsVariant::Boolean(value.as_bool().unwrap_or(false)),
+            Kind::Int32 => JsVariant::Integer32(value.as_int32().unwrap_or(0)),
+            Kind::Number => JsVariant::Float64(value.as_f64().unwrap_or(f64::NAN)),
+            Kind::String => {
+                let id = value.as_string().expect("a string");
+                let mut cx = self.cx();
+                let heap = cx.heap_mut();
+                JsVariant::String(match heap.share_latin1(id) {
+                    Some(units) => JsString(Units::Latin1(units)),
+                    None => {
+                        let units: Rc<[u16]> = match heap.string(id).repr() {
+                            StringRepr::TwoByte(units) => Rc::from(&**units),
+                            other => other.units().collect(),
+                        };
+                        JsString(Units::Utf16(units))
+                    }
+                })
+            }
+            Kind::BigInt => {
+                let decimal = self.cx().bigint_decimal(value).unwrap_or_default();
+                JsVariant::BigInt(JsBigInt(decimal.into()))
+            }
+            Kind::Symbol => JsVariant::Symbol(self.lift_symbol(value)),
+            Kind::Object => {
+                JsVariant::Object(self.lift_object(value.as_object().expect("an object")))
+            }
+        })
+    }
+
+    fn lift_symbol(&mut self, value: Value) -> JsSymbol {
+        let cx = self.cx();
+        if let Some(name) = cx.well_known_symbol_name(value) {
+            return JsSymbol(SymbolRepr::WellKnown(name));
+        }
+        let description = cx
+            .symbol_description(value)
+            .map(|units| JsString::from(units.as_slice()));
+        JsSymbol(SymbolRepr::Heap(cx.root(value), description))
+    }
+
+    /// The heap's value of `value`, rooted until the running operation ends
+    /// (or by `value` itself).
+    pub(crate) fn lower(&mut self, value: &JsValue) -> JsResult<Value> {
+        if let Some(value) = immediate(&value.0) {
+            return Ok(value);
+        }
+        let made = match &value.0 {
+            JsVariant::Object(object) => return self.object(object).map(Value::object),
+            JsVariant::Symbol(JsSymbol(SymbolRepr::Heap(root, _))) => {
+                return if root.belongs_to(self.heap_ref().handles()) {
+                    Ok(root.value())
+                } else {
+                    Err(JsNativeError::typ()
+                        .with_message("a symbol of another context")
+                        .into())
+                };
+            }
+            JsVariant::Symbol(JsSymbol(SymbolRepr::WellKnown(name))) => {
+                return Ok(self
+                    .cx()
+                    .well_known_symbol(name)
+                    .expect("a well-known symbol"));
+            }
+            JsVariant::String(text) => match &text.0 {
+                Units::Static(units) => self
+                    .cx()
+                    .new_string_repr(StringRepr::OneByte(Latin1::Static(units))),
+                Units::Latin1(units) => self
+                    .cx()
+                    .new_string_repr(StringRepr::OneByte(Latin1::Shared(Rc::clone(units)))),
+                Units::Utf16(units) => self.cx().new_string_units(units),
+            },
+            JsVariant::BigInt(value) => match self.cx().new_bigint(&value.0) {
+                Some(made) => made,
+                None => {
+                    return Err(JsNativeError::range()
+                        .with_message("a BigInt too large")
+                        .into());
+                }
+            },
+            _ => unreachable!("an immediate value"),
+        };
+        let value = made.map_err(|error| self.heap_error(error))?;
+        self.temp(value);
+        Ok(value)
+    }
+
+    pub(crate) fn lower_all(&mut self, values: &[JsValue]) -> JsResult<Vec<Value>> {
+        values.iter().map(|value| self.lower(value)).collect()
+    }
+
+    pub(crate) fn lift_result(&mut self, result: Result<Value, Throw>) -> JsResult<JsValue> {
+        match result {
+            Ok(value) => Ok(self.lift(value)),
+            Err(thrown) => Err(self.thrown(thrown)),
+        }
+    }
+
+    pub(crate) fn lift_object_result(
+        &mut self,
+        result: Result<oxide_core::ObjectId, Throw>,
+    ) -> JsResult<JsObject> {
+        match result {
+            Ok(object) => Ok(self.lift_object(object)),
+            Err(thrown) => Err(self.thrown(thrown)),
+        }
+    }
+
+    /// The outcome of an operation that answers `false` when refused.
+    pub(crate) fn checked(
+        &mut self,
+        result: Result<bool, Throw>,
+        throw: bool,
+        refusal: &'static str,
+    ) -> JsResult<bool> {
+        match result {
+            Ok(false) if throw => Err(JsNativeError::typ().with_message(refusal).into()),
+            Ok(done) => Ok(done),
+            Err(thrown) => Err(self.thrown(thrown)),
+        }
+    }
+
+    /// The name, message and stack of an error object, without running
+    /// script.
+    pub(crate) fn summary(&mut self, object: oxide_core::ObjectId) -> oxide_core::ThrownSummary {
+        self.cx()
+            .thrown_summary(Value::object(object))
+            .unwrap_or_default()
+    }
+
+    /// The error of a stopped script. The outermost entry ends the stop.
+    pub(crate) fn interrupted(&mut self) -> JsError {
+        let watch = Rc::clone(&self.state.watch);
+        let stop = if let Cx::Owned(runtime) = &mut self.cx {
+            runtime.native_cx().clear_interrupted();
+            watch.iterations.set(0);
+            watch.stop.take()
+        } else {
+            watch.stop.borrow().clone()
+        };
+        JsError::from_engine(stop.unwrap_or(EngineError::Interrupted))
+    }
+
+    /// Notes why the script is about to be stopped.
+    pub(crate) fn stop(&mut self, stop: EngineError) {
+        self.state.watch.stop.replace(Some(stop));
+    }
+
+    /// When a running script is stopped, with [`EngineError::Interrupted`].
+    pub fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.state.watch.deadline.set(deadline);
+    }
+
+    pub fn global_object(&self) -> JsObject {
+        self.lift_object(self.realm_ref().global())
+    }
+
+    pub fn intrinsics(&self) -> Intrinsics<'_> {
+        Intrinsics(self)
+    }
+
+    pub fn realm(&self) -> &Realm {
+        &self.realm
+    }
+
+    pub fn eval(&mut self, source: crate::Source<'_>) -> JsResult<JsValue> {
+        crate::Script::parse(source, None, self)?.evaluate(self)
+    }
+
+    /// Defines a property of the global object.
+    pub fn register_global_property<K: Into<PropertyKey>, V: Into<JsValue>>(
+        &mut self,
+        key: K,
+        value: V,
+        attribute: Attribute,
+    ) -> JsResult<()> {
+        let descriptor = PropertyDescriptor::builder()
+            .value(value)
+            .writable(attribute.writable())
+            .enumerable(attribute.enumerable())
+            .configurable(attribute.configurable());
+        self.global_object()
+            .define_property_or_throw(key, descriptor, self)?;
+        Ok(())
+    }
+
+    /// Defines a global function that is a constructor.
+    pub fn register_global_callable(
+        &mut self,
+        name: JsString,
+        length: usize,
+        body: NativeFunction,
+    ) -> JsResult<()> {
+        self.register_function(name, length, body, true)
+    }
+
+    /// Defines a global function.
+    pub fn register_global_builtin_callable(
+        &mut self,
+        name: JsString,
+        length: usize,
+        body: NativeFunction,
+    ) -> JsResult<()> {
+        self.register_function(name, length, body, false)
+    }
+
+    fn register_function(
+        &mut self,
+        name: JsString,
+        length: usize,
+        body: NativeFunction,
+        constructor: bool,
+    ) -> JsResult<()> {
+        let function = function_object(body, name.clone(), length, constructor);
+        self.register_global_property(
+            name,
+            function,
+            Attribute::WRITABLE | Attribute::CONFIGURABLE,
+        )
+    }
+
+    pub fn enqueue_job(&mut self, job: Job) {
+        self.announce();
+        let executor = Rc::clone(&self.state.executor);
+        executor.enqueue_job(job, self);
+    }
+
+    pub fn run_jobs(&mut self) -> JsResult<()> {
+        self.announce();
+        let executor = Rc::clone(&self.state.executor);
+        executor.run_jobs(self)
+    }
+
+    /// `ClearKeptObjects`.
+    pub fn clear_kept_objects(&mut self) {
+        self.cx().clear_kept_objects();
+    }
+
+    /// Runs a full collection.
+    pub fn collect_garbage(&mut self) {
+        self.cx().run_gc();
+    }
+
+    pub fn host_hooks(&self) -> Rc<dyn HostHooks> {
+        Rc::clone(&self.state.hooks)
+    }
+
+    pub fn downcast_job_executor<T: 'static>(&self) -> Option<Rc<T>> {
+        (Rc::clone(&self.state.executor) as Rc<dyn Any>)
+            .downcast()
+            .ok()
+    }
+
+    pub fn downcast_module_loader<T: 'static>(&self) -> Option<Rc<T>> {
+        (Rc::clone(&self.state.loader) as Rc<dyn Any>)
+            .downcast()
+            .ok()
+    }
+
+    pub fn runtime_limits_mut(&mut self) -> &RuntimeLimits {
+        &self.state.watch.limits
+    }
+
+    fn change_data<R>(&mut self, change: impl FnOnce(&mut DataMap) -> R) -> R {
+        self.data.take();
+        change(Rc::make_mut(&mut self.state.data.borrow_mut()))
+    }
+
+    /// Keeps `value`, one per type, for as long as the context lives; the
+    /// one it replaces.
+    pub fn insert_data<T: Any>(&mut self, value: T) -> Option<Rc<T>> {
+        self.change_data(|data| data.insert(TypeId::of::<T>(), Rc::new(value)))
+            .and_then(|old| old.downcast().ok())
+    }
+
+    pub fn remove_data<T: Any>(&mut self) -> Option<Rc<T>> {
+        self.change_data(|data| data.remove(&TypeId::of::<T>()))
+            .and_then(|old| old.downcast().ok())
+    }
+
+    pub fn has_data<T: Any>(&self) -> bool {
+        self.get_data::<T>().is_some()
+    }
+
+    pub fn get_data<T: Any>(&self) -> Option<&T> {
+        self.data
+            .get_or_init(|| Rc::clone(&self.state.data.borrow()))
+            .get(&TypeId::of::<T>())?
+            .downcast_ref()
+    }
+}

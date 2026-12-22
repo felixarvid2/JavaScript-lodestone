@@ -158,7 +158,7 @@ def ledger_entries():
                 fail(f'deviation ledger entry {name} lacks its {field} field')
     target = {entry for entry in entries if entry.startswith('TARGET-')}
     expected = {'TARGET-WITH-001', 'TARGET-UNSCOPABLES-001', 'TARGET-DIRECT-EVAL-001',
-                'TARGET-REALMS-001', 'TARGET-SPECIES-001'}
+                'TARGET-REALMS-001'}
     if target != expected:
         fail(f'deviation ledger TARGET entries differ: {sorted(target ^ expected)}')
     departures = spec_departures()

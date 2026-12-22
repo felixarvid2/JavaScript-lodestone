@@ -1,0 +1,21 @@
+[package]
+name = "boa_engine"
+description = "Boa 0.22's embedding API, as far as Lodestone uses it, over Lodestone's JavaScript engine."
+version = "0.22.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+# Always on in this engine; the feature exists because Lodestone names it.
+annex-b = []
+
+[dependencies]
+bitflags = "2"
+boa_gc = { path = "../gc" }
+boa_macros = { path = "../macros" }
+num-bigint.workspace = true
+oxide-core.workspace = true
+quickjs-oxide = { workspace = true, features = ["embedder"] }
+quickjs-oxide-host.workspace = true

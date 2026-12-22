@@ -248,7 +248,7 @@ impl<'source> Parser<'source> {
         // Both normal fallthrough and `continue` close the current head-binding
         // cell before the update creates the next iteration's cell
         // (CreatePerIterationEnvironment, 14.7.4.3). QuickJS skips the close on
-        // `continue` (QUICKJS-SPEC-045).
+        // `continue` (QUICKJS-SPEC-047).
         let continue_target = self.current_ir().ops.len();
         self.emit_scope_closures(scope, outer_scope)?;
         if let Some((old_start, old_end, mut fragment)) = moved_update {

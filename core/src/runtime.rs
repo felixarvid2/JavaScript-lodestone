@@ -127,6 +127,7 @@ intrinsics! {
     BigInt64Array,
     BigUint64Array,
     ArrayBuffer,
+    SharedArrayBuffer,
     /// `Array.prototype.values`, which is also `arguments[@@iterator]`.
     ArrayValues,
     /// The global lexical environment's dictionary.
@@ -974,71 +975,9 @@ impl Runtime {
         self.heap.alloc_scope(parent, slots)
     }
 
-    /// What a test host reports of a thrown object without running
-    /// JavaScript: the error name (an own `name` string, else the
-    /// prototype's, else the prototype's `constructor`'s own `name` other
-    /// than `Object`), the own `message` string and the own `stack` string.
-    /// Accessors and non-string values count as absent; `None` for a
-    /// primitive.
+    /// [`NativeCx::thrown_summary`](crate::NativeCx::thrown_summary).
     pub fn thrown_summary(&mut self, value: Value) -> Option<ThrownSummary> {
-        let object = value.as_object()?;
-        let heap = &mut self.heap;
-        let (Ok(name), Ok(message), Ok(constructor)) = (
-            heap.intern("name"),
-            heap.intern("message"),
-            heap.intern("constructor"),
-        ) else {
-            return Some(ThrownSummary::default());
-        };
-        let heap = &self.heap;
-        let names = &self.realm.names;
-        let units = self.units();
-        let own = |object: ObjectId, key: StringId| {
-            let key = Names::key(key);
-            if let Some(found) = heap.lookup_own(object, key)
-                && found.1.has(crate::shape::PropertyFlags::AUTOINIT)
-            {
-                let value = crate::vm::property::peek_data(heap, units, names, object, key, found);
-                return Some(crate::vm::property::Found::Data(value));
-            }
-            crate::vm::property::own(heap, names, object, key)
-        };
-        let own_string = |object: ObjectId, key: StringId| match own(object, key) {
-            Some(crate::vm::property::Found::Data(value)) => {
-                Some(value.as_string().map(|id| heap.string_text(id)))
-            }
-            Some(_) => Some(None),
-            None => None,
-        };
-        // `Some(Some(name))` names it, `Some(None)` stops the walk.
-        let named = |found: Option<Option<String>>| match found {
-            Some(Some(name)) if !name.is_empty() => Some(Some(name)),
-            Some(_) => Some(None),
-            None => None,
-        };
-        let error_name = named(own_string(object, name))
-            .or_else(|| {
-                let prototype = heap.prototype_of(object)?;
-                named(own_string(prototype, name)).or_else(|| {
-                    let Some(crate::vm::property::Found::Data(function)) =
-                        own(prototype, constructor)
-                    else {
-                        return Some(None);
-                    };
-                    let function = function.as_object()?;
-                    Some(
-                        own_string(function, name)
-                            .flatten()
-                            .filter(|name| !name.is_empty() && name != "Object"),
-                    )
-                })
-            })
-            .flatten();
-        Some(ThrownSummary {
-            name: error_name,
-            message: own_string(object, message).flatten(),
-            stack: own_string(object, self.realm.names.stack).flatten(),
-        })
+        self.native_cx().thrown_summary(value)
     }
 
     /// What every part of the runtime holds, read without a collection. Its

@@ -864,7 +864,7 @@ pub(in crate::engine::compiler) fn quickjs_directive_asi_token(kind: &TokenKind<
 /// QuickJS `is_regexp_allowed`, used only by the non-committing head and
 /// pattern probes. The real parser still owns the eventual lexical goal and
 /// diagnostic. Unlike QuickJS, a `/` after a whole template literal divides
-/// (QUICKJS-SPEC-046).
+/// (QUICKJS-SPEC-048).
 pub(in crate::engine::compiler) fn for_head_regexp_allowed_after(kind: &TokenKind<'_>) -> bool {
     if matches!(
         kind,

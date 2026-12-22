@@ -17,7 +17,8 @@ The whole corpus has 18,475 more variants than QuickJS's scope. They are the one
 
 Within the scope, 1,913 executed variants fail:
 
-- 1,870 fail by design. They exercise the five features listed under [Differences from QuickJS](#differences-from-quickjs).
+- 1,342 fail by design. They exercise the four features listed under [Differences from QuickJS](#differences-from-quickjs).
+- 528 need `Symbol.species`, which the engine implements since these figures were frozen.
 - 43 are variants that QuickJS 2026-06-04 also fails, as listed in the release's `test262_errors.txt`.
 
 The remaining 208 variants in the scope are outside the runner's current profile: Module tests whose import graphs the profile does not admit, and negative tests outside the audit of expected errors.
@@ -61,9 +62,8 @@ These differences are deliberate. Each has an entry in the [deviation ledger](ht
 | `TARGET-UNSCOPABLES-001` | `Symbol.unscopables` and `Array.prototype[Symbol.unscopables]` exist with their specified values; nothing reads them | 53 |
 | `TARGET-DIRECT-EVAL-001` | A direct `eval(src)` call runs as indirect eval: in the global scope, without access to the caller's variables, `this`, `arguments` or `new.target` | 517 |
 | `TARGET-REALMS-001` | A runtime has one realm; isolation uses separate runtimes, and `$262.createRealm` throws `TypeError: realms are not supported` | 488 |
-| `TARGET-SPECIES-001` | Methods the specification routes through `Symbol.species` construct the builtin constructor; a subclass instance's `map`, `filter`, `slice` or `then` returns a base-class instance | 528 |
 
-Of the 1,897 variants in this table, 27 pass anyway: negative `with` tests whose expected early error the front end reports either way.
+Of the 1,369 variants in this table, 27 pass anyway: negative `with` tests whose expected early error the front end reports either way.
 
 Three of them, each a separate script:
 
@@ -90,7 +90,7 @@ Two more ledger entries follow ECMAScript where QuickJS 2026-06-04 does not:
 
 ### Where QuickJS departs from the specification
 
-Where QuickJS 2026-06-04 departs from a clause of ECMA-262, quickjs-oxide follows the clause. The 44 such behaviors are registered as `QUICKJS-SPEC-NNN` in [`quickjs-spec-departures.tsv`](https://github.com/pocket-nexus/quickjs-oxide/blob/main/dev-support/quickjs-spec-departures.tsv). They include BigInt decrement outside the 64-bit range, a bound function's prototype and `toString`, the order of `Object.defineProperties`, Proxy invariants and traps, the Promise combinators, check orders in `Atomics`, `ArrayBuffer`, `DataView` and typed arrays, iterator handling in spread and `for await`, the iterator helpers, the async generator driver, `Math.sumPrecise`, `BigInt.asIntN` and `BigInt.asUintN`, and the RegExp and String protocols.
+Where QuickJS 2026-06-04 departs from a clause of ECMA-262, quickjs-oxide follows the clause. The 46 such behaviors are registered as `QUICKJS-SPEC-NNN` in [`quickjs-spec-departures.tsv`](https://github.com/pocket-nexus/quickjs-oxide/blob/main/dev-support/quickjs-spec-departures.tsv). They include BigInt decrement outside the 64-bit range, a bound function's prototype and `toString`, the order of `Object.defineProperties`, Proxy invariants and traps, the Promise combinators, check orders in `Atomics`, `ArrayBuffer`, `DataView` and typed arrays, iterator handling in spread and `for await`, the iterator helpers, the async generator driver, `Math.sumPrecise`, `BigInt.asIntN` and `BigInt.asUintN`, and the RegExp and String protocols.
 
 In a few areas quickjs-oxide behaves as QuickJS does where both depart from the specification. The ledger lists them as defects:
 

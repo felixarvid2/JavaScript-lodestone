@@ -1,7 +1,7 @@
 # Compatibility
 
 quickjs-oxide targets **ECMA-262 within the feature set of QuickJS
-2026-06-04**, apart from the five deviation-ledger entries below. ECMA-262 and
+2026-06-04**, apart from the four deviation-ledger entries below. ECMA-262 and
 Test262 are the source of truth for correctness. QuickJS 2026-06-04 is the
 reference where the specification leaves a behavior to the implementation or
 the host: error message text, `stack`, the printer, the creation order of the
@@ -30,9 +30,10 @@ oracle.
 - 1,913 executed variants fail, and 208 variants in that scope are not yet run.
 <!-- current-test262-metrics:end -->
 
-Of the 1,913 failing variants, 1,870 fail by decision: they are in the
-dropped-variant list of the five `TARGET-*` ledger entries. The other 43 are
-variants that QuickJS 2026-06-04 also fails, as listed in the release's
+Of the 1,913 failing variants in the frozen receipts, 528 failed for want of
+`Symbol.species`, which the engine now implements, and 1,342 fail by decision:
+they are in the dropped-variant list of the four `TARGET-*` ledger entries. The
+other 43 are variants that QuickJS 2026-06-04 also fails, as listed in the release's
 `test262_errors.txt`. The variants not yet run are Module tests whose import
 graphs are not yet admitted and negative tests outside the diagnostic audit.
 The [Test262 guide](test262.md) defines the metrics and how to reproduce
@@ -63,9 +64,6 @@ QuickJS 2026-06-04, each with its exact scope and Test262 variants:
 
 - A runtime has one realm; `$262.createRealm` throws `TypeError: realms are
   not supported` (`TARGET-REALMS-001`).
-- Methods that the specification routes through `Symbol.species` construct
-  the intrinsic constructor; `Symbol.species` exists and nothing reads it
-  (`TARGET-SPECIES-001`).
 - WeakRef targets and call arguments follow ECMAScript lifetimes
   (`ECMASCRIPT-WEAKREF-LIFETIME-001`).
 - An arrow function in a classic `for` head is parsed as ECMAScript requires

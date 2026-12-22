@@ -1,0 +1,16 @@
+[package]
+name = "boa_macros"
+description = "The derives of the Boa-compatible API over Lodestone's JavaScript engine."
+version = "0.22.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# Derive macros parse Rust; Lodestone's tree has all three already.
+proc-macro2 = "1"
+quote = "1"
+syn = "2"

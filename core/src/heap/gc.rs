@@ -515,7 +515,7 @@ impl Heap {
         stack.extend_from_slice(self.roots.stack.values());
         self.push_host_roots(&mut stack);
         stack.extend_from_slice(&self.roots.fixed);
-        for job in &self.jobs {
+        for job in self.jobs.iter() {
             job.trace(&mut stack);
         }
         // Registers above `top` belong to returned frames and may name freed
@@ -552,6 +552,7 @@ impl Heap {
         self.cells.mark(STATIC_CELL.0);
         stack.extend_from_slice(&self.kept);
         stack.extend_from_slice(&self.rejections);
+        stack.extend(self.rejection_events.iter().map(|&(_, promise)| promise));
         stack.extend_from_slice(&self.modules);
         self.drain::<false>(&mut stack);
         // Ephemerons: a weak map's value is live once its key is. Each weak

@@ -1,0 +1,11 @@
+[package]
+name = "boa_gc"
+description = "Boa's traced Rust values over Lodestone's JavaScript engine."
+version = "0.22.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+boa_macros = { path = "../macros" }
+oxide-core.workspace = true

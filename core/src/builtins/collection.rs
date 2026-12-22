@@ -782,6 +782,7 @@ fn copy_set(cx: &mut Cx<'_>, set: ObjectId) -> Result<ObjectId, Throw> {
         .table_cursor(set)
         .map_err(|e| error::heap_error(cx, e))?;
     while let Some((key, _)) = cx.heap.table_next(set, &cursor) {
+        error::tick(cx)?;
         set_entry(cx, result, key, Value::EMPTY)?;
     }
     Ok(result)
@@ -800,6 +801,7 @@ fn each_original(
         .table_cursor(set)
         .map_err(|e| error::heap_error(cx, e))?;
     while let Some((key, _)) = cx.heap.table_next(set, &cursor) {
+        error::tick(cx)?;
         let mark = cx.heap.roots().mark();
         root(cx, key);
         let result = visit(cx, key);
@@ -898,6 +900,7 @@ pub(super) fn set_difference(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
             .table_cursor(result)
             .map_err(|e| error::heap_error(cx, e))?;
         while let Some((value, _)) = cx.heap.table_next(result, &cursor) {
+            error::tick(cx)?;
             let mark = cx.heap.roots().mark();
             root(cx, value);
             let found = record.has(cx, value);

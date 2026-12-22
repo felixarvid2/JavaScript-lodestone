@@ -39,4 +39,5 @@ pub use value::{
     BigIntId, BytecodeId, Kind, ObjectId, ScopeId, ShapeId, StringId, SymbolId, ValidityCellId,
     Value,
 };
+pub use vm::embedder::{Embedder, FrameSite, JobId, ObjectClass, ShownFile};
 pub use vm::{ErrorKind, Output, Throw};

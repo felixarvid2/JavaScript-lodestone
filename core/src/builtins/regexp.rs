@@ -3,8 +3,8 @@
 //! `toString`, `compile`, the flag accessors and the `Symbol.match`,
 //! `matchAll`, `replace`, `search` and `split` protocol, and
 //! `%RegExpStringIteratorPrototype%`. Programs run on a string's own one-byte
-//! or two-byte storage. `Symbol.species` is dropped: `matchAll` and `split`
-//! construct `%RegExp%`.
+//! or two-byte storage. `matchAll` and `split` construct through
+//! `SpeciesConstructor`.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -13,10 +13,10 @@ use alloc::vec::Vec;
 
 use oxide_regexp::{ExecError, RegExpFlags, RegExpMatch};
 
-use super::string::{substitution, substring_value};
+use super::string::{extend_text, substitution, substring_value};
 use super::{
-    Native, accessor, install_constructor, link_constructor, methods, plain_object, string_units,
-    symbol_method, to_string_id, to_string_tag,
+    Native, accessor, install_constructor, link_constructor, methods, plain_object, species,
+    string_units, symbol_method, to_string_id, to_string_tag,
 };
 use crate::heap::HeapError;
 use crate::heap::object::{InternalTag, ObjectKind};
@@ -109,8 +109,8 @@ fn atom(cx: &mut Cx<'_>, value: Value) -> Result<StringId, Throw> {
         .map_err(|error| error::heap_error(cx, error))
 }
 
-fn units(cx: &Cx<'_>, string: StringId) -> Vec<u16> {
-    cx.heap.string(string).repr().units().collect()
+fn units(cx: &mut Cx<'_>, string: StringId) -> Result<Vec<u16>, Throw> {
+    ops::try_units(cx, string)
 }
 
 fn flags_of(cx: &Cx<'_>, object: ObjectId) -> RegExpFlags {
@@ -240,7 +240,7 @@ pub(super) fn escape(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let Some(string) = site.arg(cx, 0).as_string() else {
         return Err(error::type_error(cx, "not a string"));
     };
-    let text = units(cx, string);
+    let text = units(cx, string)?;
     let mut out = Vec::with_capacity(text.len() * 2);
     let push_text = |out: &mut Vec<u16>, text: String| out.extend(text.encode_utf16());
     // QuickJS's `js_regexp_escape`, by code point.
@@ -592,21 +592,42 @@ fn run(
     string: StringId,
     start: usize,
 ) -> Result<Option<RegExpMatch>, Throw> {
+    error::tick(cx)?;
+    let length = cx.heap.string_len(string);
+    cx.host
+        .regexp_scratch
+        .set_backtrack_bytes(cx.heap.backtrack_bytes());
     let compiled = cx.heap.regexps.program(program);
+    let flag = &cx.host.interrupt;
+    let hooks = &mut cx.host.hooks;
+    let mut stop = || flag.load(core::sync::atomic::Ordering::Relaxed) || hooks.interrupt();
     let result = match &cx.heap.string(string).repr() {
         StringRepr::OneByte(bytes) => oxide_regexp::execute_latin1_with_interrupt(
             &cx.host.regexp_scratch,
             compiled,
             bytes,
             start,
-            || false,
+            &mut stop,
         ),
-        StringRepr::TwoByte(units) => {
-            oxide_regexp::execute(&cx.host.regexp_scratch, compiled, units, start)
-        }
+        StringRepr::TwoByte(units) => oxide_regexp::execute_with_interrupt(
+            &cx.host.regexp_scratch,
+            compiled,
+            units,
+            start,
+            &mut stop,
+        ),
     };
+    // A matcher that stayed within its own poll budget still did this much.
+    let scanned = match &result {
+        Ok(Some(found)) => found
+            .capture(0)
+            .map_or(0, |range| range.end.saturating_sub(start)),
+        _ => length.saturating_sub(start),
+    };
+    cx.heap.vm.work(scanned);
     result.map_err(|failure| match failure {
         ExecError::OutOfMemory => error::oom(cx.realm),
+        ExecError::Interrupted => error::interrupted(cx),
         other => error::throw(cx, ErrorKind::Internal, &other.to_string()),
     })
 }
@@ -898,7 +919,7 @@ fn this_object(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
 fn flags_text(cx: &mut Cx<'_>, object: ObjectId) -> Result<Vec<u16>, Throw> {
     let flags = internal::get_property(cx, object, Names::key(cx.realm.names.flags))?;
     let flags = to_string_id(cx, flags)?;
-    Ok(units(cx, flags))
+    units(cx, flags)
 }
 
 fn has(flags: &[u16], flag: u8) -> bool {
@@ -1002,16 +1023,27 @@ pub(super) fn symbol_match(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
     }
 }
 
+/// `SpeciesConstructor(R, %RegExp%)`, rooted.
+fn species_constructor(cx: &mut Cx<'_>, object: ObjectId) -> Result<Value, Throw> {
+    species::constructor(
+        cx,
+        object,
+        Intrinsic::RegExpPrototype,
+        Intrinsic::RegExp,
+        Intrinsic::RegExp,
+    )
+}
+
 /// `RegExp.prototype[Symbol.matchAll](string)`.
 pub(super) fn symbol_match_all(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_object(cx, &site)?;
     let string = site.arg(cx, 0);
     let string = to_string_id(cx, string)?;
     root(cx, Value::string(string));
+    let constructor = species_constructor(cx, object)?;
     let flags = flags_text(cx, object)?;
     let flags_value = string_units(cx, &flags)?;
     root(cx, flags_value);
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::RegExp));
     let matcher = crate::vm::construct(
         cx,
         constructor,
@@ -1019,7 +1051,7 @@ pub(super) fn symbol_match_all(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
         constructor,
     )?;
     root(cx, matcher);
-    let matcher_object = matcher.as_object().expect("a RegExp");
+    let matcher_object = matcher.as_object().expect("a constructed object");
     let index = last_index(cx, object)?;
     set_last_index(cx, matcher_object, index_value(index))?;
     let global = has(&flags, b'g');
@@ -1089,7 +1121,7 @@ pub(super) fn symbol_replace(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
         None
     } else {
         let replacement = to_string_id(cx, replace_value)?;
-        Some(units(cx, replacement))
+        Some(units(cx, replacement)?)
     };
     // Unobservably the generic path's work: every flag getter and `exec`
     // are the intrinsics (QuickJS's string-replacement fast path checks
@@ -1120,8 +1152,8 @@ pub(super) fn symbol_replace(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
             advance_empty(cx, object, string, unicode)?;
         }
     }
-    let text = units(cx, string);
-    let mut accumulated: Vec<u16> = Vec::with_capacity(text.len());
+    let text = units(cx, string)?;
+    let mut accumulated: Vec<u16> = Vec::new();
     let mut next_position = 0usize;
     for result in results {
         let result_object = result.as_object().expect("a match result");
@@ -1132,7 +1164,7 @@ pub(super) fn symbol_replace(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
         let capture_count = result_length.saturating_sub(1);
         let matched = matched_text(cx, result)?;
         root(cx, Value::string(matched));
-        let matched_units = units(cx, matched);
+        let matched_units = units(cx, matched)?;
         let index = internal::get_property(cx, result_object, Names::key(cx.realm.names.index))?;
         let position =
             internal::to_integer_or_infinity(cx, index)?.clamp(0.0, length as f64) as usize;
@@ -1167,17 +1199,20 @@ pub(super) fn symbol_replace(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
             }
             let value = crate::vm::call(cx, replace_value, Value::UNDEFINED, &args)?;
             let value = to_string_id(cx, value)?;
-            units(cx, value)
+            units(cx, value)?
         } else {
             let groups = if groups.is_undefined() {
                 None
             } else {
                 Some(internal::to_object(cx, groups)?)
             };
-            let capture_units: Vec<Option<Vec<u16>>> = captures
-                .iter()
-                .map(|capture| capture.as_string().map(|id| units(cx, id)))
-                .collect();
+            let mut capture_units = Vec::new();
+            for capture in &captures {
+                capture_units.push(match capture.as_string() {
+                    Some(id) => Some(units(cx, id)?),
+                    None => None,
+                });
+            }
             let replacement = replacement.clone().unwrap_or_default();
             substitute_with_groups(
                 cx,
@@ -1190,13 +1225,13 @@ pub(super) fn symbol_replace(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
             )?
         };
         if position >= next_position {
-            accumulated.extend_from_slice(&text[next_position..position]);
-            accumulated.extend(replaced);
+            extend_text(cx, &mut accumulated, &text[next_position..position])?;
+            extend_text(cx, &mut accumulated, &replaced)?;
             next_position = position + matched_units.len();
         }
     }
     if next_position < text.len() {
-        accumulated.extend_from_slice(&text[next_position..]);
+        extend_text(cx, &mut accumulated, &text[next_position..])?;
     }
     string_units(cx, &accumulated)
 }
@@ -1236,11 +1271,20 @@ fn replace_pristine(
         set_last_index(cx, object, Value::int32(0))?;
     }
     let mut matches = Vec::new();
+    let (mut captured, mut next_admission) = (0usize, 0usize);
     while let Some(found) = builtin_match(cx, object, string)? {
         let empty = found.captures()[0]
             .as_ref()
             .is_none_or(|range| range.is_empty());
+        // Each match also owns its captures' ranges.
+        let captures = size_of_val(found.captures());
+        error::reserve(cx, &mut matches, 1, &[])?;
         matches.push(found);
+        captured = captured.saturating_add(captures);
+        if captured >= next_admission {
+            next_admission = captured.saturating_mul(2);
+            error::scratch(cx, captured, &[])?;
+        }
         if !global {
             break;
         }
@@ -1251,8 +1295,8 @@ fn replace_pristine(
     if matches.is_empty() {
         return Ok(Value::string(string));
     }
-    let text = units(cx, string);
-    let mut accumulated: Vec<u16> = Vec::with_capacity(text.len());
+    let text = units(cx, string)?;
+    let mut accumulated: Vec<u16> = Vec::new();
     let mut next_position = 0usize;
     // A replacement without `$` is copied as is.
     let literal = replacement
@@ -1263,8 +1307,8 @@ fn replace_pristine(
         let range = captures[0].clone().unwrap_or(0..0);
         if let Some(literal) = literal {
             if range.start >= next_position {
-                accumulated.extend_from_slice(&text[next_position..range.start]);
-                accumulated.extend_from_slice(literal);
+                extend_text(cx, &mut accumulated, &text[next_position..range.start])?;
+                extend_text(cx, &mut accumulated, literal)?;
                 next_position = range.end;
             }
             continue;
@@ -1286,7 +1330,7 @@ fn replace_pristine(
                 let value = crate::vm::call(cx, replace_value, Value::UNDEFINED, &args);
                 cx.heap.roots().truncate(mark);
                 let value = to_string_id(cx, value?)?;
-                units(cx, value)
+                units(cx, value)?
             }
             Some(replacement) => {
                 let capture_units: Vec<Option<Vec<u16>>> = captures[1..]
@@ -1314,7 +1358,7 @@ fn replace_pristine(
         }
     }
     if next_position < text.len() {
-        accumulated.extend_from_slice(&text[next_position..]);
+        extend_text(cx, &mut accumulated, &text[next_position..])?;
     }
     string_units(cx, &accumulated)
 }
@@ -1330,8 +1374,17 @@ fn substitute_with_groups(
     replacement: &[u16],
 ) -> Result<Vec<u16>, Throw> {
     let Some(groups) = groups else {
-        return substitution(text, position, matched, captures, &|_| None, replacement)
-            .ok_or_else(|| error::string_too_long(cx));
+        let room = cx.heap.text_room();
+        return substitution(
+            text,
+            position,
+            matched,
+            captures,
+            &|_| None,
+            replacement,
+            room,
+        )
+        .ok_or_else(|| error::string_too_long(cx));
     };
     // `Get` may run getters, which `substitution`'s callback cannot: a first
     // pass records the `$<name>` tokens in order, each is then read (and
@@ -1342,7 +1395,16 @@ fn substitute_with_groups(
         names.borrow_mut().push(name.to_vec());
         Some(None)
     };
-    let _ = substitution(text, position, matched, captures, &record, replacement);
+    let room = cx.heap.text_room();
+    let _ = substitution(
+        text,
+        position,
+        matched,
+        captures,
+        &record,
+        replacement,
+        room,
+    );
     let mut values = Vec::new();
     for name in names.into_inner() {
         let key = cx
@@ -1354,7 +1416,7 @@ fn substitute_with_groups(
             None
         } else {
             let value = to_string_id(cx, value)?;
-            Some(units(cx, value))
+            Some(units(cx, value)?)
         });
     }
     let next = core::cell::Cell::new(0usize);
@@ -1363,8 +1425,16 @@ fn substitute_with_groups(
         next.set(index + 1);
         Some(values.get(index).cloned().flatten())
     };
-    substitution(text, position, matched, captures, &lookup, replacement)
-        .ok_or_else(|| error::string_too_long(cx))
+    substitution(
+        text,
+        position,
+        matched,
+        captures,
+        &lookup,
+        replacement,
+        room,
+    )
+    .ok_or_else(|| error::string_too_long(cx))
 }
 
 /// `RegExp.prototype[Symbol.search](string)`.
@@ -1396,12 +1466,21 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
     let string = site.arg(cx, 0);
     let string = to_string_id(cx, string)?;
     root(cx, Value::string(string));
+    let constructor = species_constructor(cx, object)?;
+    let intrinsic = constructor == Value::object(cx.realm.intrinsic(Intrinsic::RegExp));
     let mut flags = flags_text(cx, object)?;
+    let limit = site.arg(cx, 1);
     let unicode = has(&flags, b'u') || has(&flags, b'v');
     // A non-sticky original searches for the next match where the sticky
-    // splitter would try each position.
+    // splitter would try each position. Converting an object `limit` could
+    // recompile the original after the splitter was made from it.
     let searcher = match cx.realm.regexp_flags.get() {
-        Some(cache) if !has(&flags, b'y') && pristine_flags(cx, object, &cache).is_some() => {
+        Some(cache)
+            if intrinsic
+                && limit.as_object().is_none()
+                && !has(&flags, b'y')
+                && pristine_flags(cx, object, &cache).is_some() =>
+        {
             Some(cx.heap.header(object).payload)
         }
         _ => None,
@@ -1416,7 +1495,6 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
     } else {
         let flags_value = string_units(cx, &flags)?;
         root(cx, flags_value);
-        let constructor = Value::object(cx.realm.intrinsic(Intrinsic::RegExp));
         let splitter = crate::vm::construct(
             cx,
             constructor,
@@ -1424,9 +1502,8 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
             constructor,
         )?;
         root(cx, splitter);
-        splitter.as_object().expect("a RegExp")
+        splitter.as_object().expect("a constructed object")
     };
-    let limit = site.arg(cx, 1);
     let limit = if limit.is_undefined() {
         u32::MAX
     } else {
@@ -1447,7 +1524,10 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
         }
         return internal::array_from_list(cx, &parts).map(Value::object);
     }
-    let fast = cx.heap.object_kind(splitter) == ObjectKind::RegExp && intrinsic_exec(cx, splitter)?;
+    // A species constructor's splitter may be observed, or not be sticky.
+    let fast = intrinsic
+        && cx.heap.object_kind(splitter) == ObjectKind::RegExp
+        && intrinsic_exec(cx, splitter)?;
     let push = |cx: &mut Cx<'_>, parts: &mut Vec<Value>, value: Value| {
         root(cx, value);
         parts.push(value);
@@ -1657,7 +1737,7 @@ pub(crate) fn check_global_flag(cx: &mut Cx<'_>, object: ObjectId) -> Result<(),
         return Err(error::type_error(cx, "cannot convert to object"));
     }
     let flags = to_string_id(cx, flags)?;
-    if !units(cx, flags).contains(&u16::from(b'g')) {
+    if !units(cx, flags)?.contains(&u16::from(b'g')) {
         return Err(error::type_error(cx, "regexp must have the 'g' flag"));
     }
     Ok(())

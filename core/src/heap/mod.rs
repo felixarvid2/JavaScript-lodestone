@@ -202,7 +202,10 @@ pub struct Heap {
     /// marked as roots.
     pub(crate) arguments_shapes: [Option<ShapeId>; 2],
     /// The job queue: roots until each runs.
-    pub(crate) jobs: alloc::collections::VecDeque<crate::vm::jobs::Job>,
+    pub(crate) jobs: crate::vm::jobs::JobQueue,
+    /// What `HostPromiseRejectionTracker` has to tell the embedder, in
+    /// order; roots until it has heard.
+    pub(crate) rejection_events: Vec<(crate::host::RejectionEvent, Value)>,
 }
 
 /// How long an atom [`Heap::intern`] returns is kept. Atoms are otherwise
@@ -272,7 +275,8 @@ impl Heap {
             closure_shapes: [None; CLOSURE_SHAPES],
             pending_closure_shapes: [None; CLOSURE_SHAPES],
             arguments_shapes: [None; 2],
-            jobs: alloc::collections::VecDeque::new(),
+            jobs: Default::default(),
+            rejection_events: Vec::new(),
         };
         let cell = heap
             .cells
@@ -1247,6 +1251,22 @@ impl Heap {
         BytecodeId(child.as_int32().expect("child link") as u32)
     }
 
+    /// The most units a text built outside the heap may reach: the longest
+    /// string, or what the cap leaves room for.
+    pub(crate) fn text_room(&self) -> usize {
+        let room = self.gc.limits.max_bytes;
+        if room == usize::MAX {
+            return crate::vm::ops::MAX_STRING_LEN;
+        }
+        (room.saturating_sub(self.bytes()) / 2).min(crate::vm::ops::MAX_STRING_LEN)
+    }
+
+    /// The most one backtracking stack of a regular expression may hold: it
+    /// is not charged, so the cap bounds it on its own.
+    pub(crate) fn backtrack_bytes(&self) -> usize {
+        self.gc.limits.max_bytes / 2
+    }
+
     pub fn live_bytecodes(&self) -> usize {
         self.payloads.bytecode.live_count()
     }
@@ -1295,6 +1315,13 @@ impl Heap {
             self.flatten(id, record);
         }
         record
+    }
+
+    /// The Latin-1 units of a string, shared: the embedder keeps them without
+    /// a copy per use. `None` for a two-byte string.
+    pub fn share_latin1(&mut self, id: StringId) -> Option<Rc<[u8]>> {
+        self.string(id);
+        self.strings.get_mut(id.0).share_latin1()
     }
 
     /// The length of `id` without flattening it.

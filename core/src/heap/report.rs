@@ -263,6 +263,7 @@ impl Heap {
                 + storage(&self.kept)
                 + storage(&self.traced_hosts)
                 + storage(&self.rejections)
+                + storage(&self.rejection_events)
                 + storage(&self.modules)
                 + storage(&self.pinned_atoms)
                 + storage(&self.held_atoms)

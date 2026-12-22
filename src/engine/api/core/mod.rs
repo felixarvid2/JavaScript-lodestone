@@ -15,7 +15,7 @@ mod module;
 mod ops;
 mod promise;
 mod property;
-mod runtime;
+pub(crate) mod runtime;
 #[cfg(feature = "test262-host")]
 pub mod test262;
 mod trace;

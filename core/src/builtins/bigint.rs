@@ -9,7 +9,7 @@ use crate::heap::HeapError;
 use crate::heap::object::ObjectKind;
 use crate::runtime::Intrinsic;
 use crate::value::{Kind, Value};
-use crate::vm::bigint::{Big, BigError, qjs};
+use crate::vm::bigint::{Big, BigError, digit_chunks, qjs};
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
 use crate::vm::{Cx, Throw, error, ops};
@@ -70,6 +70,8 @@ fn convert(cx: &mut Cx<'_>, value: Value, constructor: bool) -> Result<Value, Th
         Kind::Bool => alloc(cx, Ok(Big::from_u64(u64::from(primitive == Value::TRUE)))),
         Kind::String => {
             let text = ops::string_text(cx.heap, primitive);
+            let digits = text.len() / 16;
+            cx.heap.vm.work(digits.saturating_mul(digits));
             match Big::parse_checked(&text) {
                 Some(value) => alloc(cx, value),
                 None => Err(error::throw(
@@ -152,6 +154,10 @@ pub(super) fn to_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     if qjs::to_string_check(&big, radix as u32).is_err() {
         return Err(too_large(cx));
     }
+    // The conversion divides the whole magnitude once per digit chunk.
+    cx.heap
+        .vm
+        .work(big.limbs.len().saturating_mul(big.limbs.len()));
     string_text(cx, &radix_text(&big, radix as u32))
 }
 
@@ -186,12 +192,21 @@ pub(crate) fn radix_text(value: &Big, radix: u32) -> String {
         out.reverse();
         return String::from_utf8(out).expect("ASCII digits");
     }
-    let mut rest = Big::new(false, value.limbs.clone());
-    let divisor = Big::from_u64(u64::from(radix));
-    while !rest.is_zero() {
-        let (quotient, remainder) = rest.div_rem(&divisor).expect("a non-zero divisor");
-        out.push(DIGITS[remainder.limbs.first().copied().unwrap_or(0) as usize]);
-        rest = quotient;
+    // As many digits at a time as fit in 64 bits.
+    let width = u64::MAX.ilog(u64::from(radix));
+    let chunks = digit_chunks(&value.limbs, u64::from(radix).pow(width));
+    for (at, &chunk) in chunks.iter().enumerate() {
+        let mut chunk = chunk;
+        for _ in 0..width {
+            out.push(DIGITS[(chunk % u64::from(radix)) as usize]);
+            chunk /= u64::from(radix);
+            if chunk == 0 && at + 1 == chunks.len() {
+                break;
+            }
+        }
+    }
+    if chunks.is_empty() {
+        out.push(b'0');
     }
     if value.negative {
         out.push(b'-');
