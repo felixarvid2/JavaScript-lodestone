@@ -1944,7 +1944,7 @@ fn decimal_order(int: i32) -> (bool, u64, u32) {
 /// numbers or all strings, whose conversion nothing observes: no heap string
 /// per number and no conversion state per comparison. False for other
 /// values, which are left as they were.
-fn sort_primitives(cx: &mut Cx<'_>, slots: &mut Vec<Slot>) -> Result<bool, Throw> {
+fn sort_primitives(cx: &mut Cx<'_>, slots: &mut [Slot]) -> Result<bool, Throw> {
     let length = slots.len();
     if length < 2 {
         return Ok(true);
@@ -1976,7 +1976,7 @@ fn sort_primitives(cx: &mut Cx<'_>, slots: &mut Vec<Slot>) -> Result<bool, Throw
 }
 
 /// Sorts what `js_array_sort` gathered, as its `rqsort` does.
-fn sort_gathered(cx: &mut Cx<'_>, slots: &mut Vec<Slot>, comparator: Value) -> Result<(), Throw> {
+fn sort_gathered(cx: &mut Cx<'_>, slots: &mut [Slot], comparator: Value) -> Result<(), Throw> {
     if comparator.is_undefined() && sort_primitives(cx, slots)? {
         return Ok(());
     }
