@@ -216,7 +216,18 @@ impl Case {
         self.arm();
         loop {
             match self.runtime.run_pending_job() {
-                Ok(PendingJobOutcome::NoJob) => return Ok(()),
+                Ok(PendingJobOutcome::NoJob) => {
+                    if !self.runtime.has_async_waits().unwrap_or(false) {
+                        return Ok(());
+                    }
+                    let left = self
+                        .deadline
+                        .get()
+                        .saturating_duration_since(Instant::now());
+                    self.runtime
+                        .wait_for_async_waits(Some(left))
+                        .map_err(|error| self.failure(error))?;
+                }
                 Ok(_) | Err(RuntimeError::Exception(_)) => {}
                 Err(error) => return Err(self.failure(error)),
             }
@@ -416,6 +427,20 @@ mod tests {
     }
 
     #[test]
+    fn a_deferred_module_evaluates_on_first_use() {
+        let files = json!({"https://test262.invalid/test/a/b_FIXTURE.js":
+            "globalThis.ran = true; export const x = 1;"});
+        let source = "import defer * as ns from './b_FIXTURE.js';
+            if (globalThis.ran) throw new Error('evaluated early');
+            if (ns.x !== 1 || !globalThis.ran) throw new Error('not evaluated')";
+        let deferred = json!({"module": true, "files": files, "source": source});
+        assert_eq!(request(deferred), Ok(()));
+        let phase = json!({"module": true, "files": files, "phase": "resolution",
+            "type": "SyntaxError", "source": "import source b from './b_FIXTURE.js'"});
+        assert_eq!(request(phase), Ok(()));
+    }
+
+    #[test]
     fn detach_array_buffer_empties_views() {
         let source = "const b = new ArrayBuffer(8), v = new DataView(b, 4), t = new Int8Array(b);
             $262.detachArrayBuffer(b);
@@ -440,6 +465,18 @@ mod tests {
             while ((report = $262.agent.getReport()) === null) $262.agent.sleep(1);
             if (report !== '42') throw new Error(report)";
         assert_eq!(request(json!({"source": source})), Ok(()));
+    }
+
+    #[test]
+    fn an_asynchronous_wait_is_notified_or_times_out() {
+        let source = "const view = new Int32Array(new SharedArrayBuffer(8));
+            const notified = Atomics.waitAsync(view, 0, 0);
+            const timed = Atomics.waitAsync(view, 1, 0, 5);
+            if (Atomics.notify(view, 0) !== 1) throw new Error('not queued');
+            Promise.all([notified.value, timed.value]).then(([a, b]) => {
+                if (a === 'ok' && b === 'timed-out') print('Test262:AsyncTestComplete');
+            });";
+        assert_eq!(request(json!({"source": source, "async": true})), Ok(()));
     }
 
     #[test]

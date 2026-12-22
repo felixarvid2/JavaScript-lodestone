@@ -62,14 +62,14 @@ fn dynamic_import_retains_quickjs_specifier_and_options_stack_shape() {
                 [
                     Instruction::PushI32(20),
                     Instruction::Undefined,
-                    Instruction::Import,
+                    Instruction::Import(oxide_core::vm::module::ImportPhase::Evaluation),
                 ] => {
                     expected_options.is_none()
                 }
                 [
                     Instruction::PushI32(20),
                     Instruction::PushI32(actual_options),
-                    Instruction::Import,
+                    Instruction::Import(oxide_core::vm::module::ImportPhase::Evaluation),
                 ] => expected_options == Some(*actual_options),
                 _ => false,
             }),

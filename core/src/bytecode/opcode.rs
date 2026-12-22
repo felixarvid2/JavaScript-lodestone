@@ -540,6 +540,10 @@ opcodes! {
     /// compiles the function, puts its unit in the stub's place and enters
     /// it with the call's own window.
     CompileLazy: None,
+    /// `ImportCall` for `import.defer(b, c)`.
+    ImportDefer: ABC,
+    /// `ImportCall` for `import.source(b, c)`.
+    ImportSource: ABC,
 }
 
 /// The forms of [`Opcode::Dispose`].

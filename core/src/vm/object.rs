@@ -205,13 +205,16 @@ pub(crate) fn get_own_attributes(
                 .map(|value| Descriptor::data(value, true, true, true))),
             None => Ok(ordinary_get_own(cx, object, key)),
         },
-        ObjectKind::ModuleNamespace => match module::namespace_position(cx, object, key) {
-            Some(position) => {
-                let value = module::namespace_value(cx, object, position)?;
-                Ok(Some(Descriptor::data(value, true, true, false)))
+        ObjectKind::ModuleNamespace => {
+            module::touch_namespace(cx, object, key)?;
+            match module::namespace_position(cx, object, key) {
+                Some(position) => {
+                    let value = module::namespace_value(cx, object, position)?;
+                    Ok(Some(Descriptor::data(value, true, true, false)))
+                }
+                None => Ok(ordinary_get_own(cx, object, key)),
             }
-            None => Ok(ordinary_get_own(cx, object, key)),
-        },
+        }
         _ => Ok(ordinary_get_own(cx, object, key)),
     }
 }
@@ -817,6 +820,7 @@ pub(crate) fn has_property(
                 }
             }
             ObjectKind::ModuleNamespace => {
+                module::touch_namespace(cx, current, key)?;
                 if module::namespace_position(cx, current, key).is_some() {
                     return Ok(true);
                 }
@@ -859,10 +863,13 @@ pub(crate) fn get(
                 }
                 None => ordinary_get_own(cx, current, key),
             },
-            ObjectKind::ModuleNamespace => match module::namespace_position(cx, current, key) {
-                Some(position) => return module::namespace_value(cx, current, position),
-                None => ordinary_get_own(cx, current, key),
-            },
+            ObjectKind::ModuleNamespace => {
+                module::touch_namespace(cx, current, key)?;
+                match module::namespace_position(cx, current, key) {
+                    Some(position) => return module::namespace_value(cx, current, position),
+                    None => ordinary_get_own(cx, current, key),
+                }
+            }
             _ => ordinary_get_own(cx, current, key),
         };
         if let Some(descriptor) = descriptor {
@@ -986,6 +993,7 @@ pub(crate) fn delete(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Res
             }
         }
         ObjectKind::ModuleNamespace => {
+            module::touch_namespace(cx, object, key)?;
             if module::namespace_position(cx, object, key).is_some() {
                 return Ok(false);
             }
@@ -1091,6 +1099,7 @@ pub(crate) fn own_property_keys(
             keys
         }
         ObjectKind::ModuleNamespace => {
+            module::evaluate_deferred(cx, object)?;
             let mut keys = module::namespace_keys(cx, object).to_vec();
             keys.extend(ordinary_own_keys(cx, object));
             keys

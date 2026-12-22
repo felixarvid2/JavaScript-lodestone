@@ -46,7 +46,7 @@ fn root_key(cx: &mut Cx<'_>, key: PropertyKey) {
     }
 }
 
-fn key_value(key: PropertyKey) -> Value {
+pub(crate) fn key_value(key: PropertyKey) -> Value {
     match key.kind() {
         KeyKind::Index(index) => Value::int32(index as i32),
         _ => key.to_value(),

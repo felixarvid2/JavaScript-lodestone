@@ -5,6 +5,7 @@ use super::bytecode::{
     ApplyKind, ArgumentsKind, DefineMethodKind, DynamicEnvironmentSource, EvalVariableSource,
     IteratorCallKind, PrivateNameSource,
 };
+use oxide_core::vm::module::ImportPhase;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StackEffect {
@@ -687,7 +688,7 @@ opcode_table! {
         /// (`specifier, options -> promise`). The compiler keeps this opcode behind
         /// its dynamic-import frontier until the runtime host implements the full
         /// Promise/job/module-cache protocol.
-        Import = (2, 1), CALL;
+        Import(phase: ImportPhase) = (2, 1), CALL;
         Call(argc: u16) = (*argc as usize + 1, 1), CALL;
         /// QuickJS `OP_eval`: a syntactic direct-eval call site. The runtime first
         /// compares the resolved callee with the executing realm's original

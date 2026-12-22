@@ -11,6 +11,7 @@
 //! completion, which closes the iterators.
 
 use alloc::vec;
+use alloc::vec::Vec;
 
 use super::{Native, methods, plain_object, to_string_tag};
 use crate::heap::HeapError;
@@ -39,6 +40,10 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
             Native::IteratorSome,
             Native::IteratorReduce,
             Native::IteratorToArray,
+            Native::IteratorIncludes,
+            Native::IteratorJoin,
+            Native::IteratorChunks,
+            Native::IteratorWindows,
         ],
     )?;
     let constructor = super::native_function(cx, Native::IteratorConstructor)?;
@@ -46,7 +51,12 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     methods(
         cx,
         constructor,
-        &[Native::IteratorConcat, Native::IteratorFrom],
+        &[
+            Native::IteratorConcat,
+            Native::IteratorFrom,
+            Native::IteratorZip,
+            Native::IteratorZipKeyed,
+        ],
     )?;
     let names = cx.realm.names;
     cx.heap.add_property(
@@ -178,7 +188,11 @@ fn setter_ignoring_prototype(
 
 /// `IteratorStepValue` over a record's iterator and `next`: the value, or
 /// `None` when done (`value` is not read then).
-fn step_value(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Result<Option<Value>, Throw> {
+pub(super) fn step_value(
+    cx: &mut Cx<'_>,
+    iterator: Value,
+    next: Value,
+) -> Result<Option<Value>, Throw> {
     let result = crate::vm::call(cx, next, iterator, &[])?;
     step_result(cx, result)
 }
@@ -222,7 +236,11 @@ fn step_only(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Result<bool, Thro
 
 /// `GetIteratorFlattenable(value, primitives)` (7.4.x): the iterator and its
 /// `next`. A string primitive is iterated when `strings` allows it.
-fn flattenable(cx: &mut Cx<'_>, value: Value, strings: bool) -> Result<(Value, Value), Throw> {
+pub(super) fn flattenable(
+    cx: &mut Cx<'_>,
+    value: Value,
+    strings: bool,
+) -> Result<(Value, Value), Throw> {
     if value.as_object().is_none() && !(strings && value.as_string().is_some()) {
         return Err(error::type_error(cx, "not an object"));
     }
@@ -305,32 +323,38 @@ pub(super) fn wrap_return(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
 /// A helper's kind.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
-enum Kind {
+pub(super) enum Kind {
     Map = 0,
     Filter = 1,
     Take = 2,
     Drop = 3,
     FlatMap = 4,
     Concat = 5,
+    Zip = 6,
+    Chunks = 7,
+    Windows = 8,
 }
 
 // Slots of a helper record: the underlying iterator and `next`, the kind,
 // the callback, the limit or counter, the generator state (started,
 // executing, done), and for `flatMap` the inner iterator and its `next`.
+// `chunks` and `windows` collect into an array in the inner iterator's slot;
+// their iterator becomes `undefined` once it finished and one more array is
+// still to yield.
 // A concat's iterator and `next` are the open item's (undefined between
 // items), its count the index of that item, and its items follow as
 // (open method, iterable) pairs.
 const ITERATOR: usize = 0;
 const NEXT: usize = 1;
 const KIND: usize = 2;
-const CALLBACK: usize = 3;
-const COUNT: usize = 4;
+pub(super) const CALLBACK: usize = 3;
+pub(super) const COUNT: usize = 4;
 const EXECUTING: usize = 5;
 const DONE: usize = 6;
 const INNER: usize = 7;
 const INNER_NEXT: usize = 8;
 const STARTED: usize = 9;
-const CONCAT_ITEMS: usize = 10;
+pub(super) const CONCAT_ITEMS: usize = 10;
 
 /// The receiver of an `Iterator.prototype` method: an object.
 fn this_iterator(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
@@ -392,8 +416,39 @@ fn create_helper(cx: &mut Cx<'_>, site: CallSite, kind: Kind) -> Result<Value, T
             callback = argument;
         }
     }
+    direct_helper(cx, iterator, kind, callback, count)
+}
+
+/// `GetIteratorDirect` of the receiver, and the helper over it.
+fn direct_helper(
+    cx: &mut Cx<'_>,
+    iterator: Value,
+    kind: Kind,
+    callback: Value,
+    count: i64,
+) -> Result<Value, Throw> {
     let next = property::get(cx, iterator, Names::key(cx.realm.names.next))?;
     root(cx, next);
+    let mut slots = slots(kind);
+    slots[ITERATOR] = iterator;
+    slots[NEXT] = next;
+    slots[CALLBACK] = callback;
+    slots[COUNT] = Value::number(count as f64);
+    alloc_helper(cx, &slots)
+}
+
+/// A new helper's fixed slots.
+pub(super) fn slots(kind: Kind) -> Vec<Value> {
+    let mut slots = vec![Value::UNDEFINED; CONCAT_ITEMS];
+    slots[KIND] = Value::int32(kind as i32);
+    slots[COUNT] = Value::int32(0);
+    slots[EXECUTING] = Value::FALSE;
+    slots[DONE] = Value::FALSE;
+    slots[STARTED] = Value::FALSE;
+    slots
+}
+
+pub(super) fn alloc_helper(cx: &mut Cx<'_>, slots: &[Value]) -> Result<Value, Throw> {
     let prototype = cx.realm.intrinsic(Intrinsic::IteratorHelperPrototype);
     cx.heap
         .alloc_internal(
@@ -401,18 +456,7 @@ fn create_helper(cx: &mut Cx<'_>, site: CallSite, kind: Kind) -> Result<Value, T
             InternalTag::IteratorHelper,
             Some(prototype),
             0,
-            &[
-                iterator,
-                next,
-                Value::int32(kind as i32),
-                callback,
-                Value::number(count as f64),
-                Value::FALSE,
-                Value::FALSE,
-                Value::UNDEFINED,
-                Value::UNDEFINED,
-                Value::FALSE,
-            ],
+            slots,
             Default::default(),
             0,
         )
@@ -451,7 +495,7 @@ fn set_slot(cx: &mut Cx<'_>, helper: ObjectId, index: usize, value: Value) {
 /// How a helper step failed: IfAbruptCloseIterator closes the underlying
 /// iterator (keeping the failure); a failure of the underlying iterator's
 /// own step does not.
-enum Failure {
+pub(super) enum Failure {
     Close(Throw),
     NoClose(Throw),
 }
@@ -474,7 +518,12 @@ fn helper_step(cx: &mut Cx<'_>, helper: ObjectId) -> Result<Option<Value>, Failu
     let (iterator, next) = (slot(cx, helper, ITERATOR), slot(cx, helper, NEXT));
     let callback = slot(cx, helper, CALLBACK);
     let step = |cx: &mut Cx<'_>| step_value(cx, iterator, next).map_err(Failure::NoClose);
+    // A zip closes its own iterators, and a drained chunker has none.
     match kind {
+        k if k == Kind::Zip as i32 => super::iterator_zip::step(cx, helper),
+        k if k == Kind::Chunks as i32 || k == Kind::Windows as i32 => {
+            buffered_step(cx, helper, k == Kind::Windows as i32)
+        }
         k if k == Kind::Map as i32 => {
             let Some(item) = step(cx)? else {
                 return Ok(None);
@@ -576,6 +625,123 @@ fn helper_step(cx: &mut Cx<'_>, helper: ObjectId) -> Result<Option<Value>, Failu
     }
 }
 
+/// The closures of `chunks` and `windows`.
+fn buffered_step(
+    cx: &mut Cx<'_>,
+    helper: ObjectId,
+    windows: bool,
+) -> Result<Option<Value>, Failure> {
+    let iterator = slot(cx, helper, ITERATOR);
+    if iterator.is_undefined() {
+        return Ok(None);
+    }
+    let next = slot(cx, helper, NEXT);
+    let size = take_count(cx, helper) as u32;
+    let buffer = match slot(cx, helper, INNER).as_object() {
+        Some(buffer) => buffer,
+        None => {
+            let buffer = internal::array_create(cx, 0).map_err(Failure::NoClose)?;
+            set_slot(cx, helper, INNER, Value::object(buffer));
+            buffer
+        }
+    };
+    loop {
+        let Some(value) = step_value(cx, iterator, next).map_err(Failure::NoClose)? else {
+            let length = cx.heap.array_length(buffer);
+            // `allow-partial` yields an undersized window, which a full one
+            // already was not.
+            let partial = if windows {
+                slot(cx, helper, CALLBACK) == Value::TRUE && length < size
+            } else {
+                true
+            };
+            if length == 0 || !partial {
+                return Ok(None);
+            }
+            set_slot(cx, helper, ITERATOR, Value::UNDEFINED);
+            return copy(cx, buffer).map(Some).map_err(Failure::Close);
+        };
+        let length = cx.heap.array_length(buffer);
+        if windows && length == size {
+            for position in 1..length {
+                let moved = cx.heap.get_element(buffer, position);
+                cx.heap
+                    .set_element(buffer, position - 1, moved)
+                    .map_err(|error| Failure::Close(error::heap_error(cx, error)))?;
+            }
+            cx.heap
+                .set_element(buffer, length - 1, value)
+                .map_err(|error| Failure::Close(error::heap_error(cx, error)))?;
+        } else {
+            cx.heap
+                .push_element(buffer, value)
+                .map_err(|error| Failure::Close(error::heap_error(cx, error)))?;
+        }
+        error::tick(cx).map_err(Failure::Close)?;
+        if cx.heap.array_length(buffer) == size {
+            let full = copy(cx, buffer).map_err(Failure::Close)?;
+            if !windows {
+                set_slot(cx, helper, INNER, Value::UNDEFINED);
+            }
+            return Ok(Some(full));
+        }
+    }
+}
+
+/// `CreateArrayFromList` of a chunker's buffer.
+fn copy(cx: &mut Cx<'_>, buffer: ObjectId) -> Result<Value, Throw> {
+    let array = internal::array_create(cx, 0)?;
+    root(cx, Value::object(array));
+    for position in 0..cx.heap.array_length(buffer) {
+        let value = cx.heap.get_element(buffer, position);
+        cx.heap
+            .push_element(array, value)
+            .map_err(|error| error::heap_error(cx, error))?;
+    }
+    Ok(Value::object(array))
+}
+
+/// `chunks(chunkSize)` and `windows(windowSize, undersized)` (the iterator
+/// chunking proposal): the size is a Number as it is.
+fn create_chunker(cx: &mut Cx<'_>, site: CallSite, windows: bool) -> Result<Value, Throw> {
+    let iterator = this_iterator(cx, &site)?;
+    let size = site.arg(cx, 0).as_f64();
+    let Some(size) = size.filter(|size| size.is_finite() && crate::float::fract(*size) == 0.0)
+    else {
+        let throw = error::type_error(cx, "not an integral number");
+        return Err(close_unread(cx, iterator, throw));
+    };
+    if !(1.0..=f64::from(u32::MAX)).contains(&size) {
+        let throw = error::range_error(cx, "size out of range");
+        return Err(close_unread(cx, iterator, throw));
+    }
+    let mut partial = false;
+    if windows {
+        let undersized = site.arg(cx, 1);
+        if !undersized.is_undefined() {
+            let text = undersized.as_string().map(|text| cx.heap.string_text(text));
+            match text.as_deref() {
+                Some("only-full") => {}
+                Some("allow-partial") => partial = true,
+                _ => {
+                    let throw = error::type_error(cx, "invalid undersized option");
+                    return Err(close_unread(cx, iterator, throw));
+                }
+            }
+        }
+    }
+    let kind = if windows { Kind::Windows } else { Kind::Chunks };
+    direct_helper(cx, iterator, kind, Value::bool(partial), size as i64)
+}
+
+pub(super) fn chunks(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    create_chunker(cx, site, false)
+}
+
+pub(super) fn windows(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    create_chunker(cx, site, true)
+}
+
 /// `%IteratorHelperPrototype%.next` (27.1.2.1.1): GeneratorResume of the
 /// helper's closure.
 pub(super) fn helper_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
@@ -632,6 +798,25 @@ pub(super) fn helper_return(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Th
         iterator: slot(cx, helper, ITERATOR),
         next: Value::UNDEFINED,
     };
+    if slot(cx, helper, KIND) == Value::int32(Kind::Zip as i32) {
+        // Before the first `next` the helper is done while it closes; at a
+        // yield it is running.
+        let started = slot(cx, helper, STARTED) == Value::TRUE;
+        set_slot(cx, helper, DONE, Value::bool(!started));
+        set_slot(cx, helper, EXECUTING, Value::bool(started));
+        let result = super::iterator_zip::close(cx, helper);
+        set_slot(cx, helper, EXECUTING, Value::FALSE);
+        set_slot(cx, helper, DONE, Value::TRUE);
+        result?;
+        return iter::result_object(cx, Value::UNDEFINED, true);
+    }
+    // A chunker whose iterator finished has nothing to close.
+    if slot(cx, helper, ITERATOR).is_undefined()
+        && slot(cx, helper, KIND) != Value::int32(Kind::Concat as i32)
+    {
+        set_slot(cx, helper, DONE, Value::TRUE);
+        return iter::result_object(cx, Value::UNDEFINED, true);
+    }
     // A concat has no underlying iterator before its first `next`.
     if slot(cx, helper, STARTED) != Value::TRUE {
         set_slot(cx, helper, DONE, Value::TRUE);
@@ -641,7 +826,11 @@ pub(super) fn helper_return(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Th
         return iter::result_object(cx, Value::UNDEFINED, true);
     }
     set_slot(cx, helper, EXECUTING, Value::TRUE);
-    let inner = slot(cx, helper, INNER);
+    let inner = if slot(cx, helper, KIND) == Value::int32(Kind::FlatMap as i32) {
+        slot(cx, helper, INNER)
+    } else {
+        Value::UNDEFINED
+    };
     let result = (|| {
         if !inner.is_undefined() {
             let record = iter::Iter::Protocol {
@@ -783,23 +972,99 @@ pub(super) fn to_array(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     Ok(Value::object(array))
 }
 
+/// `includes(searchElement, skippedElements)` (the Iterator.prototype.includes
+/// proposal).
+pub(super) fn includes(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let iterator = this_iterator(cx, &site)?;
+    let search = site.arg(cx, 0);
+    let skipped_elements = site.arg(cx, 1);
+    let mut to_skip = 0.0;
+    if !skipped_elements.is_undefined() {
+        let number = skipped_elements
+            .as_f64()
+            .filter(|number| number.is_infinite() || crate::float::fract(*number) == 0.0);
+        let Some(number) = number else {
+            let throw = error::type_error(cx, "not an integral number");
+            return Err(close_unread(cx, iterator, throw));
+        };
+        if number < 0.0 || (number.is_finite() && number > ((1u64 << 53) - 1) as f64) {
+            let throw = error::range_error(cx, "skipped elements out of range");
+            return Err(close_unread(cx, iterator, throw));
+        }
+        to_skip = number;
+    }
+    let mut record = iter::direct(cx, iterator)?;
+    let mut skipped = 0.0;
+    let mark = cx.heap.roots().mark();
+    while let Some(value) = iter::step(cx, &mut record)? {
+        if skipped < to_skip {
+            skipped += 1.0;
+        } else {
+            root(cx, value);
+            if internal::same_value_zero(cx, value, search) {
+                iter::close(cx, &record, Ok(()))?;
+                return Ok(Value::TRUE);
+            }
+        }
+        cx.heap.roots().truncate(mark);
+        error::tick(cx)?;
+    }
+    Ok(Value::FALSE)
+}
+
+/// `join(separator)` (the Iterator.prototype.join proposal).
+pub(super) fn join(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let iterator = this_iterator(cx, &site)?;
+    let separator = site.arg(cx, 0);
+    let separator = if separator.is_undefined() {
+        Ok(vec![u16::from(b',')])
+    } else {
+        super::to_string_id(cx, separator).and_then(|text| ops::try_units(cx, text))
+    };
+    let separator = match separator {
+        Ok(separator) => separator,
+        Err(throw) => return Err(close_unread(cx, iterator, throw)),
+    };
+    let mut record = iter::direct(cx, iterator)?;
+    let mut joined: Vec<u16> = Vec::new();
+    let mut first = true;
+    let mark = cx.heap.roots().mark();
+    while let Some(value) = iter::step(cx, &mut record)? {
+        root(cx, value);
+        let appended = append(cx, &mut joined, &separator, first, value);
+        if let Err(throw) = appended {
+            iter::close(cx, &record, Err(throw))?;
+        }
+        first = false;
+        cx.heap.roots().truncate(mark);
+    }
+    super::string_units(cx, &joined)
+}
+
+/// Appends one value of `join`.
+fn append(
+    cx: &mut Cx<'_>,
+    joined: &mut Vec<u16>,
+    separator: &[u16],
+    first: bool,
+    value: Value,
+) -> Result<(), Throw> {
+    if !first {
+        super::array::append_units(cx, joined, separator, &[])?;
+    }
+    if value.is_undefined() || value.is_null() {
+        return Ok(());
+    }
+    let text = ops::to_string(cx, value)?;
+    super::array::append_string(cx, joined, text.as_string().unwrap())
+}
+
 // ---- Iterator.concat ----
 
 /// `Iterator.concat(...items)`: an Iterator Helper over the items' iterators
 /// in turn, each opened when reached.
 pub(super) fn concat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let mut slots = vec![
-        Value::UNDEFINED,
-        Value::UNDEFINED,
-        Value::int32(Kind::Concat as i32),
-        Value::UNDEFINED,
-        Value::int32(0),
-        Value::FALSE,
-        Value::FALSE,
-        Value::UNDEFINED,
-        Value::UNDEFINED,
-        Value::FALSE,
-    ];
+    let mut slots = slots(Kind::Concat);
     let key = WellKnown::key(cx.realm.symbols.iterator);
     for index in 0..site.argc {
         let item = site.arg(cx, index);
@@ -813,17 +1078,5 @@ pub(super) fn concat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         slots.push(method);
         slots.push(item);
     }
-    let prototype = cx.realm.intrinsic(Intrinsic::IteratorHelperPrototype);
-    cx.heap
-        .alloc_internal(
-            ObjectKind::Builtin,
-            InternalTag::IteratorHelper,
-            Some(prototype),
-            0,
-            &slots,
-            Default::default(),
-            0,
-        )
-        .map(Value::object)
-        .map_err(|error| error::heap_error(cx, error))
+    alloc_helper(cx, &slots)
 }

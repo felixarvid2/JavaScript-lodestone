@@ -425,7 +425,7 @@ impl<'source> Parser<'source> {
         };
         // The head is consumed; charge at the first controlled-body token.
         let weight = self.enter_recursion(ParserStackFrame::StatementHead)?;
-        self.parse_statement_or_decl(completion, branch_position)?;
+        self.parse_if_arm(completion, branch_position)?;
         let joined_stack = self.current_ir().context.stack_depth;
 
         if matches!(self.current().kind, TokenKind::Keyword(Keyword::Else)) {
@@ -433,7 +433,7 @@ impl<'source> Parser<'source> {
             self.advance()?;
             self.patch_jump(false_jump, self.current_ir().ops.len())?;
             self.current_ir_mut().context.stack_depth = branch_stack;
-            self.parse_statement_or_decl(completion, branch_position)?;
+            self.parse_if_arm(completion, branch_position)?;
             if self.current_ir().context.stack_depth != joined_stack {
                 return Err(Error::internal("if branches have unequal stack depth"));
             }
@@ -453,6 +453,23 @@ impl<'source> Parser<'source> {
         self.anonymous_function_definition = None;
         self.pop_scope(scope)?;
         Ok(())
+    }
+
+    /// An arm of `if`. A sloppy function declaration there is as if it were
+    /// alone in a block (B.3.3), so two arms may declare the same name.
+    fn parse_if_arm(
+        &mut self,
+        completion: StatementCompletion,
+        position: StatementPosition,
+    ) -> Result<(), Error> {
+        if position != StatementPosition::AnnexBIfArm
+            || !matches!(self.current().kind, TokenKind::Keyword(Keyword::Function))
+        {
+            return self.parse_statement_or_decl(completion, position);
+        }
+        let scope = self.push_scope(ScopeKind::Block);
+        self.parse_statement_or_decl(completion, position)?;
+        self.pop_scope(scope)
     }
 
     /// Lower the pinned QuickJS switch layout while keeping the discriminant

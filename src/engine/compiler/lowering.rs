@@ -772,6 +772,17 @@ fn dynamic_identifier_reference_len(
         IdentifierReferenceAccess::Get | IdentifierReferenceAccess::Call => sources
             .len()
             .checked_mul(5)
+            .and_then(|length| {
+                // A call through an `eval`'s vars drops the object.
+                let dropping = sources
+                    .iter()
+                    .filter(|source| {
+                        access == IdentifierReferenceAccess::Call
+                            && matches!(source, DynamicEnvironmentSource::Eval(_))
+                    })
+                    .count();
+                length.checked_add(dropping.checked_mul(3)?)
+            })
             .and_then(|length| length.checked_add(1))
             .and_then(|length| length.checked_add(fallback_len))
             .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow")),
@@ -979,6 +990,12 @@ fn emit_dynamic_identifier_reference(
                 3
             };
             for &source in sources {
+                // Only a `with` object is the `this` of a call through it
+                // (9.1.1.2.10 WithBaseObject); the object holding an `eval`'s
+                // vars is not.
+                let drop_this = access == IdentifierReferenceAccess::Call
+                    && matches!(source, DynamicEnvironmentSource::Eval(_));
+                let action_len = action_len + if drop_this { 3 } else { 0 };
                 let next = code
                     .len()
                     .checked_add(action_len.saturating_add(2))
@@ -1001,6 +1018,10 @@ fn emit_dynamic_identifier_reference(
                         Instruction::GetRefValue(name)
                     });
                     pc_sites.push(None);
+                }
+                if drop_this {
+                    code.extend([Instruction::Nip, Instruction::Undefined, Instruction::Swap]);
+                    pc_sites.extend([None, None, None]);
                 }
                 code.push(Instruction::Goto(end));
                 pc_sites.push(None);

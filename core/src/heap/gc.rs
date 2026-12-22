@@ -518,6 +518,12 @@ impl Heap {
         for job in self.jobs.iter() {
             job.trace(&mut stack);
         }
+        stack.extend(
+            self.async_waits
+                .pending
+                .iter()
+                .map(|wait| Value::object(wait.promise)),
+        );
         // Registers above `top` belong to returned frames and may name freed
         // records; a call clears its window before it can be marked again.
         let top = self.vm.top as usize;

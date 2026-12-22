@@ -137,6 +137,8 @@ intrinsics! {
     ArrayValues,
     /// The global lexical environment's dictionary.
     GlobalLexical,
+    /// Holds what `RegExp.input`, `lastMatch`, `$1` and the like report.
+    RegExpLegacy,
 }
 
 macro_rules! names {
@@ -851,6 +853,32 @@ impl Runtime {
     /// when none was pending. A job that throws reports the throw.
     pub fn run_pending_job(&mut self) -> Result<bool, Throw> {
         crate::vm::jobs::run_one_job(&mut self.cx())
+    }
+
+    /// Whether `Atomics.waitAsync` promises are pending. They settle as
+    /// jobs run; [`Runtime::wait_for_async_waits`] sleeps until one can.
+    pub fn has_async_waits(&self) -> bool {
+        !self.heap.async_waits.pending.is_empty()
+    }
+
+    /// Whether a pending `Atomics.waitAsync` wait has a timeout, so that it
+    /// finishes even if nothing notifies it.
+    pub fn has_timed_async_waits(&self) -> bool {
+        self.heap.async_waits.pending.iter().any(|wait| wait.timed)
+    }
+
+    /// Blocks until a pending `Atomics.waitAsync` wait is notified or times
+    /// out, for `limit` at most, and settles what has finished. With no
+    /// pending wait it returns at once.
+    pub fn wait_for_async_waits(&mut self, limit: Option<core::time::Duration>) {
+        let waits = &self.heap.async_waits;
+        if let Some(waiter) = waits.waiter
+            && !waits.pending.is_empty()
+        {
+            let ids: Vec<u64> = waits.pending.iter().map(|wait| wait.id).collect();
+            waiter.block_async(&ids, limit);
+            crate::vm::jobs::poll_async_waits(&mut self.cx());
+        }
     }
 
     /// `ClearKeptObjects`: the end of a synchronous execution sequence.

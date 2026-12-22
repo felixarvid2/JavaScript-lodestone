@@ -126,7 +126,7 @@ Where pinned QuickJS departs from a clause of ECMA-262, quickjs-oxide follows
 the clause. Each such behavior is registered in
 [`quickjs-spec-departures.tsv`](../dev-support/quickjs-spec-departures.tsv)
 with an identifier `QUICKJS-SPEC-NNN`, the clause, a summary and, where one
-exists, the Test262 test that reaches it. The 52 entries cover, among others,
+exists, the Test262 test that reaches it. The 62 entries cover, among others,
 BigInt decrement outside `int64`, a bound function's prototype and
 `toString`, the order of `Object.defineProperties`, the Proxy invariants and
 traps, the Promise combinators, the Atomics, `ArrayBuffer`, `DataView` and
@@ -135,6 +135,15 @@ iterator helpers, the async generator driver, `Error.prototype.stack` as an
 accessor, for-in over keys added during
 the loop, global declaration instantiation, `Math.sumPrecise`,
 `BigInt.asIntN`/`asUintN`, and the RegExp and String protocols.
+
+The last ten (090 to 099) add what QuickJS does not have, from proposals where
+ECMA-262 has no clause yet: `import defer` and `import source`,
+`Atomics.waitAsync`, `Promise.allKeyed` and `allSettledKeyed`, `Iterator.zip`,
+`zipKeyed`, `chunks`, `windows`, `includes` and `join`, and the legacy
+`RegExp` static properties; and they correct `Promise.try`, two sloppy `if`
+function declarations of one name, colonless keys in object patterns, `source`
+of an escaped line terminator and the `this` of a call to a function declared
+by `eval`.
 
 Every oracle case or fixture whose QuickJS output differs for one of these
 reasons is attributed to its entry, in

@@ -47,6 +47,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     let constructor = install_constructor(cx, Native::RegExpConstructor)?;
     cx.set_intrinsic(Intrinsic::RegExp, constructor);
     methods(cx, constructor, &[Native::RegExpEscape])?;
+    super::regexp_legacy::install(cx, constructor)?;
     let species = WellKnown::key(cx.realm.symbols.species);
     accessor(
         cx,
@@ -208,6 +209,14 @@ pub(super) fn compile(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let Some(object) = regexp_object(cx, this) else {
         return Err(error::object_expected(cx, "RegExp"));
     };
+    // Only an expression `%RegExp%` itself constructed, told apart by its
+    // prototype (the legacy RegExp features proposal).
+    if cx.heap.prototype_of(object) != Some(cx.realm.intrinsic(Intrinsic::RegExpPrototype)) {
+        return Err(error::type_error(
+            cx,
+            "compile needs a RegExp of this realm",
+        ));
+    }
     let (pattern, flags) = (site.arg(cx, 0), site.arg(cx, 1));
     let (source, flags) = if let Some(other) = regexp_object(cx, pattern) {
         if !flags.is_undefined() {
@@ -323,8 +332,12 @@ fn escaped_source(cx: &Cx<'_>, record: Option<u32>) -> Vec<u16> {
     for &unit in &source {
         if escaped {
             escaped = false;
-            out.push(unit);
-            continue;
+            if !matches!(unit, 0x0A | 0x0D | 0x2028 | 0x2029) {
+                out.push(unit);
+                continue;
+            }
+            // An escaped line terminator is written as the escape alone.
+            out.pop();
         }
         match unit {
             0x5C => escaped = true,
@@ -586,7 +599,7 @@ fn index_value(index: u64) -> Value {
 
 /// Runs a program on a string's own code units (one-byte strings are not
 /// widened).
-fn run(
+pub(super) fn run(
     cx: &mut Cx<'_>,
     program: u32,
     string: StringId,
@@ -662,6 +675,8 @@ fn builtin_match(
             Ok(None)
         }
         Some(found) => {
+            let at = found.capture(0).map_or(0, |range| range.start);
+            super::regexp_legacy::record(cx, object, string, at);
             if moves {
                 let end = found.capture(0).map_or(start as usize, |range| range.end);
                 set_last_index(cx, object, index_value(end as u64))?;
@@ -1551,6 +1566,7 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
             match found {
                 Some(found) if found.capture(0).is_some_and(|range| range.start == q) => {
                     let end = found.capture(0).map_or(q, |range| range.end).min(size);
+                    super::regexp_legacy::record(cx, splitter, string, q);
                     let mut captures = Vec::new();
                     for capture in &found.captures()[1..] {
                         let value = match capture {
