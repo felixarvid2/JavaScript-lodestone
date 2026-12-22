@@ -767,24 +767,12 @@ fn dynamic_identifier_len(
 fn dynamic_identifier_reference_len(
     access: IdentifierReferenceAccess,
     sources: &[DynamicEnvironmentSource],
-    late_sources: &[DynamicEnvironmentSource],
     fallback: &IrOp,
     syntactic_with: bool,
     fallback_readonly: bool,
 ) -> Result<usize, Error> {
-    let global_reference = global_reference_index(access, late_sources, fallback);
-    let fallback_access = match access {
-        IdentifierReferenceAccess::Prepare | IdentifierReferenceAccess::Set => {
-            IdentifierAccess::Set
-        }
-        IdentifierReferenceAccess::Get | IdentifierReferenceAccess::Call => IdentifierAccess::Get,
-        IdentifierReferenceAccess::PostPut => IdentifierAccess::Put,
-    };
-    let fallback_len = if syntactic_with {
-        resolved_operation_len(fallback)?
-    } else {
-        dynamic_identifier_len(fallback_access, late_sources, fallback)?
-    };
+    let global_reference = global_reference_index(access, fallback);
+    let fallback_len = resolved_operation_len(fallback)?;
     match access {
         IdentifierReferenceAccess::Prepare => sources
             .len()
@@ -830,19 +818,7 @@ fn dynamic_identifier_reference_len(
 /// the global reference before the RHS, including TDZ/readonly checks and the
 /// missing-global sentinel.  Calls deliberately keep the ordinary
 /// `undefined, GetVar` shape because `OP_scope_get_ref` is not an lvalue.
-fn global_reference_index(
-    access: IdentifierReferenceAccess,
-    late_sources: &[DynamicEnvironmentSource],
-    fallback: &IrOp,
-) -> Option<u16> {
-    // A GlobalSet fallback is not yet a prepared global Reference while an
-    // imported eval/with environment remains to be tested. QuickJS leaves an
-    // undefined sentinel on the stack in this case and runs scope_put_var
-    // after the RHS; only a path with no late environment may use the compact
-    // GlobalReference/PutRefValue pair.
-    if !late_sources.is_empty() {
-        return None;
-    }
+fn global_reference_index(access: IdentifierReferenceAccess, fallback: &IrOp) -> Option<u16> {
     match (access, fallback) {
         (
             IdentifierReferenceAccess::Prepare | IdentifierReferenceAccess::Set,
@@ -984,7 +960,6 @@ fn emit_dynamic_identifier_reference(
     name: u32,
     access: IdentifierReferenceAccess,
     sources: &[DynamicEnvironmentSource],
-    late_sources: &[DynamicEnvironmentSource],
     fallback: IrOp,
     syntactic_with: bool,
     fallback_readonly: bool,
@@ -995,7 +970,6 @@ fn emit_dynamic_identifier_reference(
     let emitted = dynamic_identifier_reference_len(
         access,
         sources,
-        late_sources,
         &fallback,
         syntactic_with,
         fallback_readonly,
@@ -1005,7 +979,7 @@ fn emit_dynamic_identifier_reference(
         .checked_add(emitted)
         .and_then(|target| u32::try_from(target).ok())
         .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
-    let global_reference = global_reference_index(access, late_sources, &fallback);
+    let global_reference = global_reference_index(access, &fallback);
     let mut first = true;
 
     match access {
@@ -1083,22 +1057,10 @@ fn emit_dynamic_identifier_reference(
                 pc_sites.push(if first { site } else { None });
                 code.push(Instruction::GetRefValue(name));
                 pc_sites.push(None);
-            } else if syntactic_with {
-                code.push(Instruction::Undefined);
-                pc_sites.push(if first { site } else { None });
-                emit_resolved_operation(fallback, None, code, pc_sites)?;
             } else {
                 code.push(Instruction::Undefined);
                 pc_sites.push(if first { site } else { None });
-                emit_dynamic_identifier_operation(
-                    name,
-                    IdentifierAccess::Get,
-                    late_sources,
-                    fallback,
-                    None,
-                    code,
-                    pc_sites,
-                )?;
+                emit_resolved_operation(fallback, None, code, pc_sites)?;
             }
         }
         IdentifierReferenceAccess::Set | IdentifierReferenceAccess::PostPut => {
@@ -1142,23 +1104,7 @@ fn emit_dynamic_identifier_reference(
 
                 code.push(Instruction::Drop);
                 pc_sites.push(None);
-                if syntactic_with {
-                    emit_resolved_operation(fallback, None, code, pc_sites)?;
-                } else {
-                    emit_dynamic_identifier_operation(
-                        name,
-                        if access == IdentifierReferenceAccess::Set {
-                            IdentifierAccess::Set
-                        } else {
-                            IdentifierAccess::Put
-                        },
-                        late_sources,
-                        fallback,
-                        None,
-                        code,
-                        pc_sites,
-                    )?;
-                }
+                emit_resolved_operation(fallback, None, code, pc_sites)?;
                 code.push(Instruction::Goto(end));
                 pc_sites.push(None);
 
@@ -1341,7 +1287,6 @@ fn lower_ops(
                 dynamic_identifier_reference_len(
                     *access,
                     &data.sources,
-                    &data.late_sources,
                     &data.fallback,
                     data.syntactic_with,
                     data.fallback_readonly,
@@ -1514,7 +1459,6 @@ fn lower_ops(
                     data.name,
                     access,
                     &data.sources,
-                    &data.late_sources,
                     data.fallback,
                     data.syntactic_with,
                     data.fallback_readonly,

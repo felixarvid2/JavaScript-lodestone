@@ -24,7 +24,6 @@ pub(in crate::engine::compiler) struct DynamicOperand {
 pub(in crate::engine::compiler) struct DynamicReferenceOperand {
     pub(in crate::engine::compiler) name: u32,
     pub(in crate::engine::compiler) sources: Box<[DynamicEnvironmentSource]>,
-    pub(in crate::engine::compiler) late_sources: Box<[DynamicEnvironmentSource]>,
     pub(in crate::engine::compiler) fallback: IrOp,
     pub(in crate::engine::compiler) syntactic_with: bool,
     pub(in crate::engine::compiler) fallback_readonly: bool,

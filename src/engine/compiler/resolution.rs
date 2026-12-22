@@ -1723,11 +1723,6 @@ fn resolve_identifier_reference(
     };
     let path = resolve_identifier_path(tree, function_id, use_scope, name, span, fallback_access)?;
     let syntactic_with = has_authored_with_scope(tree, function_id, use_scope)?;
-    let (sources, late_sources) = if syntactic_with {
-        (path.sources, Vec::new())
-    } else {
-        (Vec::new(), path.sources)
-    };
     let name = {
         let FunctionTree {
             functions, names, ..
@@ -1737,8 +1732,9 @@ fn resolve_identifier_reference(
     let operand = tree.functions[function_id].operands.add_reference(
         crate::engine::compiler::model::ir::operands::DynamicReferenceOperand {
             name,
-            sources: sources.into_boxed_slice(),
-            late_sources: late_sources.into_boxed_slice(),
+            // Every environment that can hold the name is asked now,
+            // before the right side of an assignment runs.
+            sources: path.sources.into_boxed_slice(),
             fallback: path.fallback,
             syntactic_with,
             fallback_readonly: path.fallback_readonly,
