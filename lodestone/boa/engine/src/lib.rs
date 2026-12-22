@@ -10,6 +10,7 @@ pub mod builtins_js;
 pub mod context;
 pub mod error;
 mod host;
+pub mod images;
 pub mod intrinsics;
 pub mod job;
 pub mod module;

@@ -744,3 +744,56 @@ mod firmware {
         );
     }
 }
+
+/// A script loaded from inside a host function runs, is collected from and
+/// survives beside the loop that called it.
+#[test]
+fn a_host_function_loads_images_while_a_script_runs() {
+    let part = r#"(function (n) {
+        "use strict";
+        const table = { zero: "none", one: "single" };
+        function pick(i) { return i === 0 ? table.zero : table.one + ":" + i; }
+        return function () { return pick(n) + `/${[1.5, 2n].join("|")}`; };
+    })"#;
+    let image: &'static [u8] = compile_script_image(part.as_bytes(), "part.js")
+        .unwrap()
+        .leak();
+    let mut runtime = Runtime::new(RuntimeOptions::default()).unwrap();
+    let cx = &mut runtime.native_cx();
+    let load = cx
+        .new_host_function(
+            "load",
+            0,
+            false,
+            &[],
+            std::rc::Rc::new(move |cx, _| {
+                let script = cx.load_image(image).expect("the image loads");
+                cx.run_script(script)
+            }),
+        )
+        .unwrap();
+    let global = cx.global_object();
+    let key = cx.heap_mut().property_key("load").unwrap();
+    let receiver = Value::object(global);
+    assert!(cx.set(global, key, Value::object(load), receiver).unwrap());
+    let script = compile_script_image(
+        br#"
+        let made = [];
+        for (let i = 0; i < 40; i++) {
+            made.push(load()(i));
+            for (let k = 0; k < 50; k++) made[i].last = { k, text: "t" + k };
+        }
+        globalThis.result = made.map((f, i) => f() === (i ? "single:" + i : "none") + "/1.5|2")
+            .every(Boolean) && load() !== load();
+        "#,
+        "main.js",
+    )
+    .unwrap();
+    let script = runtime.load_image(&script).unwrap();
+    runtime.run_script(script).unwrap();
+    runtime.heap_mut().collect();
+    let again =
+        compile_script_image(b"result && load()(3)() === 'single:3/1.5|2'", "again.js").unwrap();
+    let again = runtime.load_image(&again).unwrap();
+    assert_eq!(runtime.run_script(again).unwrap(), Value::TRUE);
+}
