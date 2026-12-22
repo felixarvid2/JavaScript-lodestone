@@ -22,6 +22,21 @@ gc-stress` build with `--gc-stress=1` (slow: use few batches; a timeout is not a
 | `g_dense.py` | string slices, dense array paths, typed element access |
 | `g_eval.py` | direct and indirect `eval`, `Function`, `with`; closures over their lexicals |
 
+## test262 in other places, and compile times
+
+`wrap262.py` runs test262's tests inside a direct `eval`, a `with`, an arrow function, a generator
+or a `try` in a loop, and compares with the test as written. Most DIFFs are tests that rely on
+global `var`s, a leading `"use strict"` or `yield` as a name; a CRASH is always a bug.
+
+```sh
+python3 lodestone/fuzz/wrap262.py ~/test262 target/release/qjs eval language,annexB --step 5
+cargo build --release -p quickjs-oxide-cli --features gc-stress --target-dir target/gc
+python3 lodestone/fuzz/wrap262.py ~/test262 target/gc/release/qjs plain language,built-ins \
+    --step 5 --qjs-arg=--gc-stress=1
+```
+
+`scaling.py` compiles some fifty forms at growing lengths and prints those that grow too fast.
+
 ## Differences to expect
 
 Not bugs, or implementation-defined; the generators remove most of them. Lines that only differ in
