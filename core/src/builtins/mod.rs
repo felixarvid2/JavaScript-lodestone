@@ -86,6 +86,7 @@ impl Native {
                 | Native::AsyncFromSyncCloseRejected
                 | Native::ModuleAsyncRejected
                 | Native::ModuleImportRejected
+                | Native::ModuleDeferFulfilled
         )
     }
 }
@@ -750,6 +751,7 @@ natives! {
     ModuleImportFulfilled => crate::vm::module::module_import_fulfilled, "", 1;
     ModuleImportJob => crate::vm::module::module_import_job, "", 0;
     ModuleImportRejected => crate::vm::module::module_import_rejected, "", 1;
+    ModuleDeferFulfilled => crate::vm::module::module_defer_fulfilled, "", 1;
 
     Test262CreateRealm => test262::create_realm, "createRealm", 0;
     Test262Gc => test262::gc, "gc", 0;

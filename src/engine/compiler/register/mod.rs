@@ -40,6 +40,7 @@ mod dead_close;
 mod dead_close_tests;
 pub(crate) mod eval_environment;
 
+use oxide_core::vm::module::ImportPhase;
 use oxide_core::{FxHashMap, FxHashSet};
 use std::fmt;
 
@@ -200,6 +201,7 @@ pub(crate) fn module_requests(
         .iter()
         .map(|request| oxide_core::vm::module::ModuleRequest {
             specifier: text(&request.specifier),
+            phase: request.phase,
             attributes: request
                 .attributes
                 .effective()
@@ -321,7 +323,10 @@ pub(crate) fn tree_has_import_call(units: oxide_core::Units<'_>, root: CodeUnitI
             .get(unit)
             .code
             .iter()
-            .any(|insn| insn.op == oxide_core::bytecode::Opcode::ImportCall)
+            .any(|insn| {
+                use oxide_core::bytecode::Opcode::{ImportCall, ImportDefer, ImportSource};
+                matches!(insn.op, ImportCall | ImportDefer | ImportSource)
+            })
     })
 }
 
@@ -790,7 +795,7 @@ fn unsupported_instruction(instruction: &Instruction) -> LowerError {
         | I::PutSuperValue => "classes",
         I::CopyDataProperties | I::CopyDataPropertiesExcluded { .. } => "object spread",
         I::ForInStart | I::ForInNext => "for-in",
-        I::Import => "modules",
+        I::Import(_) => "modules",
         _ => {
             let text = format!("{instruction:?}");
             let end = text.find(['(', ' ', '{']).unwrap_or(text.len());
@@ -2301,10 +2306,15 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let (_, [value]) = self.pop_operands::<1>()?;
                 self.emit(|b| b.a(Opcode::Throw, value));
             }
-            I::Import => {
+            I::Import(phase) => {
+                let op = match phase {
+                    ImportPhase::Evaluation => Opcode::ImportCall,
+                    ImportPhase::Defer => Opcode::ImportDefer,
+                    ImportPhase::Source => Opcode::ImportSource,
+                };
                 let (_, [specifier, options]) = self.pop_operands::<2>()?;
                 let dst = self.result_register()?;
-                let at = self.emit(|b| b.abc(Opcode::ImportCall, dst, specifier, options));
+                let at = self.emit(|b| b.abc(op, dst, specifier, options));
                 self.push_result(at)?;
             }
             I::InitializeModuleImportCollision(closure) => self.store_captured(closure, false)?,

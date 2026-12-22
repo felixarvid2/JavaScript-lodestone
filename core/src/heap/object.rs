@@ -342,6 +342,8 @@ pub enum InternalTag {
     DisposableStack,
     /// An `AsyncDisposableStack`, laid out as a `DisposableStack`.
     AsyncDisposableStack,
+    /// The namespace of an `import defer`, laid out as a module namespace.
+    DeferredNamespace,
 }
 
 /// Non-value state of an internal record.

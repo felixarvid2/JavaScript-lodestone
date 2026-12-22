@@ -1,5 +1,6 @@
 //! Call, constructor, super and import expression grammar.
 
+use oxide_core::vm::module::ImportPhase;
 use crate::engine::api::error::Error;
 use crate::engine::code::bytecode::ApplyKind;
 use crate::engine::code::bytecode::Instruction;
@@ -329,6 +330,12 @@ impl<'source> Parser<'source> {
         self.advance()?;
         if self.is_punctuator(Punctuator::Dot) {
             self.advance()?;
+            for (name, phase) in [("defer", ImportPhase::Defer), ("source", ImportPhase::Source)] {
+                if self.is_contextual_keyword(name) {
+                    self.advance()?;
+                    return self.parse_import_call(import_span, import_call_allowed, phase);
+                }
+            }
             let exact_meta = matches!(
                 &self.current().kind,
                 TokenKind::Identifier(identifier)
@@ -354,6 +361,16 @@ impl<'source> Parser<'source> {
             return Ok(());
         }
 
+        self.parse_import_call(import_span, import_call_allowed, ImportPhase::Evaluation)
+    }
+
+    /// The arguments of an ImportCall of `phase`, from its `(`.
+    fn parse_import_call(
+        &mut self,
+        import_span: Span,
+        import_call_allowed: bool,
+        phase: ImportPhase,
+    ) -> Result<(), Error> {
         self.expect_punctuator(Punctuator::LeftParen)?;
         if !import_call_allowed {
             return Err(self.syntax_here("invalid use of 'import()'"));
@@ -363,14 +380,18 @@ impl<'source> Parser<'source> {
         // token like pinned's next_token, then release across the argument
         // list and closing paren.
         let weight = self.enter_recursion(ParserStackFrame::DynamicImport)?;
-        let result = self.parse_import_arguments(import_span);
+        let result = self.parse_import_arguments(import_span, phase);
         if result.is_ok() {
             self.leave_recursion(weight);
         }
         result
     }
 
-    fn parse_import_arguments(&mut self, import_span: Span) -> Result<(), Error> {
+    fn parse_import_arguments(
+        &mut self,
+        import_span: Span,
+        phase: ImportPhase,
+    ) -> Result<(), Error> {
         // ImportCall accepts one required AssignmentExpression and at most one
         // options AssignmentExpression. Spread is not part of this grammar;
         // ordinary expression parsing therefore supplies QuickJS's exact
@@ -391,7 +412,7 @@ impl<'source> Parser<'source> {
         }
         self.expect_punctuator(Punctuator::RightParen)?;
 
-        self.emit_instruction_at(Instruction::Import, source_offset(import_span)?)?;
+        self.emit_instruction_at(Instruction::Import(phase), source_offset(import_span)?)?;
         self.anonymous_function_definition = None;
         Ok(())
     }

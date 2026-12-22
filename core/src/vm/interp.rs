@@ -474,11 +474,16 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
                 "'",
             ));
         }
-        Opcode::ImportCall => {
+        Opcode::ImportCall | Opcode::ImportDefer | Opcode::ImportSource => {
             let (specifier, options) = (reg(cx, insn.b), reg(cx, insn.c));
+            let phase = match insn.op {
+                Opcode::ImportDefer => super::module::ImportPhase::Defer,
+                Opcode::ImportSource => super::module::ImportPhase::Source,
+                _ => super::module::ImportPhase::Evaluation,
+            };
             (
                 insn.a,
-                super::module::import(cx, frame.function, specifier, options)?,
+                super::module::import(cx, frame.function, specifier, options, phase)?,
             )
         }
         Opcode::ConcatN => {
@@ -3097,6 +3102,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::ThrowType
                     | Opcode::ThrowReference
                     | Opcode::ImportCall
+                    | Opcode::ImportDefer
+                    | Opcode::ImportSource
                     | Opcode::ConcatN
                     | Opcode::HasBinding
                     | Opcode::DeleteBinding

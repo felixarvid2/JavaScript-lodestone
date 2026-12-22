@@ -256,6 +256,7 @@ mod tests {
     };
     use crate::engine::value::JsString;
     use crate::engine::value::PrimitiveValue as Value;
+    use oxide_core::vm::module::ImportPhase;
 
     #[test]
     fn verifier_computes_reachable_stack_depth() {
@@ -337,7 +338,7 @@ mod tests {
             code: vec![
                 Instruction::PushI32(20),
                 Instruction::PushI32(22),
-                Instruction::Import,
+                Instruction::Import(ImportPhase::Evaluation),
                 Instruction::Return,
             ],
             constants: vec![],
@@ -348,7 +349,7 @@ mod tests {
         let underflow = DetachedBytecode::<Value> {
             code: vec![
                 Instruction::PushI32(20),
-                Instruction::Import,
+                Instruction::Import(ImportPhase::Evaluation),
                 Instruction::Return,
             ],
             constants: vec![],
