@@ -1,7 +1,7 @@
-From 80989f1a86f9d1301e38ac3dc0297418629aff23 Mon Sep 17 00:00:00 2001
+From c1260035b50b47c96f9cd98676aae976b8e0ed9f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 02:28:12 +0000
-Subject: [PATCH 1/4] Run lode-js on the Lodestone JavaScript engine
+Subject: [PATCH 1/7] Run lode-js on the Lodestone JavaScript engine
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
@@ -12,7 +12,7 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  crates/lode-js/build.rs                       |  65 ++
  crates/lode-js/examples/page.rs               |  88 +++
  crates/lode-js/examples/start.rs              |  88 +++
- crates/lode-js/src/base_frame.rs              | 309 ---------
+ crates/lode-js/src/base_frame.rs              | 308 ---------
  crates/lode-js/src/console.rs                 |  22 +-
  crates/lode-js/src/dom/aria.rs                |   2 +-
  crates/lode-js/src/dom/canvas.rs              |   7 +-
@@ -44,7 +44,7 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  crates/lode-js/src/event_loop.rs              | 162 +----
  crates/lode-js/src/event_loop/import_jobs.rs  | 110 ----
  crates/lode-js/src/global_names.rs            | 269 --------
- crates/lode-js/src/lib.rs                     | 225 +++----
+ crates/lode-js/src/lib.rs                     | 231 +++----
  crates/lode-js/src/modules.rs                 | 268 ++++----
  crates/lode-js/src/origin.rs                  |  77 ++-
  crates/lode-js/tests/dom_events.rs            |  16 +-
@@ -54,7 +54,7 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  crates/lode-js/tests/lazy_bindings.rs         |   7 +-
  crates/lode-js/tests/listener_errors.rs       |   7 +-
  crates/lode-js/tests/trusted_types.rs         |   5 +-
- 48 files changed, 782 insertions(+), 1978 deletions(-)
+ 48 files changed, 783 insertions(+), 1982 deletions(-)
  create mode 100644 crates/lode-js/build.rs
  create mode 100644 crates/lode-js/examples/page.rs
  create mode 100644 crates/lode-js/examples/start.rs
@@ -63,7 +63,7 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  delete mode 100644 crates/lode-js/src/global_names.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
-index c6849a7..76bf2a3 100644
+index ec65149..d2bea9f 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -22,15 +22,6 @@ dependencies = [
@@ -535,7 +535,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "itoa"
  version = "1.0.19"
-@@ -1823,7 +1508,7 @@ dependencies = [
+@@ -1824,7 +1509,7 @@ dependencies = [
   "naga-types",
   "num-traits",
   "once_cell",
@@ -544,7 +544,7 @@ index c6849a7..76bf2a3 100644
   "spirv",
   "thiserror 2.0.21",
   "unicode-ident",
-@@ -1838,7 +1523,7 @@ dependencies = [
+@@ -1839,7 +1524,7 @@ dependencies = [
   "bytemuck",
   "hashbrown 0.17.2",
   "indexmap",
@@ -553,7 +553,7 @@ index c6849a7..76bf2a3 100644
  ]
  
  [[package]]
-@@ -1879,15 +1564,8 @@ checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
+@@ -1880,15 +1565,8 @@ checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
  dependencies = [
   "num-integer",
   "num-traits",
@@ -569,7 +569,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "num-integer"
  version = "0.1.47"
-@@ -1929,15 +1607,6 @@ dependencies = [
+@@ -1930,15 +1608,6 @@ dependencies = [
   "syn 2.0.119",
  ]
  
@@ -585,7 +585,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "objc-sys"
  version = "0.3.5"
-@@ -2238,12 +1907,6 @@ version = "1.21.4"
+@@ -2239,12 +1908,6 @@ version = "1.21.4"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
  
@@ -598,7 +598,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "openssl-probe"
  version = "0.2.2"
-@@ -2269,12 +1932,6 @@ dependencies = [
+@@ -2270,12 +1933,6 @@ dependencies = [
   "num-traits",
  ]
  
@@ -611,7 +611,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "parking_lot"
  version = "0.12.5"
-@@ -2316,48 +1973,6 @@ version = "2.3.2"
+@@ -2317,48 +1974,6 @@ version = "2.3.2"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
  
@@ -660,7 +660,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "pin-project"
  version = "1.2.0"
-@@ -2453,12 +2068,6 @@ dependencies = [
+@@ -2454,12 +2069,6 @@ dependencies = [
   "zerovec",
  ]
  
@@ -673,7 +673,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "presser"
  version = "0.3.1"
-@@ -2510,6 +2119,38 @@ dependencies = [
+@@ -2511,6 +2120,38 @@ dependencies = [
   "memchr",
  ]
  
@@ -712,7 +712,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "quote"
  version = "1.0.47"
-@@ -2525,23 +2166,6 @@ version = "6.0.0"
+@@ -2526,23 +2167,6 @@ version = "6.0.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
  
@@ -736,7 +736,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "range-alloc"
  version = "0.1.5"
-@@ -2613,15 +2237,6 @@ version = "0.1.9"
+@@ -2614,15 +2238,6 @@ version = "0.1.9"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
  
@@ -752,7 +752,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "renderdoc-sys"
  version = "1.1.0"
-@@ -2657,12 +2272,6 @@ version = "1.1.0"
+@@ -2658,12 +2273,6 @@ version = "1.1.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
  
@@ -765,7 +765,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "rustc_version"
  version = "0.4.1"
-@@ -2778,12 +2387,6 @@ version = "1.0.23"
+@@ -2779,12 +2388,6 @@ version = "1.0.23"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
  
@@ -778,7 +778,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "same-file"
  version = "1.0.6"
-@@ -2934,12 +2537,6 @@ version = "0.1.5"
+@@ -2935,12 +2538,6 @@ version = "0.1.5"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
  
@@ -791,7 +791,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "skrifa"
  version = "0.50.0"
-@@ -2968,15 +2565,6 @@ dependencies = [
+@@ -2969,15 +2566,6 @@ dependencies = [
   "version_check",
  ]
  
@@ -807,7 +807,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "smallvec"
  version = "1.16.6"
-@@ -3076,27 +2664,6 @@ version = "0.1.1"
+@@ -3077,27 +2665,6 @@ version = "0.1.1"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
  
@@ -835,7 +835,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "subtle"
  version = "2.6.1"
-@@ -3136,24 +2703,6 @@ dependencies = [
+@@ -3137,24 +2704,6 @@ dependencies = [
   "syn 3.0.10",
  ]
  
@@ -860,7 +860,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "thiserror"
  version = "1.0.69"
-@@ -3194,38 +2743,6 @@ dependencies = [
+@@ -3195,38 +2744,6 @@ dependencies = [
   "syn 3.0.10",
  ]
  
@@ -899,7 +899,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "tiny-skia"
  version = "0.11.4"
-@@ -3354,6 +2871,12 @@ version = "0.1.36"
+@@ -3355,6 +2872,12 @@ version = "0.1.36"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
  
@@ -912,7 +912,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "unicode-bidi"
  version = "0.3.18"
-@@ -3430,15 +2953,6 @@ dependencies = [
+@@ -3431,15 +2954,6 @@ dependencies = [
   "serde",
  ]
  
@@ -928,7 +928,7 @@ index c6849a7..76bf2a3 100644
  [[package]]
  name = "utf8-zero"
  version = "0.8.1"
-@@ -3731,7 +3245,7 @@ dependencies = [
+@@ -3732,7 +3246,7 @@ dependencies = [
   "num-traits",
   "profiling",
   "raw-window-handle",
@@ -937,7 +937,7 @@ index c6849a7..76bf2a3 100644
   "scopeguard",
   "smallvec",
   "thiserror 2.0.21",
-@@ -4162,12 +3676,6 @@ dependencies = [
+@@ -4163,12 +3677,6 @@ dependencies = [
   "memchr",
  ]
  
@@ -1256,10 +1256,10 @@ index 0000000..0287a5c
 +}
 diff --git a/crates/lode-js/src/base_frame.rs b/crates/lode-js/src/base_frame.rs
 deleted file mode 100644
-index 8fda741..0000000
+index 01e6e3f..0000000
 --- a/crates/lode-js/src/base_frame.rs
 +++ /dev/null
-@@ -1,309 +0,0 @@
+@@ -1,308 +0,0 @@
 -//! A JavaScript frame under every host entry into the engine.
 -//!
 -//! Boa 0.22 leaves values on its VM stack when an uncaught exception unwinds from a function
@@ -1279,8 +1279,8 @@ index 8fda741..0000000
 -//! base frame returns and the stack is restored, whatever the work threw. Global declarations
 -//! are unchanged because the script itself is still evaluated as a classic script.
 -//!
--//! Two frames (the base function and the host call into it) count towards Boa's recursion
--//! limit; [`DEPTH`] is added to the configured limit so scripts keep the depth they had.
+-//! The base function's frame counts towards Boa's recursion limit and the host call into it
+-//! towards the native one; [`DEPTH`] is added to both so scripts get the configured depth.
 -//!
 -//! Boa describes an `Error` object by the position of the outermost frame on its call stack,
 -//! which is now the base frame. Its source has the path [`PATH`] and its native function that
@@ -1307,9 +1307,8 @@ index 8fda741..0000000
 -};
 -use boa_gc::{Finalize, Trace};
 -
--/// Frames the base frame adds to Boa's recursion count: the base function's frame and the
--/// host call into it.
--pub(crate) const DEPTH: usize = 2;
+-/// What the base frame adds to each of Boa's two recursion counts.
+-pub(crate) const DEPTH: usize = 1;
 -
 -/// The source path of the base frame, as Boa prints it in positions (`(PATH:1:43)`), and the
 -/// name of the native function it calls.
@@ -1664,10 +1663,10 @@ index 1dc27d7..94c502e 100644
                  for i in 0..3 {
                      p[i] = ((u16::from(p[i]) * u16::from(p[3]) + 127) / 255) as u8
 diff --git a/crates/lode-js/src/dom/channels.rs b/crates/lode-js/src/dom/channels.rs
-index 237b7ab..c8e6ba3 100644
+index 03b7ed1..343fb7c 100644
 --- a/crates/lode-js/src/dom/channels.rs
 +++ b/crates/lode-js/src/dom/channels.rs
-@@ -12,7 +12,7 @@ struct Ports {
+@@ -13,7 +13,7 @@ struct Ports {
      proto: JsObject,
      active: RefCell<HashMap<u64, (JsObject, bool)>>,
  }
@@ -1677,10 +1676,10 @@ index 237b7ab..c8e6ba3 100644
  }
  pub(super) fn target(ctx: &Context, id: u64) -> Option<JsObject> {
 diff --git a/crates/lode-js/src/dom/collections.rs b/crates/lode-js/src/dom/collections.rs
-index ed39491..0cd6933 100644
+index 9d2f28a..e66b43e 100644
 --- a/crates/lode-js/src/dom/collections.rs
 +++ b/crates/lode-js/src/dom/collections.rs
-@@ -561,12 +561,11 @@ fn make(ctx: &mut Context, proto: &JsObject, data: Collection) -> JsResult<JsVal
+@@ -576,12 +576,11 @@ fn make(ctx: &mut Context, proto: &JsObject, data: Collection) -> JsResult<JsVal
              .map_err(|_| illegal())?;
          handler
      };
@@ -1730,7 +1729,7 @@ index d42dcba..1e5d678 100644
          .get_data::<Reflect>()
          .ok_or_else(illegal)?
 diff --git a/crates/lode-js/src/dom/custom.rs b/crates/lode-js/src/dom/custom.rs
-index fcc917c..fc1083a 100644
+index 4e22bdd..a68b3af 100644
 --- a/crates/lode-js/src/dom/custom.rs
 +++ b/crates/lode-js/src/dom/custom.rs
 @@ -218,14 +218,10 @@ pub(super) fn install(
@@ -1764,10 +1763,10 @@ index 40291c0..23aaf2b 100644
      b.name("DOMException")
          .length(0)
 diff --git a/crates/lode-js/src/dom/event_handlers.rs b/crates/lode-js/src/dom/event_handlers.rs
-index e49265b..3c03072 100644
+index 2aa162b..c233b0a 100644
 --- a/crates/lode-js/src/dom/event_handlers.rs
 +++ b/crates/lode-js/src/dom/event_handlers.rs
-@@ -268,7 +268,7 @@ pub(super) fn origin(cell: &Gc<GcRefCell<HandlerValue>>) -> Origin {
+@@ -294,7 +294,7 @@ pub(super) fn origin(cell: &Gc<GcRefCell<HandlerValue>>) -> Origin {
  /// for a compiled content attribute, else the origin of the function's code (see
  /// `crate::origin`), with the assignment's location for code that cannot be told.
  pub(super) fn call_origin(
@@ -1776,7 +1775,7 @@ index e49265b..3c03072 100644
      cell: &Gc<GcRefCell<HandlerValue>>,
      f: &JsObject,
  ) -> Origin {
-@@ -450,7 +450,7 @@ fn resolve(
+@@ -476,7 +476,7 @@ fn resolve(
          Ok(f) => Ok(f),
          Err((error, origin)) => {
              let message = if origin.0.as_ref().is_some_and(|l| !l.muted) {
@@ -1785,7 +1784,7 @@ index e49265b..3c03072 100644
                      crate::JsError::Thrown(m) => m,
                      other => other.to_string(),
                  }
-@@ -601,75 +601,23 @@ fn compile_located(
+@@ -627,75 +627,23 @@ fn compile_located(
      text.extend(std::iter::repeat_n(' ', spaces));
      text.push_str(src);
      text.push_str(LOCATED_TAIL);
@@ -1872,10 +1871,10 @@ index e49265b..3c03072 100644
  /// `window`).
  fn this_handler(this: &JsValue, ty: &str, ctx: &mut Context) -> JsResult<(Recv, Rc<Shared>)> {
 diff --git a/crates/lode-js/src/dom/events.rs b/crates/lode-js/src/dom/events.rs
-index 2682e29..472ff7f 100644
+index ab78c14..497da5c 100644
 --- a/crates/lode-js/src/dom/events.rs
 +++ b/crates/lode-js/src/dom/events.rs
-@@ -872,7 +872,7 @@ impl EventTargetData {
+@@ -883,7 +883,7 @@ impl EventTargetData {
  // same listener budget when the document attaches, preserving object identity.
  struct ListenerTotal(Rc<Cell<usize>>);
  
@@ -1884,7 +1883,7 @@ index 2682e29..472ff7f 100644
      let total = Rc::new(Cell::new(0));
      ctx.insert_data(ListenerTotal(total.clone()));
      ObjectInitializer::with_native_data(EventTargetData::new(total), ctx)
-@@ -1031,7 +1031,7 @@ pub(super) fn install_interfaces(ctx: &mut Context) -> JsResult<(Interface, Even
+@@ -1042,7 +1042,7 @@ pub(super) fn install_interfaces(ctx: &mut Context) -> JsResult<(Interface, Even
  pub(super) fn finish_install(ctx: &mut Context, shared: &Rc<Shared>) -> JsResult<()> {
      ctx.insert_data(SharedHandle(shared.clone()));
      let global = ctx.global_object();
@@ -1893,7 +1892,7 @@ index 2682e29..472ff7f 100644
      event_handlers::install_window(ctx, &global)
  }
  
-@@ -1243,7 +1243,7 @@ pub(super) fn report_listener_exception(
+@@ -1357,7 +1357,7 @@ pub(super) fn report_listener_exception(
      thrown: JsValue,
      origin: &Origin,
  ) -> JsResult<JsValue> {
@@ -1918,7 +1917,7 @@ index ed5a2ae..ae5c694 100644
          ctx,
          r#"(function(){
 diff --git a/crates/lode-js/src/dom/fetch.rs b/crates/lode-js/src/dom/fetch.rs
-index b517ee8..c69d0cf 100644
+index 1c7f7f7..538f811 100644
 --- a/crates/lode-js/src/dom/fetch.rs
 +++ b/crates/lode-js/src/dom/fetch.rs
 @@ -195,7 +195,7 @@ struct Bridge {
@@ -2041,10 +2040,10 @@ index efa6732..2e87fc4 100644
          None
      };
 diff --git a/crates/lode-js/src/dom/forms.rs b/crates/lode-js/src/dom/forms.rs
-index d4066bf..6ab75bf 100644
+index 756b074..d1caf58 100644
 --- a/crates/lode-js/src/dom/forms.rs
 +++ b/crates/lode-js/src/dom/forms.rs
-@@ -550,7 +550,7 @@ pub(super) fn control_snapshot(
+@@ -567,7 +567,7 @@ pub(super) fn control_snapshot(
          .map(|id| super::wrap(&s, id))
          .collect::<JsResult<Vec<_>>>()?;
      let list = boa_engine::object::builtins::JsArray::from_iter(items, ctx);
@@ -2132,7 +2131,7 @@ index 94e8804..735d01e 100644
              } else if let Some(len) = node.length {
                  let array = JsArray::new(ctx)?;
 diff --git a/crates/lode-js/src/dom/observer.rs b/crates/lode-js/src/dom/observer.rs
-index c4e97b5..3b6e72e 100644
+index 9d8940c..964d139 100644
 --- a/crates/lode-js/src/dom/observer.rs
 +++ b/crates/lode-js/src/dom/observer.rs
 @@ -278,7 +278,7 @@ fn record(
@@ -2145,7 +2144,7 @@ index c4e97b5..3b6e72e 100644
  }
  
 diff --git a/crates/lode-js/src/dom/permissions.rs b/crates/lode-js/src/dom/permissions.rs
-index 818a5d0..259e81a 100644
+index d1f3c62..bbed3c7 100644
 --- a/crates/lode-js/src/dom/permissions.rs
 +++ b/crates/lode-js/src/dom/permissions.rs
 @@ -362,7 +362,7 @@ pub(super) fn install(
@@ -2239,7 +2238,7 @@ index 921b474..f7b8a25 100644
                  "trusted-types-sink",
                  &violations,
 diff --git a/crates/lode-js/src/dom/web/crypto.rs b/crates/lode-js/src/dom/web/crypto.rs
-index 6b3bf35..fd50e1b 100644
+index e0d12ef..797dfa4 100644
 --- a/crates/lode-js/src/dom/web/crypto.rs
 +++ b/crates/lode-js/src/dom/web/crypto.rs
 @@ -48,8 +48,9 @@ fn values(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue>
@@ -2322,10 +2321,10 @@ index 560b9ed..9971adb 100644
  
  fn decoder<T>(this: &JsValue, f: impl FnOnce(&TextDecoder) -> JsResult<T>) -> JsResult<T> {
 diff --git a/crates/lode-js/src/dom/windows.rs b/crates/lode-js/src/dom/windows.rs
-index ef2bef4..6048327 100644
+index ca92996..2370b83 100644
 --- a/crates/lode-js/src/dom/windows.rs
 +++ b/crates/lode-js/src/dom/windows.rs
-@@ -233,7 +233,7 @@ fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
+@@ -337,7 +337,7 @@ fn stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
          .accessor(js_string!("length"), Some(length), None, flags)
          .accessor(js_string!("closed"), Some(closed), None, flags);
      let object = init.build();
@@ -2335,7 +2334,7 @@ index ef2bef4..6048327 100644
      Ok(object)
  }
 diff --git a/crates/lode-js/src/event_loop.rs b/crates/lode-js/src/event_loop.rs
-index 2645585..1556197 100644
+index 51083a0..d875b86 100644
 --- a/crates/lode-js/src/event_loop.rs
 +++ b/crates/lode-js/src/event_loop.rs
 @@ -162,8 +162,6 @@ pub struct TaskReport {
@@ -2992,10 +2991,10 @@ index adc77e3..0000000
 -    }
 -}
 diff --git a/crates/lode-js/src/lib.rs b/crates/lode-js/src/lib.rs
-index dda906b..b4a2681 100644
+index e0f4bcd..c40dd8a 100644
 --- a/crates/lode-js/src/lib.rs
 +++ b/crates/lode-js/src/lib.rs
-@@ -44,23 +44,21 @@
+@@ -45,23 +45,21 @@
  //! its call frames on Boa's VM stack, so every later call returns [`JsError::Poisoned`] and the
  //! caller must drop the context. All other errors leave the context usable.
  
@@ -3022,7 +3021,7 @@ index dda906b..b4a2681 100644
  use std::time::{Duration, Instant};
  
  use boa_engine::builtins::promise::PromiseState;
-@@ -82,7 +80,8 @@ pub struct Limits {
+@@ -83,7 +81,8 @@ pub struct Limits {
      /// Longest run of prefix-operator characters (`! ~ + -`, whitespace ignored) accepted.
      /// Default 128.
      pub max_operator_run: usize,
@@ -3030,18 +3029,18 @@ index dda906b..b4a2681 100644
 +    /// Loop iterations and calls allowed per task, counted roughly. Default: any number, within
 +    /// the deadline.
      pub loop_iteration_limit: u64,
-     /// Nested JS calls allowed. Default 256.
+     /// Nested JS calls allowed. They live on the heap. Default 8192, near what browsers allow.
      pub recursion_limit: usize,
-@@ -100,7 +99,7 @@ impl Default for Limits {
+@@ -104,7 +103,7 @@ impl Default for Limits {
              max_source_bytes: 1 << 20,
              max_nesting: 128,
              max_operator_run: 128,
 -            loop_iteration_limit: 1_000_000,
 +            loop_iteration_limit: u64::MAX,
-             recursion_limit: 256,
-             stack_size_limit: 10 * 1024,
-             deadline: Some(Duration::from_secs(1)),
-@@ -180,7 +179,7 @@ pub enum Value {
+             recursion_limit: 8192,
+             native_recursion_limit: 256,
+             stack_size_limit: 256 * 1024,
+@@ -185,7 +184,7 @@ pub enum Value {
  /// A Boa context with [`Limits`]. One realm; no host objects until [`JsContext::attach_document`]
  /// or an [`EventLoop`] adds some; no I/O.
  pub struct JsContext {
@@ -3050,7 +3049,7 @@ index dda906b..b4a2681 100644
      limits: Limits,
      poisoned: bool,
      /// The original throw is retained for one evaluation so ErrorEvent.error
-@@ -200,9 +199,6 @@ pub struct JsContext {
+@@ -205,9 +204,6 @@ pub struct JsContext {
      pub(crate) dom: Option<Rc<dom::Shared>>,
      /// The module loader (see the `modules` module); shared with Boa.
      modules: Rc<modules::WebModuleLoader>,
@@ -3060,7 +3059,7 @@ index dda906b..b4a2681 100644
  }
  
  /// Characters of padding a context puts in front of all its scripts together to move them to
-@@ -260,6 +256,7 @@ impl JsContext {
+@@ -265,6 +261,7 @@ impl JsContext {
      /// kinds get [`modules::WebModuleLoader`], which only loads sources the host fetched and,
      /// without a resolver from the host, refuses every import.
      fn builder(modules: &Rc<modules::WebModuleLoader>) -> ContextBuilder {
@@ -3068,7 +3067,7 @@ index dda906b..b4a2681 100644
          ContextBuilder::new().module_loader(modules.clone())
      }
  
-@@ -278,21 +275,18 @@ impl JsContext {
+@@ -283,26 +280,19 @@ impl JsContext {
      }
  
      fn with_context(
@@ -3088,11 +3087,17 @@ index dda906b..b4a2681 100644
          let rt = ctx.runtime_limits_mut();
          rt.set_loop_iteration_limit(limits.loop_iteration_limit);
 -        rt.set_recursion_limit(limits.recursion_limit.saturating_add(base_frame::DEPTH));
+-        rt.set_native_recursion_limit(
+-            limits
+-                .native_recursion_limit
+-                .saturating_add(base_frame::DEPTH),
+-        );
 +        rt.set_recursion_limit(limits.recursion_limit);
++        rt.set_native_recursion_limit(limits.native_recursion_limit);
          rt.set_stack_size_limit(limits.stack_size_limit);
          Self {
              ctx,
-@@ -305,7 +299,6 @@ impl JsContext {
+@@ -315,7 +305,6 @@ impl JsContext {
              rejections: None,
              dom: None,
              modules,
@@ -3100,7 +3105,7 @@ index dda906b..b4a2681 100644
          }
      }
  
-@@ -411,7 +404,7 @@ impl JsContext {
+@@ -421,7 +410,7 @@ impl JsContext {
              .on_base(move |ctx| module.load_link_evaluate(ctx))
              .map_err(convert_error)?;
          let drained = self.drain_jobs(deadline);
@@ -3109,7 +3114,7 @@ index dda906b..b4a2681 100644
              PromiseState::Rejected(reason) => {
                  // The error is reported here, so the evaluation promise is not also an unhandled
                  // rejection. It is taken off the tracker directly: adding a handler with `catch`
-@@ -425,7 +418,7 @@ impl JsContext {
+@@ -435,7 +424,7 @@ impl JsContext {
                  {
                      tracker.handle(&p);
                  }
@@ -3118,7 +3123,7 @@ index dda906b..b4a2681 100644
              }
              _ => Ok(()),
          };
-@@ -455,7 +448,7 @@ impl JsContext {
+@@ -465,7 +454,7 @@ impl JsContext {
              {
                  let obj = p.clone().upcast();
                  if let Ok(promise) = JsPromise::from_object(obj.clone())
@@ -3127,7 +3132,7 @@ index dda906b..b4a2681 100644
                  {
                      let index = pending
                          .iter()
-@@ -470,16 +463,19 @@ impl JsContext {
+@@ -480,16 +469,19 @@ impl JsContext {
              .into_iter()
              .enumerate()
              .filter(|(i, _)| !cancelled.contains(i))
@@ -3152,7 +3157,7 @@ index dda906b..b4a2681 100644
              .collect()
      }
  
-@@ -669,7 +665,7 @@ impl JsContext {
+@@ -679,7 +671,7 @@ impl JsContext {
      /// call of this method or at the end of the next event-loop task.
      pub fn collect_garbage(&mut self) {
          self.ctx.clear_kept_objects();
@@ -3161,7 +3166,7 @@ index dda906b..b4a2681 100644
          self.sweep_wrappers();
          // The listeners of nodes the host freed since the last sweep go too.
          if let Some(d) = &self.dom {
-@@ -749,7 +745,6 @@ impl JsContext {
+@@ -759,7 +751,6 @@ impl JsContext {
          ) {
              return Err(JsError::TooDeeplyNested);
          }
@@ -3169,7 +3174,7 @@ index dda906b..b4a2681 100644
          // The script's code is attributed to the location in effect (see the `origin` module).
          let path = origin::script_path(&self.ctx);
          let padded = self.pad(source, line, column);
-@@ -765,7 +760,6 @@ impl JsContext {
+@@ -775,7 +766,6 @@ impl JsContext {
          })?;
          let start = Instant::now();
          let deadline = self.limits.deadline.map(|d| start + d);
@@ -3177,7 +3182,7 @@ index dda906b..b4a2681 100644
          let value = {
              let harvested = self
                  .on_base(dom::observer::harvest)
-@@ -778,13 +772,11 @@ impl JsContext {
+@@ -788,13 +778,11 @@ impl JsContext {
              // script that defined the element, not to this one, so they run like the checkpoint:
              // with an unknown location, and an error they throw is muted for the page.
              if dom::custom::pending(&self.ctx) {
@@ -3193,7 +3198,7 @@ index dda906b..b4a2681 100644
              match run {
                  Ok(Some(r)) => r,
                  Ok(None) => {
-@@ -841,13 +833,12 @@ impl JsContext {
+@@ -851,13 +839,12 @@ impl JsContext {
          Ok(Value::Undefined)
      }
  
@@ -3211,7 +3216,7 @@ index dda906b..b4a2681 100644
      }
  
      fn mark_checkpoint_error(&mut self, r: &Result<(), JsError>) {
-@@ -897,7 +888,6 @@ impl JsContext {
+@@ -907,7 +894,6 @@ impl JsContext {
      fn deliver_reactions(
          &mut self,
          source: &'static str,
@@ -3219,7 +3224,7 @@ index dda906b..b4a2681 100644
          deadline: Option<Instant>,
      ) -> Result<(), JsError> {
          let cell = self
-@@ -911,9 +901,7 @@ impl JsContext {
+@@ -921,9 +907,7 @@ impl JsContext {
          let r = (|| {
              let delivery = Script::parse(Source::from_bytes(source), None, &mut self.ctx)
                  .map_err(convert_error)?;
@@ -3230,7 +3235,7 @@ index dda906b..b4a2681 100644
              match run {
                  Ok(Some(result)) => result.map(|_| ()).map_err(convert_error),
                  Ok(None) => {
-@@ -931,7 +919,7 @@ impl JsContext {
+@@ -941,7 +925,7 @@ impl JsContext {
  
      fn drain_jobs_inner(&mut self, deadline: Option<Instant>) -> Result<(), JsError> {
          if dom::layers::pending(&self.ctx) {
@@ -3239,7 +3244,7 @@ index dda906b..b4a2681 100644
          }
          self.on_base(dom::observer::checkpoint)
              .and_then(|r| r)
-@@ -970,7 +958,7 @@ impl JsContext {
+@@ -980,7 +964,7 @@ impl JsContext {
              JsVariant::Float64(r) => Value::Number(r),
              JsVariant::String(s) => Value::String(s.to_std_string_escaped()),
              // `display` renders without running script (no getters, no `toString` overrides).
@@ -3248,7 +3253,7 @@ index dda906b..b4a2681 100644
          })
      }
  }
-@@ -999,6 +987,8 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize)
+@@ -1009,6 +993,8 @@ pub fn check_nesting(source: &str, max_nesting: usize, max_operator_run: usize)
  /// longer punctuator). Strings, templates, comments and regular expressions are skipped.
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  pub(crate) enum Token<'a> {
@@ -3257,7 +3262,7 @@ index dda906b..b4a2681 100644
      Word(&'a [u8]),
      Punct(u8),
  }
-@@ -1065,9 +1055,11 @@ pub(crate) fn scan<'a>(
+@@ -1075,9 +1061,11 @@ pub(crate) fn scan<'a>(
              b'\'' | b'"' => {
                  // A string ends at its quote or, malformed, at a line break.
                  i += 1;
@@ -3269,7 +3274,7 @@ index dda906b..b4a2681 100644
                  i += 1;
                  run = 0;
                  regex_ok = false;
-@@ -1176,19 +1168,18 @@ pub(crate) fn scan<'a>(
+@@ -1186,19 +1174,18 @@ pub(crate) fn scan<'a>(
      true
  }
  
@@ -3301,7 +3306,7 @@ index dda906b..b4a2681 100644
      }
  }
  
-@@ -1203,7 +1194,7 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
+@@ -1213,7 +1200,7 @@ pub(crate) fn convert_error(e: BoaError) -> JsError {
      if let Some(m) = dom::describe_exception(&e) {
          return JsError::Thrown(origin::clean(m));
      }
@@ -3310,7 +3315,7 @@ index dda906b..b4a2681 100644
  }
  
  #[cfg(test)]
-@@ -1421,48 +1412,25 @@ mod tests {
+@@ -1431,48 +1418,25 @@ mod tests {
      fn deep_recursion_hits_the_recursion_limit() {
          on_big_stack(|| {
              let mut c = quick();
@@ -3372,7 +3377,7 @@ index dda906b..b4a2681 100644
      #[test]
      fn uncaught_throws_across_a_frame_do_not_exhaust_the_stack() {
          let mut c = JsContext::new(Limits {
-@@ -1483,27 +1451,7 @@ mod tests {
+@@ -1493,27 +1457,7 @@ mod tests {
      }
  
      #[test]
@@ -3401,7 +3406,7 @@ index dda906b..b4a2681 100644
          let mut c = quick();
          let stack = c.eval(
              "function f() { return new Error('x').stack; }\n\
-@@ -1513,31 +1461,30 @@ mod tests {
+@@ -1523,31 +1467,30 @@ mod tests {
          let Ok(Value::String(stack)) = stack else {
              panic!("{stack:?}")
          };
@@ -3442,7 +3447,7 @@ index dda906b..b4a2681 100644
              ))
          );
          assert_eq!(
-@@ -1587,13 +1534,12 @@ mod tests {
+@@ -1597,13 +1540,12 @@ mod tests {
              ),
              Ok(Value::String("q".into()))
          );
@@ -3458,7 +3463,7 @@ index dda906b..b4a2681 100644
          assert!(m.contains("at f ("), "{m}");
      }
  
-@@ -1622,25 +1568,21 @@ mod tests {
+@@ -1632,25 +1574,21 @@ mod tests {
                  ..Limits::default()
              });
              let r = c.eval("function f(a, b, c, d) { return f(a, b, c, d) + 1; } f(1, 2, 3, 4)");
@@ -3492,7 +3497,7 @@ index dda906b..b4a2681 100644
          });
      }
  
-@@ -1653,7 +1595,10 @@ mod tests {
+@@ -1663,7 +1601,10 @@ mod tests {
              });
              let r = c.eval("var a = []; while (true) { a.push(a.length); }");
              assert_eq!(r, Err(JsError::LimitExceeded(LimitKind::LoopIteration)));
@@ -4074,7 +4079,7 @@ index f75741e..14872c1 100644
              "lodestone:script:0",
              "https://a.test/lodestone:muted:1:2",
 diff --git a/crates/lode-js/tests/dom_events.rs b/crates/lode-js/tests/dom_events.rs
-index 7184993..258f6bb 100644
+index 0925d44..0195285 100644
 --- a/crates/lode-js/tests/dom_events.rs
 +++ b/crates/lode-js/tests/dom_events.rs
 @@ -1263,25 +1263,21 @@ fn a_listener_runs_under_the_deadline() {
@@ -4110,7 +4115,7 @@ index 7184993..258f6bb 100644
  }
  
 diff --git a/crates/lode-js/tests/event_loop.rs b/crates/lode-js/tests/event_loop.rs
-index 9959625..0142982 100644
+index 3717b11..73ec83f 100644
 --- a/crates/lode-js/tests/event_loop.rs
 +++ b/crates/lode-js/tests/event_loop.rs
 @@ -364,7 +364,10 @@ fn dynamic_import_jobs_share_the_microtask_queue_cap() {
@@ -4161,7 +4166,7 @@ index 9959625..0142982 100644
              assert!(!l.is_poisoned());
          })
 diff --git a/crates/lode-js/tests/function_origins.rs b/crates/lode-js/tests/function_origins.rs
-index a2d6125..6a13f8f 100644
+index 363cade..ce5e812 100644
 --- a/crates/lode-js/tests/function_origins.rs
 +++ b/crates/lode-js/tests/function_origins.rs
 @@ -203,12 +203,12 @@ fn page_functions_stay_the_pages_when_a_muted_script_registers_them() {
@@ -4466,7 +4471,7 @@ index a2d6125..6a13f8f 100644
      });
  }
  
-@@ -1125,19 +1133,15 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
+@@ -1128,19 +1136,15 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
          ));
          script(&mut l, PAGE, false, LOGGER);
          click(&mut l, node(&doc, "a"));
@@ -4489,7 +4494,7 @@ index a2d6125..6a13f8f 100644
              "{got}"
          );
          clear(&mut l);
-@@ -1147,7 +1151,7 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
+@@ -1150,7 +1154,7 @@ fn a_parsed_event_handler_counts_positions_from_its_attribute_value() {
          let r = l.js_mut().take_event_reports();
          assert_eq!(r.errors.len(), 1, "{r:?}");
          assert!(
@@ -4498,7 +4503,7 @@ index a2d6125..6a13f8f 100644
              "{r:?}"
          );
      });
-@@ -1188,7 +1192,7 @@ fn a_located_handler_behaves_like_the_function_constructor_one() {
+@@ -1191,7 +1195,7 @@ fn a_located_handler_behaves_like_the_function_constructor_one() {
                     typeof p.onclick.prototype, typeof s.onclick.prototype);"
              );
              script(&mut l, PAGE, false, &check);
@@ -4507,7 +4512,7 @@ index a2d6125..6a13f8f 100644
              let parts: Vec<&str> = got.split('|').collect();
              assert_eq!(parts.len(), 13, "{got}");
              assert_eq!(parts[0], parts[1], "{i}: {got}");
-@@ -1275,7 +1279,7 @@ fn a_handler_body_cannot_end_the_located_wrapper_early() {
+@@ -1278,7 +1282,7 @@ fn a_handler_body_cannot_end_the_located_wrapper_early() {
                     evils.join());"
              );
              script(&mut l, PAGE, false, &check);
@@ -4516,7 +4521,7 @@ index a2d6125..6a13f8f 100644
              let parts: Vec<&str> = got.split('|').collect();
              // Script errors (SyntaxError at window) may come first.
              let parts = &parts[parts.len() - 5..];
-@@ -1322,9 +1326,9 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+@@ -1325,9 +1329,9 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
          // On the first line the body must start right of where the wrapper ends.
          assert!(!located(&mut l, "document.getElementById('l1').onclick"));
          click(&mut l, node(&doc, "l2"));
@@ -4528,7 +4533,7 @@ index a2d6125..6a13f8f 100644
              "{got}"
          );
          clear(&mut l);
-@@ -1363,9 +1367,9 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+@@ -1366,9 +1370,9 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
          );
          clear(&mut l);
          let _ = task(&mut l, CDN, true, "document.getElementById('k').click();");
@@ -4541,7 +4546,7 @@ index a2d6125..6a13f8f 100644
          clear(&mut l);
          // Its code is the page's own markup: like any page function, it stays the page's when a
          // muted script registers it (a `new Function` handler took the registration's origin).
-@@ -1376,8 +1380,8 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
+@@ -1379,8 +1383,8 @@ fn only_unchanged_values_from_the_document_parser_with_a_page_origin_are_located
              "addEventListener('x', document.getElementById('k').onclick);",
          );
          script(&mut l, PAGE, false, "dispatchEvent(new Event('x'));");
@@ -4552,7 +4557,7 @@ index a2d6125..6a13f8f 100644
          clear(&mut l);
      });
  }
-@@ -1414,7 +1418,7 @@ fn located_handlers_and_scripts_share_the_padding_budget() {
+@@ -1417,7 +1421,7 @@ fn located_handlers_and_scripts_share_the_padding_budget() {
          assert!(r.as_ref().is_ok_and(|r| r.result.is_ok()), "{r:?}");
          let deep = stack_of(&mut l, "deep()");
          assert!(
@@ -4562,10 +4567,10 @@ index a2d6125..6a13f8f 100644
          );
          let second = stack_of(&mut l, "document.getElementById('h2').onclick()");
 diff --git a/crates/lode-js/tests/integration.rs b/crates/lode-js/tests/integration.rs
-index 5b5a1f2..9d904a6 100644
+index aad943f..c05a37f 100644
 --- a/crates/lode-js/tests/integration.rs
 +++ b/crates/lode-js/tests/integration.rs
-@@ -58,6 +58,23 @@ mod web_globals;
+@@ -62,6 +62,23 @@ mod web_globals;
  #[path = "web_platform24.rs"]
  mod web_platform24;
  
@@ -4590,10 +4595,10 @@ index 5b5a1f2..9d904a6 100644
  const NOT_TEST_MODULES: &[&str] = &[];
  
 diff --git a/crates/lode-js/tests/lazy_bindings.rs b/crates/lode-js/tests/lazy_bindings.rs
-index a99a892..d8f24a7 100644
+index d5a100d..3ef0781 100644
 --- a/crates/lode-js/tests/lazy_bindings.rs
 +++ b/crates/lode-js/tests/lazy_bindings.rs
-@@ -1010,15 +1010,12 @@ fn an_install_that_fails_runs_again_and_leaves_no_partial_surface() {
+@@ -1016,15 +1016,12 @@ fn an_install_that_fails_runs_again_and_leaves_no_partial_surface() {
                         function touch(n) { return n ? touch(n - 1) : typeof ImageData } 1";
          lazy.eval(declare).unwrap();
          eager.eval(declare).unwrap();
@@ -4649,10 +4654,10 @@ index 7558532..5ba73fc 100644
          let r = l.js_mut().take_event_reports();
          assert_eq!(r.errors.len(), 2, "{r:?}");
 diff --git a/crates/lode-js/tests/trusted_types.rs b/crates/lode-js/tests/trusted_types.rs
-index bc7e541..898ebdf 100644
+index fc221ab..4362948 100644
 --- a/crates/lode-js/tests/trusted_types.rs
 +++ b/crates/lode-js/tests/trusted_types.rs
-@@ -370,10 +370,7 @@ fn a_failed_install_leaves_the_live_record_to_the_next_one() {
+@@ -373,10 +373,7 @@ fn a_failed_install_leaves_the_live_record_to_the_next_one() {
          )
          .unwrap();
          // The deepest call that fits without the binding fails when it has to install it...
@@ -4668,10 +4673,10 @@ index bc7e541..898ebdf 100644
 2.43.0
 
 
-From 94143cc907b5955c623348c5ac972b15055177b9 Mon Sep 17 00:00:00 2001
+From 4ee05a0c1b746918e4ecd52a64cead87746713ee Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 10:22:09 +0000
-Subject: [PATCH 2/4] Build the gate example on the Lodestone JavaScript engine
+Subject: [PATCH 2/7] Build the gate example on the Lodestone JavaScript engine
 
 The context it returns names its lifetime, and it collects through the context:
 the engine has no context-free `boa_gc::force_collect`.
@@ -4726,10 +4731,10 @@ index 6e4d342..969622f 100644
 2.43.0
 
 
-From d7d381ebea1be6b268e4233a17c6c46803af2aeb Mon Sep 17 00:00:00 2001
+From c0046412542c52c183b9089d3e950948eaf04797 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 11:02:35 +0000
-Subject: [PATCH 3/4] Fix the panic and stack-text tests on the Lodestone
+Subject: [PATCH 3/7] Fix the panic and stack-text tests on the Lodestone
  JavaScript engine
 
 - The panic containment tests asked for their panic through a Boa bug. They
@@ -4779,7 +4784,7 @@ index 296dccd..9b0e442 100644
  # Newest 0.x on crates.io at the time of the gate (D11). The default features (float16, xsum,
  # temporal) are off: the gate needs only the core language. `annex-b` (web-legacy built-ins such
 diff --git a/crates/lode-js/src/event_loop.rs b/crates/lode-js/src/event_loop.rs
-index 1556197..62450d6 100644
+index d875b86..2caa49b 100644
 --- a/crates/lode-js/src/event_loop.rs
 +++ b/crates/lode-js/src/event_loop.rs
 @@ -178,7 +178,10 @@ pub(crate) enum Stop {
@@ -4844,10 +4849,10 @@ index 1556197..62450d6 100644
              let result = job.call(context);
              context.set_deadline(None);
 diff --git a/crates/lode-js/src/lib.rs b/crates/lode-js/src/lib.rs
-index b4a2681..34fc2bc 100644
+index c40dd8a..aa1c2d2 100644
 --- a/crates/lode-js/src/lib.rs
 +++ b/crates/lode-js/src/lib.rs
-@@ -50,6 +50,9 @@ pub mod event_loop;
+@@ -51,6 +51,9 @@ pub mod event_loop;
  pub mod modules;
  mod origin;
  mod sort;
@@ -4857,7 +4862,7 @@ index b4a2681..34fc2bc 100644
  
  /// The scripts in this crate as build.rs compiled them.
  static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
-@@ -283,6 +286,8 @@ impl JsContext {
+@@ -288,6 +291,8 @@ impl JsContext {
          dom::web::install(&mut ctx).expect("installing the web globals on a fresh context");
          origin::install(&mut ctx);
          sort::install(&mut ctx).expect("the sort methods install on a fresh context");
@@ -4866,7 +4871,7 @@ index b4a2681..34fc2bc 100644
          ctx.insert_data(PaddingLeft(std::cell::Cell::new(MAX_START_PADDING)));
          let rt = ctx.runtime_limits_mut();
          rt.set_loop_iteration_limit(limits.loop_iteration_limit);
-@@ -400,9 +405,16 @@ impl JsContext {
+@@ -406,9 +411,16 @@ impl JsContext {
              .module(key, meta_url, padded.as_deref(), &mut self.ctx)
              .map_err(convert_error)?;
          let deadline = self.limits.deadline.map(|d| Instant::now() + d);
@@ -5085,7 +5090,7 @@ index a7a95b9..e79df4a 100644
          );
          let mut v = view(&html);
 diff --git a/crates/lodestone/tests/iframe_scripts.rs b/crates/lodestone/tests/iframe_scripts.rs
-index 6f06960..765ab66 100644
+index 8884c61..ffa0b9a 100644
 --- a/crates/lodestone/tests/iframe_scripts.rs
 +++ b/crates/lodestone/tests/iframe_scripts.rs
 @@ -877,13 +877,13 @@ fn a_frame_s_inline_scripts_count_positions_from_its_own_source() {
@@ -5310,10 +5315,10 @@ index d3ccc49..b61fea8 100644
 2.43.0
 
 
-From 7fac60f646e5e8d304308712a0e819071dc9236a Mon Sep 17 00:00:00 2001
+From 19960189f019773b4933a6d6dd2a035962343949 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 11:43:40 +0000
-Subject: [PATCH 4/4] Expect a returned call's own position
+Subject: [PATCH 4/7] Expect a returned call's own position
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
@@ -5322,7 +5327,7 @@ Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/crates/lode-js/tests/function_origins.rs b/crates/lode-js/tests/function_origins.rs
-index 6a13f8f..8d5e1be 100644
+index ce5e812..12a10e4 100644
 --- a/crates/lode-js/tests/function_origins.rs
 +++ b/crates/lode-js/tests/function_origins.rs
 @@ -599,7 +599,7 @@ fn names_and_source_url_comments_cannot_make_a_frame_show_another_url() {
@@ -5334,6 +5339,421 @@ index 6a13f8f..8d5e1be 100644
                   at <eval> (unknown at :1:72)\n"
              )
          );
+-- 
+2.43.0
+
+
+From 7bc583033c74f621aa01495b59f13518338b16fa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 12:13:33 +0000
+Subject: [PATCH 5/7] Settle two lints of the port
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
+---
+ crates/lode-js/examples/start.rs              | 8 ++++----
+ crates/lode-js/src/dom/collections/indexed.rs | 2 ++
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/crates/lode-js/examples/start.rs b/crates/lode-js/examples/start.rs
+index 0287a5c..2a7440a 100644
+--- a/crates/lode-js/examples/start.rs
++++ b/crates/lode-js/examples/start.rs
+@@ -52,10 +52,10 @@ fn main() {
+                         .map(|_| {
+                             let start = Instant::now();
+                             let mut page = page();
+-                            if let Some(source) = use_ {
+-                                if let Err(error) = page.js_mut().eval(source) {
+-                                    println!("{source}: {error:?}");
+-                                }
++                            if let Some(source) = use_
++                                && let Err(error) = page.js_mut().eval(source)
++                            {
++                                println!("{source}: {error:?}");
+                             }
+                             let took = start.elapsed().as_secs_f64() * 1e3;
+                             drop(page);
+diff --git a/crates/lode-js/src/dom/collections/indexed.rs b/crates/lode-js/src/dom/collections/indexed.rs
+index 1e5d678..9ab701d 100644
+--- a/crates/lode-js/src/dom/collections/indexed.rs
++++ b/crates/lode-js/src/dom/collections/indexed.rs
+@@ -83,6 +83,8 @@ fn keys(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+     // was examined. Include real properties exactly once in their own order.
+     let ordinary = obj.own_property_keys(ctx)?;
+     if !ordinary.is_empty() && !visible.is_empty() {
++        // A key's hash and equality do not depend on what it shares with the engine.
++        #[allow(clippy::mutable_key_type)]
+         let own: std::collections::HashSet<_> = ordinary.iter().collect();
+         visible.retain(|k| !own.contains(k));
+     }
+-- 
+2.43.0
+
+
+From 86ad103e8935745023db9cd3175f12571f5d969b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 13:18:00 +0000
+Subject: [PATCH 6/7] Follow main's new behaviour on the Lodestone JavaScript
+ engine
+
+The patched Boa's new API goes through the facade: unrecorded_regexp_exec and
+the native recursion limit. Code that used Boa's context-less buffer and
+prototype access takes a context. Deep recursion through native code is a
+catchable RangeError here (a rejection in async functions, a SyntaxError from
+JSON.parse), and a method that is missing is "not a function".
+
+[patch.crates-io] points at the facade's worktree for now.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
+---
+ Cargo.toml                              |  4 ++--
+ crates/lode-js/src/dom/channels.rs      |  4 ++--
+ crates/lode-js/src/dom/legacy.rs        | 25 ++++++++++++++-----------
+ crates/lode-js/src/dom/markup/parser.rs |  2 +-
+ crates/lode-js/src/dom/transferables.rs | 10 +++++-----
+ crates/lode-js/src/dom/web.rs           |  4 ++--
+ crates/lode-js/src/dom/web/crypto.rs    |  2 +-
+ crates/lode-js/src/dom/windows.rs       |  2 +-
+ crates/lode-js/src/dom/workers/pipe.rs  |  4 ++--
+ crates/lode-js/tests/boa_patches.rs     | 20 +++++++++++++++++---
+ crates/lode-js/tests/dom_events.rs      |  2 +-
+ 11 files changed, 48 insertions(+), 31 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index ebc6601..ffb37ad 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -104,5 +104,5 @@ opt-level = 3
+ # Boa with Lodestone's patches (D20): see third_party/boa/README.md. fuzz/Cargo.toml has the
+ # same section, for its own workspace.
+ [patch.crates-io]
+-boa_engine = { path = "/home/user/JavaScript-lodestone/lodestone/boa/engine" }
+-boa_gc = { path = "/home/user/JavaScript-lodestone/lodestone/boa/gc" }
++boa_engine = { path = "/home/user/wt/facade/lodestone/boa/engine" }
++boa_gc = { path = "/home/user/wt/facade/lodestone/boa/gc" }
+diff --git a/crates/lode-js/src/dom/channels.rs b/crates/lode-js/src/dom/channels.rs
+index 343fb7c..a5cdc73 100644
+--- a/crates/lode-js/src/dom/channels.rs
++++ b/crates/lode-js/src/dom/channels.rs
+@@ -47,7 +47,7 @@ pub(super) fn copy(
+         ids.push(id);
+     }
+     let graph = HistoryState::copy_with_ports(v, &s.protos.dom_exception, ctx, objects)?;
+-    transfer.check(&s.protos.dom_exception)?;
++    transfer.check(&s.protos.dom_exception, ctx)?;
+     let mut active = store(ctx)?.active.borrow_mut();
+     if ids.iter().any(|id| !active.contains_key(id)) {
+         return Err(bad());
+@@ -56,7 +56,7 @@ pub(super) fn copy(
+         active.remove(id);
+     }
+     drop(active);
+-    transfer.detach()?;
++    transfer.detach(ctx)?;
+     Ok(Message::with_ports(graph, ids))
+ }
+ pub(super) fn receive(s: &Shared, ids: &[u64], ctx: &mut Context) -> JsResult<Vec<JsObject>> {
+diff --git a/crates/lode-js/src/dom/legacy.rs b/crates/lode-js/src/dom/legacy.rs
+index a8bbfce..303fdae 100644
+--- a/crates/lode-js/src/dom/legacy.rs
++++ b/crates/lode-js/src/dom/legacy.rs
+@@ -486,17 +486,20 @@ pub(super) fn install(ctx: &mut Context, lazy: &lazy::Lazy) -> JsResult<()> {
+ /// In Rust: the same loop in JavaScript makes a descriptor object for each of a thousand names,
+ /// and was 7 percent of what a page costs to start.
+ pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
+-    let value = |o: &JsObject, key: &PropertyKey| {
+-        let descriptor = o.borrow().properties().get(key)?;
++    // A descriptor read runs no getter.
++    let value = |o: &JsObject, key: &PropertyKey, ctx: &mut Context| {
++        let descriptor = o.get_own_property(key.clone(), ctx).ok()??;
+         descriptor.value().cloned()
+     };
+     let (name, prototype) = (js_string!("name").into(), js_string!("prototype").into());
+     let tag: PropertyKey = JsSymbol::to_string_tag().into();
+     let global = ctx.global_object();
+-    let typed = value(&global, &js_string!("Uint8Array").into())
+-        .and_then(|c| c.as_object())
+-        .and_then(|c| c.prototype());
+-    let keys: Vec<PropertyKey> = global.borrow().shape().keys();
++    let typed =
++        match value(&global, &js_string!("Uint8Array").into(), ctx).and_then(|c| c.as_object()) {
++            Some(c) => c.get_prototype_of(ctx)?,
++            None => None,
++        };
++    let keys = global.own_property_keys(ctx)?;
+     for key in keys {
+         let PropertyKey::String(global_name) = &key else {
+             continue;
+@@ -508,22 +511,22 @@ pub(super) fn name_prototypes(ctx: &mut Context) -> JsResult<()> {
+         {
+             continue;
+         }
+-        let Some(class) = value(&global, &key).and_then(|c| c.as_object()) else {
++        let Some(class) = value(&global, &key, ctx).and_then(|c| c.as_object()) else {
+             continue;
+         };
+         // An alias (`webkitURL`, `Image`) is not the interface's name.
+         if !class.is_callable()
+-            || (typed.is_some() && class.prototype() == typed)
+-            || value(&class, &name)
++            || (typed.is_some() && class.get_prototype_of(ctx)? == typed)
++            || value(&class, &name, ctx)
+                 .and_then(|n| n.as_string())
+                 .is_none_or(|n| n != *global_name)
+         {
+             continue;
+         }
+-        let Some(proto) = value(&class, &prototype).and_then(|p| p.as_object()) else {
++        let Some(proto) = value(&class, &prototype, ctx).and_then(|p| p.as_object()) else {
+             continue;
+         };
+-        if proto.borrow().properties().contains_key(&tag) {
++        if proto.has_own_property(tag.clone(), ctx)? {
+             continue;
+         }
+         let descriptor = PropertyDescriptor::builder()
+diff --git a/crates/lode-js/src/dom/markup/parser.rs b/crates/lode-js/src/dom/markup/parser.rs
+index ef2eb08..93b9a18 100644
+--- a/crates/lode-js/src/dom/markup/parser.rs
++++ b/crates/lode-js/src/dom/markup/parser.rs
+@@ -115,7 +115,7 @@ pub(super) fn create_document(
+     registry.borrow_mut().retain(|d| d.strong_count() != 0);
+     if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
+         // Documents the page dropped live until a collection.
+-        boa_gc::force_collect();
++        ctx.collect_garbage();
+         registry.borrow_mut().retain(|d| d.strong_count() != 0);
+     }
+     if registry.borrow().len() >= MAX_PARSED_DOCUMENTS {
+diff --git a/crates/lode-js/src/dom/transferables.rs b/crates/lode-js/src/dom/transferables.rs
+index 4c5da99..59ce982 100644
+--- a/crates/lode-js/src/dom/transferables.rs
++++ b/crates/lode-js/src/dom/transferables.rs
+@@ -50,7 +50,7 @@ impl Transferables {
+                 .buffers
+                 .iter()
+                 .any(|b| JsObject::equals(&b.clone().into(), &object));
+-            if twice || buffer.data().is_none() {
++            if twice || buffer.is_detached(ctx) {
+                 return Err(bad());
+             }
+             found.buffers.push(buffer);
+@@ -72,8 +72,8 @@ impl Transferables {
+     }
+ 
+     /// Fails when copying the message (which can run getters) detached one of the buffers.
+-    pub fn check(&self, proto: &JsObject) -> JsResult<()> {
+-        if self.buffers.iter().any(|b| b.data().is_none()) {
++    pub fn check(&self, proto: &JsObject, ctx: &mut Context) -> JsResult<()> {
++        if self.buffers.iter().any(|b| b.is_detached(ctx)) {
+             return Err(exception(
+                 proto,
+                 "DataCloneError",
+@@ -84,9 +84,9 @@ impl Transferables {
+     }
+ 
+     /// Takes the bytes from the sender's buffers, after [`Self::check`].
+-    pub fn detach(self) -> JsResult<()> {
++    pub fn detach(self, ctx: &mut Context) -> JsResult<()> {
+         for buffer in self.buffers {
+-            buffer.detach(&JsValue::undefined())?;
++            buffer.detach(ctx)?;
+         }
+         Ok(())
+     }
+diff --git a/crates/lode-js/src/dom/web.rs b/crates/lode-js/src/dom/web.rs
+index 470c0b6..6952a59 100644
+--- a/crates/lode-js/src/dom/web.rs
++++ b/crates/lode-js/src/dom/web.rs
+@@ -154,8 +154,8 @@ fn structured_clone(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
+     };
+     let transfer = Transferables::read_buffers(&list, &proto, ctx)?;
+     let copy = HistoryState::copy(value, &proto, ctx)?;
+-    transfer.check(&proto)?;
+-    transfer.detach()?;
++    transfer.check(&proto, ctx)?;
++    transfer.detach(ctx)?;
+     copy.read(ctx)
+ }
+ 
+diff --git a/crates/lode-js/src/dom/web/crypto.rs b/crates/lode-js/src/dom/web/crypto.rs
+index 797dfa4..f272f4d 100644
+--- a/crates/lode-js/src/dom/web/crypto.rs
++++ b/crates/lode-js/src/dom/web/crypto.rs
+@@ -112,7 +112,7 @@ pub(super) fn install(ctx: &mut Context) -> JsResult<()> {
+     )?;
+     ctx.register_global_property(js_string!("Crypto"), interface, hidden)?;
+     let crypto = JsObject::with_object_proto(ctx.intrinsics());
+-    crypto.set_prototype(Some(prototype));
++    crypto.set_prototype_of(Some(prototype), ctx)?;
+     ctx.register_global_property(
+         js_string!("crypto"),
+         crypto,
+diff --git a/crates/lode-js/src/dom/windows.rs b/crates/lode-js/src/dom/windows.rs
+index 2370b83..0e455af 100644
+--- a/crates/lode-js/src/dom/windows.rs
++++ b/crates/lode-js/src/dom/windows.rs
+@@ -280,7 +280,7 @@ fn location_stub(id: WindowId, ctx: &mut Context) -> JsResult<JsObject> {
+         );
+     }
+     let object = init.build();
+-    object.set_prototype(None);
++    object.set_prototype_of(None, ctx)?;
+     object.set_integrity_level(IntegrityLevel::Frozen, ctx)?;
+     Ok(object)
+ }
+diff --git a/crates/lode-js/src/dom/workers/pipe.rs b/crates/lode-js/src/dom/workers/pipe.rs
+index 25fb497..820274c 100644
+--- a/crates/lode-js/src/dom/workers/pipe.rs
++++ b/crates/lode-js/src/dom/workers/pipe.rs
+@@ -129,8 +129,8 @@ impl Pipe {
+         let proto = web::exception_proto(ctx)?;
+         let transfer = Transferables::read_buffers(list, &proto, ctx)?;
+         let packet = Packet::copy(&self.budget, data, ctx)?;
+-        transfer.check(&proto)?;
+-        transfer.detach()?;
++        transfer.check(&proto, ctx)?;
++        transfer.detach(ctx)?;
+         let mut q = lock(&self.queue);
+         if q.cancelled || q.closing || q.finished {
+             return Ok(());
+diff --git a/crates/lode-js/tests/boa_patches.rs b/crates/lode-js/tests/boa_patches.rs
+index 797009f..73cb117 100644
+--- a/crates/lode-js/tests/boa_patches.rs
++++ b/crates/lode-js/tests/boa_patches.rs
+@@ -448,8 +448,6 @@ fn recursion_through_native_code_stops_before_the_native_stack_ends() {
+                 "const f = () => { for (const x of { [Symbol.iterator]: f }); }",
+                 "const g = function* () { g().next() }, f = () => g().next()",
+                 "const g = function* () { yield* g() }, f = () => [...g()]",
+-                "const g = async () => { await g() }, f = g",
+-                "const g = async function* () { g().next() }, f = () => g().next()",
+                 "const f = () => eval('f()')",
+                 "const f = () => (0, eval)('f()'); globalThis.f = f",
+                 "const f = () => new Function('f()')(); globalThis.f = f",
+@@ -465,11 +463,27 @@ fn recursion_through_native_code_stops_before_the_native_stack_ends() {
+                  const f = () => Reflect.apply(...a)",
+             ] {
+                 let got = JsContext::new(limits()).eval(&format!("{f}; f(); 'done'"));
++                // The engine's JSON parser reports the lack of stack as a `SyntaxError`.
++                let stop = if f.contains("JSON.parse") {
++                    "SyntaxError: stack overflow"
++                } else {
++                    "RangeError"
++                };
+                 assert!(
+-                    matches!(got, Err(JsError::LimitExceeded(lode_js::LimitKind::Recursion))),
++                    matches!(&got, Err(JsError::Thrown(m)) if m.starts_with(stop)),
+                     "{f}: {got:?}"
+                 );
+             }
++            // An async function's own recursion ends in a rejection, as ECMA-262 has it.
++            for g in [
++                "const g = async () => { await g() }; g()",
++                "const g = async function* () { await g().next() }; g().next()",
++            ] {
++                let mut c = JsContext::new(limits());
++                c.eval(&format!("var e; {g}.catch(x => e = x.name)"))
++                    .unwrap();
++                assert_eq!(c.eval("e"), Ok(Value::String("RangeError".into())), "{g}");
++            }
+         })
+         .expect("a thread")
+         .join()
+diff --git a/crates/lode-js/tests/dom_events.rs b/crates/lode-js/tests/dom_events.rs
+index 0195285..9fc454e 100644
+--- a/crates/lode-js/tests/dom_events.rs
++++ b/crates/lode-js/tests/dom_events.rs
+@@ -1944,7 +1944,7 @@ fn legacy_events_are_created_uninitialized_and_dispatched_after_their_init() {
+              btn.addEventListener('late', e => e.initCustomEvent('other', true, true, 2)); \
+              btn.dispatchEvent(late); late.type === 'late' && late.detail === 1",
+         );
+-        assert!(thrown(&mut c, "k.initMouseEvent('x')").contains("not a callable"));
++        assert!(thrown(&mut c, "k.initMouseEvent('x')").contains("not a function"));
+         assert!(
+             thrown(&mut c, "MouseEvent.prototype.initMouseEvent.call(k, 'x')")
+                 .contains("Illegal invocation")
+-- 
+2.43.0
+
+
+From dc4055e36566ae35228ccfdbad66b1ea32165f5e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 14:23:02 +0000
+Subject: [PATCH 7/7] Share compiled scripts between the pages of a site
+
+The engine keeps the compiled form of scripts it has seen. Entering a page of another site
+empties that store, so no page can time what another site loaded.
+
+The engine is expected at third_party/javascript-lodestone, also by the fuzz targets.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Sk68ke9WqpD9FpJmJXWg6Z
+---
+ Cargo.toml                  | 8 ++++----
+ crates/lode-js/src/lib.rs   | 1 +
+ crates/lodestone/src/lib.rs | 4 ++++
+ fuzz/Cargo.toml             | 5 ++---
+ 4 files changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index ffb37ad..7e7a3a8 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -101,8 +101,8 @@ opt-level = 3
+ [profile.dev.package.tiny-skia-path]
+ opt-level = 3
+ 
+-# Boa with Lodestone's patches (D20): see third_party/boa/README.md. fuzz/Cargo.toml has the
+-# same section, for its own workspace.
++# The Lodestone JavaScript engine behind the API of `boa_engine`: a checkout (submodule) of
++# felixarvid2/JavaScript-lodestone.
+ [patch.crates-io]
+-boa_engine = { path = "/home/user/wt/facade/lodestone/boa/engine" }
+-boa_gc = { path = "/home/user/wt/facade/lodestone/boa/gc" }
++boa_engine = { path = "third_party/javascript-lodestone/lodestone/boa/engine" }
++boa_gc = { path = "third_party/javascript-lodestone/lodestone/boa/gc" }
+diff --git a/crates/lode-js/src/lib.rs b/crates/lode-js/src/lib.rs
+index aa1c2d2..fdd8d7b 100644
+--- a/crates/lode-js/src/lib.rs
++++ b/crates/lode-js/src/lib.rs
+@@ -58,6 +58,7 @@ pub mod test_panic;
+ /// The scripts in this crate as build.rs compiled them.
+ static IMAGES: &[boa_engine::images::Image] = include!(concat!(env!("OUT_DIR"), "/images.rs"));
+ 
++pub use boa_engine::script::partition_code_cache;
+ pub use console::ConsoleLevel;
+ pub use dom::cssom::{Geometry, LayoutError, LayoutHost, LayoutSlot, Pseudo};
+ pub use event_loop::{EventLoop, LoopLimits, QueueError, TaskReport, TaskSource};
+diff --git a/crates/lodestone/src/lib.rs b/crates/lodestone/src/lib.rs
+index fee20e9..48796b4 100644
+--- a/crates/lodestone/src/lib.rs
++++ b/crates/lodestone/src/lib.rs
+@@ -4251,6 +4251,10 @@ impl View {
+                 fetch.leave();
+             }
+         }
++        // The site's pages share their compiled scripts; another site's page
++        // starts with none, so it cannot time what this one loaded.
++        let site = (!origin.is_opaque()).then(|| origin.ascii_serialization());
++        lode_js::partition_code_cache(site.as_deref());
+         let (mut page, mut html_errors, css_errors) =
+             self.build_page(url.clone(), html, encoding, origin);
+         page.nav = Some(nav);
+diff --git a/fuzz/Cargo.toml b/fuzz/Cargo.toml
+index 133eb07..90c20c9 100644
+--- a/fuzz/Cargo.toml
++++ b/fuzz/Cargo.toml
+@@ -134,6 +134,5 @@ bench = false
+ 
+ # As in the root Cargo.toml.
+ [patch.crates-io]
+-boa_ast = { path = "../third_party/boa/boa_ast" }
+-boa_engine = { path = "../third_party/boa/boa_engine" }
+-boa_parser = { path = "../third_party/boa/boa_parser" }
++boa_engine = { path = "../third_party/javascript-lodestone/lodestone/boa/engine" }
++boa_gc = { path = "../third_party/javascript-lodestone/lodestone/boa/gc" }
 -- 
 2.43.0
 
