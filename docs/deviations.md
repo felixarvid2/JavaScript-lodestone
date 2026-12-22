@@ -21,13 +21,13 @@ open, and any mismatch with the specification, is a defect.
 
 ## Approved target deviations
 
-The five entries `TARGET-*` record features the maintainer decided on
+The four entries `TARGET-*` record features the maintainer decided on
 2026-10-16 the engine does not implement. Their Test262 evidence is
 [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv):
-the 1,897 variants (D) that pass with the five features and fail without
+the 1,369 variants (D) that pass with the four features and fail without
 them, each with its reason. Of these, 27 pass anyway (negative `with` tests
 whose expected early error the front end gives either way) and are not
-deviations; the other 1,870 fail by decision.
+deviations; the other 1,342 fail by decision.
 
 ### TARGET-WITH-001
 
@@ -119,34 +119,6 @@ var x = 1; function f() { var x = 2; return eval('x'); } print(f());
   fails is a defect.
 - Specification:
   [Realms](https://tc39.es/ecma262/multipage/executable-code-and-execution-contexts.html#sec-code-realms).
-
-### TARGET-SPECIES-001
-
-- Status: approved target deviation (2026-10-17).
-- Surface: `Symbol.species`.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: methods of `Array`, `%TypedArray%`, `Promise`, `RegExp`,
-  `ArrayBuffer` and `SharedArrayBuffer` that the specification routes through
-  `ArraySpeciesCreate`, `SpeciesConstructor` or `TypedArraySpeciesCreate`
-  construct the intrinsic constructor without reading `constructor` or
-  `@@species`. `Symbol.species` and the `get [Symbol.species]` accessors exist;
-  nothing reads them. A subclass instance's `map`, `filter`, `slice`, `then` and
-  the like return a base-class instance.
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 528 variants of reason `species`.
-- Acceptance: `class A extends Array {}; new A(1, 2).map(x => x) instanceof A`
-  is `false`. The variants of reason `species` fail by decision and are excluded
-  from the Test262 metric's difference list; any other variant that fails is a
-  defect.
-- Specification:
-  [SpeciesConstructor](https://tc39.es/ecma262/multipage/abstract-operations.html#sec-speciesconstructor),
-  [ArraySpeciesCreate](https://tc39.es/ecma262/multipage/indexed-collections.html#sec-arrayspeciescreate).
-
-Minimal probe:
-
-```js
-class A extends Array {} print(new A(1, 2).map(x => x) instanceof A);
-```
 
 ### ECMASCRIPT-WEAKREF-LIFETIME-001
 
