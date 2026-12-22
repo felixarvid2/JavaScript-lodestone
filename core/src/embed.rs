@@ -15,6 +15,7 @@ use core::any::Any;
 
 use crate::bytecode::CodeStore;
 use crate::heap::atom::{KeyKind, PropertyKey};
+use crate::heap::host::TraceFn;
 use crate::heap::object::{InternalData, InternalTag, flags};
 use crate::heap::string::StringRepr;
 use crate::runtime::{Realm, Runtime, WellKnown};
@@ -364,6 +365,29 @@ impl NativeCx<'_> {
         host_object(self.heap, prototype, data)
     }
 
+    /// [`Self::new_host_object`] with a datum whose references the
+    /// collector follows through `trace` ([`crate::heap::host`]).
+    pub fn new_traced_object(
+        &mut self,
+        prototype: Option<ObjectId>,
+        data: Rc<dyn Any>,
+        trace: TraceFn,
+    ) -> Result<ObjectId, HeapError> {
+        self.heap.alloc_traced(prototype, data, trace)
+    }
+
+    /// [`Self::host_data`] of an object made by [`Self::new_traced_object`]
+    /// alone.
+    pub fn traced_data(&self, object: ObjectId) -> Option<Rc<dyn Any>> {
+        match self.heap.internal_tag(object) {
+            InternalTag::HostData => match &self.heap.internal(object).data {
+                InternalData::Traced(datum) => Some(Rc::clone(&datum.data)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The datum of a host object, whatever its type; `None` for any other
     /// object.
     pub fn host_data(&self, object: ObjectId) -> Option<Rc<dyn Any>> {
@@ -372,6 +396,7 @@ impl NativeCx<'_> {
         }
         match &self.heap.internal(object).data {
             InternalData::HostData(data) => Some(Rc::clone(data)),
+            InternalData::Traced(datum) => Some(Rc::clone(&datum.data)),
             _ => None,
         }
     }

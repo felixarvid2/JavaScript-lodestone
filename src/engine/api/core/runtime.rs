@@ -286,7 +286,7 @@ impl Runtime {
             load: super::module::load_shim,
         });
         let interrupt = core.native_cx().interrupt_flag();
-        Ok(Runtime {
+        let runtime = Runtime {
             shared: Rc::new(Shared {
                 interrupt,
                 inner: RefCell::new(Inner { core }),
@@ -297,7 +297,12 @@ impl Runtime {
                 debug_info: Cell::new(DebugInfoMode::Full),
                 turns: Cell::new(0),
             }),
-        })
+        };
+        let embedder = super::trace::embedder(Rc::as_ptr(&runtime.shared));
+        let mut inner = runtime.shared.inner.borrow_mut();
+        inner.core.native_cx().heap_mut().set_embedder(embedder);
+        drop(inner);
+        Ok(runtime)
     }
 
     /// [`Runtime::with_host`] with the default options (the current API's

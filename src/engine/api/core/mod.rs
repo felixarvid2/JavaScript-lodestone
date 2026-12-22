@@ -18,6 +18,7 @@ mod property;
 mod runtime;
 #[cfg(feature = "test262-host")]
 pub mod test262;
+mod trace;
 mod value;
 mod waiter;
 
@@ -37,6 +38,7 @@ pub use property::{
 pub use runtime::{
     GcPolicy, GcStats, InterruptHandle, PendingJobOutcome, PromiseSnapshot, PromiseState, Runtime,
 };
+pub use trace::{Trace, Traced, Tracer, WeakTraced};
 pub use value::{CallableRef, ObjectRef, SymbolRef, Value};
 
 pub use crate::engine::api::error::{Error, ErrorKind, NativeErrorKind};

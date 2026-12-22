@@ -14,6 +14,7 @@ pub mod code;
 pub mod gc;
 pub(crate) mod growth;
 pub(crate) mod hash;
+pub mod host;
 pub mod object;
 pub mod report;
 pub mod string;
@@ -129,6 +130,10 @@ pub struct Heap {
     pub(crate) holey: FxHashMap<u32, ()>,
     /// Every module record: modules live as long as the runtime.
     pub(crate) modules: Vec<Value>,
+    /// The host objects whose data the collector follows ([`host`]). Weak.
+    traced_hosts: Vec<ObjectId>,
+    /// See [`host::HostTracer::embedder`].
+    embedder: usize,
     /// Bytes of flattened ropes (the arena counts a rope as empty).
     pub(crate) rope_bytes: core::cell::Cell<usize>,
     /// Future flattening costs. A shared subtree can represent many more
@@ -237,6 +242,8 @@ impl Heap {
             rejections: Vec::new(),
             holey: Default::default(),
             modules: Vec::new(),
+            traced_hosts: Vec::new(),
+            embedder: 0,
             rope_bytes: core::cell::Cell::new(0),
             deferred_ropes: core::cell::Cell::new(0),
             ropes: FxHashMap::default(),

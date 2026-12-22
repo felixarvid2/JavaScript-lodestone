@@ -19,6 +19,7 @@ use super::property::{
     OrdinaryPropertyDescriptor, PropertyKey, WellKnownSymbol,
 };
 use super::runtime::{Preloaded, PromiseSnapshot, PromiseState, Shared, slot};
+use super::trace::{Trace, Traced, trace_datum};
 use super::value::{CallableRef, ObjectRef, Slot, SymbolRef, Value};
 use crate::engine::api::error::{Error, NativeErrorKind};
 use crate::engine::compiler::CompileOptions;
@@ -1132,6 +1133,46 @@ impl View<'_> {
             .host_data(id)
             .and_then(|data: Rc<dyn Any>| data.downcast::<T>().ok()))
     }
+
+    pub(crate) fn new_traced_object<T: Trace + 'static>(
+        &mut self,
+        value: T,
+        prototype: Option<&ObjectRef>,
+    ) -> JsResult<ObjectRef> {
+        let prototype = prototype.map(|p| self.object(p)).transpose()?;
+        let object = self
+            .core
+            .new_traced_object(prototype, Rc::new(value), trace_datum::<T>)?;
+        Ok(self.lift_object(object))
+    }
+
+    pub(crate) fn new_traced<T: Trace + 'static>(&mut self, value: T) -> JsResult<Traced<T>> {
+        let data = Rc::new(value);
+        let object = self
+            .core
+            .new_traced_object(None, data.clone(), trace_datum::<T>)?;
+        Ok(Traced {
+            data,
+            object,
+            shared: Rc::downgrade(self.shared),
+        })
+    }
+
+    pub(crate) fn traced_data<T: Trace + 'static>(
+        &mut self,
+        object: &ObjectRef,
+    ) -> JsResult<Option<Traced<T>>> {
+        let id = self.object(object)?;
+        Ok(self
+            .core
+            .traced_data(id)
+            .and_then(|data: Rc<dyn Any>| data.downcast::<T>().ok())
+            .map(|data| Traced {
+                data,
+                object: id,
+                shared: Rc::downgrade(self.shared),
+            }))
+    }
 }
 
 fn typed_array_constructor(kind: TypedArrayKind) -> Intrinsic {
@@ -1436,4 +1477,12 @@ js_ops! {
     /// The value a host object holds; `None` for an ordinary object or a
     /// value of another type.
     fn host_data[T: 'static](&mut self, object: &ObjectRef) -> JsResult<Option<Rc<T>>>;
+    /// [`Js::new_host_object`] whose value names what it owns, so the
+    /// collector frees cycles through it.
+    fn new_traced_object[T: Trace + 'static](&mut self, value: T, prototype: Option<&ObjectRef>) -> JsResult<ObjectRef>;
+    /// `value`, shared by Rust owners and collected with its cycles.
+    fn new_traced[T: Trace + 'static](&mut self, value: T) -> JsResult<Traced<T>>;
+    /// The value of an object made by [`Js::new_traced_object`], as another
+    /// owner of it: the object lives as long as the result does.
+    fn traced_data[T: Trace + 'static](&mut self, object: &ObjectRef) -> JsResult<Option<Traced<T>>>;
 }

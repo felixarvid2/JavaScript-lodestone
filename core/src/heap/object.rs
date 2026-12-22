@@ -362,6 +362,8 @@ pub enum InternalData {
     /// An embedder's value attached to a host object
     /// (`InternalTag::HostData`).
     HostData(alloc::rc::Rc<dyn core::any::Any>),
+    /// The same, with a value whose references the collector follows.
+    Traced(super::host::TracedData),
 }
 
 /// The internal slots of a suspended activation before its registers: the
@@ -404,7 +406,8 @@ impl InternalData {
             | Self::Cursor(_)
             | Self::View(_)
             | Self::HostFn(_)
-            | Self::HostData(_) => 0,
+            | Self::HostData(_)
+            | Self::Traced(_) => 0,
         }
     }
 }

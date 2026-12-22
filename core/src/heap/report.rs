@@ -261,6 +261,7 @@ impl Heap {
                 + storage(&self.vm.via.frames),
             roots_and_jobs_bytes: self.roots.storage_bytes()
                 + storage(&self.kept)
+                + storage(&self.traced_hosts)
                 + storage(&self.rejections)
                 + storage(&self.modules)
                 + storage(&self.pinned_atoms)

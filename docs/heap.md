@@ -274,6 +274,10 @@ cargo build -p quickjs-oxide-cli --features gc-stress --bin qjs
 python3 scripts/checks/check-gc-stress.py --qjs target/debug/qjs
 ```
 
+### Host data
+
+A host object made by `NativeCx::new_traced_object` holds a Rust value and a function that names the handles, and the other such values, that it owns. Each collection first counts those owners (`core/src/heap/host.rs`). A handle whose every owner is a traced value is an edge from them; any other handle is a root, and a traced value with an owner outside the heap keeps its object. The marker then follows the edges of each marked host object. Before the sweep, dead values that own each other drop what they own, since an `Rc` ring never empties itself. A runtime without traced objects skips all of it.
+
 ## Statistics and the memory report
 
 `GcStats` counts collections, total and maximum pause, records and bytes freed, and the live bytes after the last collection. `qjs --gc-stats` records every pause and prints one line at exit:

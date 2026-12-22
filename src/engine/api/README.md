@@ -156,6 +156,16 @@ collected. A host object prints as `Object` and is `[object Object]` to
 `Object.prototype.toString` unless its prototype defines
 `Symbol.toStringTag`.
 
+A value that itself owns `Value`s would keep them alive as long as its
+object lives, also in a cycle back to that object. Implement `Trace` for it
+and attach it with `new_traced_object`; the collector then follows what it
+owns and frees such cycles. `new_traced(value)` gives a `Traced<T>`, an `Rc`
+with the same property for Rust values that own each other, and
+`traced_data::<T>(&object)` another owner of an object's value. Everything
+that a traced value does not name stays a root, so a forgotten field leaks
+and never dangles; [host.rs](../../../core/src/heap/host.rs) has the
+counting.
+
 ## Promises and the event loop
 
 `new_promise()` returns a `PromiseCapability`: a pending promise and its

@@ -124,6 +124,25 @@ impl Handles {
     pub fn values(&self) -> impl Iterator<Item = Value> + '_ {
         self.slots.iter().copied().filter(|value| !value.is_empty())
     }
+
+    /// Every slot; a released one is `EMPTY`.
+    pub(super) fn slots(&self) -> &[Value] {
+        &self.slots
+    }
+
+    pub(super) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub(super) fn clear_slot(&mut self, slot: usize) {
+        self.slots[slot] = Value::UNDEFINED;
+    }
+}
+
+impl Handle {
+    pub(super) const fn slot(self) -> usize {
+        self.0 as usize
+    }
 }
 
 /// The root set owned by the heap, so that a safepoint inside `Heap::alloc_*`
@@ -261,6 +280,8 @@ pub struct GcState {
     /// marking the key pushes them (the ephemeron fixpoint in one pass).
     ephemerons: FxHashMap<Value, Vec<Value>>,
     bytecode_stack: Vec<u32>,
+    /// The visits of traced host data per handle ([`super::host`]).
+    pub(super) handle_visits: Vec<u32>,
     #[cfg(feature = "gc-stress")]
     pub stress: bool,
     /// Collect before every N-th allocating operation.
@@ -279,6 +300,7 @@ impl GcState {
             + storage(&self.shape_stack)
             + storage(&self.weak)
             + storage(&self.bytecode_stack)
+            + storage(&self.handle_visits)
             + storage(&self.pauses)
             + self.ephemerons.allocation_size()
             + self.ephemerons.values().map(storage).sum::<usize>()
@@ -303,6 +325,7 @@ impl GcState {
             ephemerons: FxHashMap::default(),
             shape_stack: Vec::new(),
             bytecode_stack: Vec::new(),
+            handle_visits: Vec::new(),
             #[cfg(feature = "gc-stress")]
             stress: true,
             #[cfg(feature = "gc-stress")]
@@ -554,7 +577,7 @@ impl Heap {
         self.gc.weak.clear();
         let mut stack = mem::take(&mut self.gc.mark_stack);
         stack.extend_from_slice(self.roots.stack.values());
-        stack.extend(self.roots.handles.values());
+        self.push_host_roots(&mut stack);
         stack.extend_from_slice(&self.roots.fixed);
         for job in &self.jobs {
             job.trace(&mut stack);
@@ -689,9 +712,15 @@ impl Heap {
                                     }
                                     _ => push_heap_values(stack, &internal.slots),
                                 }
-                                // A module namespace's export keys.
-                                if let super::object::InternalData::Exports(keys) = &internal.data {
-                                    stack.extend(keys.iter().filter_map(|key| key.heap_value()));
+                                match &internal.data {
+                                    // A module namespace's export keys.
+                                    super::object::InternalData::Exports(keys) => {
+                                        stack.extend(keys.iter().filter_map(|key| key.heap_value()))
+                                    }
+                                    super::object::InternalData::Traced(_) => {
+                                        self.push_host_edges(internal, stack);
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -825,7 +854,7 @@ impl Heap {
     /// The weak-table hook, run after marking: shape roots, transitions and
     /// prototype infos drop entries whose target died.
     /// Whether `value` survives this collection (a primitive always does).
-    fn value_marked(&self, value: Value) -> bool {
+    pub(super) fn value_marked(&self, value: Value) -> bool {
         match value.kind() {
             Kind::Object => self.objects.is_marked(value.as_object().unwrap().0),
             Kind::Symbol => self.symbols.is_marked(value.as_symbol().unwrap().0),
@@ -903,6 +932,7 @@ impl Heap {
 
     fn process_weak(&mut self) {
         self.clear_weak();
+        self.clear_dead_hosts();
         // A rope's halves are dropped once it dies or flattens.
         let strings = &self.strings;
         self.ropes
