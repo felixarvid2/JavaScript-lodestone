@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 pub mod agent;
-mod array;
+pub(crate) mod array;
 mod array_from_async;
 mod atomics;
 mod base64;
@@ -44,6 +44,7 @@ mod species;
 mod string;
 mod symbol;
 pub(crate) mod test262;
+mod text_search;
 mod typed_array;
 mod uri;
 
@@ -62,6 +63,25 @@ use crate::vm::{Cx, Throw, ops};
 pub(crate) type NativeFn = fn(&mut Cx<'_>, CallSite) -> Result<Value, Throw>;
 
 impl Native {
+    /// Whether the loop itself runs its callback loop when it can (see
+    /// `vm::interp::walk`).
+    pub(crate) const fn walks(self) -> bool {
+        matches!(
+            self,
+            Native::ArrayForEach
+                | Native::ArrayEvery
+                | Native::ArraySome
+                | Native::ArrayMap
+                | Native::ArrayFilter
+                | Native::ArrayFind
+                | Native::ArrayFindIndex
+                | Native::ArrayFindLast
+                | Native::ArrayFindLastIndex
+                | Native::ArrayReduce
+                | Native::ArrayReduceRight
+        )
+    }
+
     /// Whether QuickJS runs it without a stack frame of its own, so that a
     /// backtrace does not list it: a promise resolving function (a class
     /// with its own call handler) or a `JS_NewCFunctionData` closure.

@@ -311,6 +311,13 @@ impl JsArrayBuffer {
         Some(bytes.get(offset..offset.checked_add(len)?)?.to_vec())
     }
 
+    pub fn is_detached(&self, context: &mut Context<'_>) -> bool {
+        let Ok(buffer) = context.object(&self.0) else {
+            return true;
+        };
+        context.cx().array_buffer_bytes(buffer).is_none()
+    }
+
     pub fn detach(&self, context: &mut Context<'_>) -> JsResult<()> {
         let buffer = context.object(&self.0)?;
         let detached = context.cx().detach_array_buffer(Value::object(buffer));

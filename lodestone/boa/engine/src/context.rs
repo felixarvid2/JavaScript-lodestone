@@ -21,7 +21,7 @@ use oxide_core::{NativeCx, Runtime, RuntimeOptions, Throw, Value};
 use crate::builtins::promise::{OperationType, Promise};
 use crate::builtins_js::JsFunction;
 use crate::error::{EngineError, RuntimeLimitError};
-use crate::intrinsics::{Intrinsics, Originals};
+use crate::intrinsics::{Intrinsics, Originals, StandardConstructor};
 use crate::job::{Job, JobCallback, JobExecutor, SimpleJobExecutor};
 use crate::module::{IdleModuleLoader, Module, ModuleLoader};
 use crate::native_function::{NativeFunction, function_object};
@@ -38,6 +38,7 @@ type DataMap = HashMap<TypeId, Rc<dyn Any>>;
 pub struct RuntimeLimits {
     loop_iterations: Cell<u64>,
     recursion: Cell<usize>,
+    native_recursion: Cell<usize>,
     stack: Cell<usize>,
 }
 
@@ -54,6 +55,8 @@ pub(crate) struct Watch {
 /// What a context and its host functions share.
 pub(crate) struct State {
     data: RefCell<Rc<DataMap>>,
+    /// The registered native classes, by their Rust type.
+    pub classes: RefCell<HashMap<TypeId, StandardConstructor>>,
     pub hooks: Rc<dyn HostHooks>,
     pub executor: Rc<dyn JobExecutor>,
     pub loader: Rc<dyn ModuleLoader>,
@@ -192,6 +195,7 @@ impl ContextBuilder {
             limits: RuntimeLimits {
                 loop_iterations: Cell::new(u64::MAX),
                 recursion: Cell::new(usize::MAX),
+                native_recursion: Cell::new(usize::MAX),
                 stack: Cell::new(usize::MAX),
             },
             iterations: Cell::new(0),
@@ -204,6 +208,7 @@ impl ContextBuilder {
         runtime.set_can_block(self.can_block);
         let state = Rc::new(State {
             data: RefCell::default(),
+            classes: RefCell::default(),
             hooks: self.hooks.unwrap_or_else(|| Rc::new(DefaultHooks)),
             executor: self
                 .executor
@@ -222,6 +227,9 @@ impl ContextBuilder {
             realm: Realm::default(),
         };
         let global = context.global_object();
+        // Boa's global object has no tag of its own: an embedder's prototype
+        // chain (`Window`) names it.
+        global.delete_property_or_throw(JsSymbol::to_string_tag(), &mut context)?;
         let mut member = |object: &JsObject, name: &'static str| {
             let value = object.get(JsString::from_static(name), &mut context)?;
             value.as_object().ok_or_else(|| {
@@ -230,12 +238,15 @@ impl ContextBuilder {
         };
         let weak_map = member(&global, "WeakMap")?;
         let prototype = member(&weak_map, "prototype")?;
+        let regexp = member(&global, "RegExp")?;
+        let regexp = member(&regexp, "prototype")?;
         let objects = Originals {
             error: member(&global, "Error")?,
             reflect: member(&global, "Reflect")?,
             proxy: member(&global, "Proxy")?,
             parse_int: member(&global, "parseInt")?,
             parse_float: member(&global, "parseFloat")?,
+            regexp_exec: member(&regexp, "exec")?,
             weak_map: weak_map.clone(),
             weak_map_methods: [
                 member(&prototype, "get")?,
@@ -291,6 +302,16 @@ impl RuntimeLimits {
 
     pub fn recursion_limit(&self) -> usize {
         self.recursion.get()
+    }
+
+    /// Stored, like the recursion limit: the engine bounds calls from native
+    /// code into script itself.
+    pub fn set_native_recursion_limit(&self, limit: usize) {
+        self.native_recursion.set(limit);
+    }
+
+    pub fn native_recursion_limit(&self) -> usize {
+        self.native_recursion.get()
     }
 
     pub fn set_stack_size_limit(&self, limit: usize) {
@@ -619,6 +640,23 @@ impl<'a> Context<'a> {
     /// `ClearKeptObjects`.
     pub fn clear_kept_objects(&mut self) {
         self.cx().clear_kept_objects();
+    }
+
+    /// `RegExp.prototype.exec` for scripts of the host: it leaves
+    /// `RegExp.$1` and the other legacy properties as the page's own last
+    /// match set them.
+    pub fn unrecorded_regexp_exec(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context<'_>,
+    ) -> JsResult<JsValue> {
+        let exec = context.state.objects().regexp_exec.clone();
+        context.op(|context| {
+            let saved = context.cx().save_legacy_match();
+            let result = exec.call(this, args, context);
+            context.cx().restore_legacy_match(saved);
+            result
+        })
     }
 
     /// Runs a full collection.

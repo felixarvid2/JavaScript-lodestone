@@ -685,6 +685,8 @@ pub(super) fn data_view_constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<V
         kind: ElementKind::Uint8,
         byte_offset: offset,
         length,
+        store: cx.heap.objects.get(store.index()).payload,
+        fixed: 0,
     };
     cx.heap
         .alloc_internal(

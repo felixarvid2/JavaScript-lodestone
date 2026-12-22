@@ -287,6 +287,12 @@ pub struct View {
     /// The length in elements (bytes for a `DataView`); `None` tracks the
     /// buffer's length.
     pub length: Option<usize>,
+    /// The buffer's record among the internals; slot 0 keeps it alive.
+    pub store: u32,
+    /// `length` when the buffer has a fixed length that fits, else 0: an
+    /// index below it is in bounds until the buffer is detached, which leaves
+    /// it no bytes.
+    pub fixed: u32,
 }
 
 impl View {

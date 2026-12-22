@@ -17,7 +17,7 @@ use super::{Cx, Throw};
 use crate::heap::Heap;
 use crate::heap::atom::PropertyKey;
 use crate::heap::object::{NONE, flags};
-use crate::heap::string::StringRepr;
+use crate::heap::string::{Joined, StringRepr, UnitSlice};
 use crate::runtime::Names;
 use crate::value::{Kind, ObjectId, StringId, Value};
 
@@ -132,8 +132,12 @@ fn string_eq(heap: &Heap, a: StringId, b: StringId) -> bool {
 }
 
 fn string_cmp(heap: &Heap, a: StringId, b: StringId) -> Ordering {
-    let (a, b) = (&heap.string(a).repr(), &heap.string(b).repr());
-    a.units().cmp(b.units())
+    let (a, b) = (heap.string(a).repr(), heap.string(b).repr());
+    match (a.view(), b.view()) {
+        (UnitSlice::OneByte(a), UnitSlice::OneByte(b)) => a.cmp(b),
+        (UnitSlice::TwoByte(a), UnitSlice::TwoByte(b)) => a.cmp(b),
+        _ => a.units().cmp(b.units()),
+    }
 }
 
 fn alloc_text(cx: &mut Cx<'_>, text: &str) -> Result<Value, Throw> {
@@ -181,12 +185,12 @@ pub(crate) fn concat(cx: &mut Cx<'_>, a: StringId, b: StringId) -> Result<Value,
     let (left, right) = (cx.heap.string(a).repr(), cx.heap.string(b).repr());
     // Two one-byte strings join as bytes; the result is canonical as is.
     if let (StringRepr::OneByte(left), StringRepr::OneByte(right)) = (left, right) {
-        let mut joined = Vec::with_capacity(left.len() + right.len());
-        joined.extend_from_slice(left);
-        joined.extend_from_slice(right);
+        let mut joined = Joined::<ROPE_MIN>::new();
+        joined.push(left);
+        joined.push(right);
         return cx
             .heap
-            .alloc_string_repr(StringRepr::OneByte(joined.into()))
+            .alloc_string_repr(joined.repr())
             .map(Value::string)
             .map_err(|error| heap_error(cx, error));
     }
@@ -285,18 +289,15 @@ pub(crate) fn join_short_strings(
             return None;
         }
     }
-    let mut bytes = Vec::with_capacity(len);
+    let mut joined = Joined::<ROPE_MIN>::new();
     for register in registers {
         let id = heap.vm.registers[register].as_string()?;
         let Some(StringRepr::OneByte(part)) = heap.string(id).flat() else {
             return None;
         };
-        bytes.extend_from_slice(part);
+        joined.push(part);
     }
-    Some(
-        heap.alloc_string_repr(StringRepr::OneByte(bytes.into()))
-            .map(Value::string),
-    )
+    Some(heap.alloc_string_repr(joined.repr()).map(Value::string))
 }
 
 /// The flat string of `first` and `pieces`, one allocation.
@@ -532,9 +533,8 @@ pub(crate) fn to_property_key(cx: &mut Cx<'_>, value: Value) -> Result<PropertyK
                     PropertyKey::index(record.array_index).unwrap_or(PropertyKey::atom(id))
                 });
             }
-            let units = units(cx.heap, id);
             cx.heap
-                .property_key_units(&units)
+                .property_key_string(id)
                 .map_err(|error| heap_error(cx, error))
         }
         Kind::Symbol => Ok(PropertyKey::symbol(value.as_symbol().unwrap())),

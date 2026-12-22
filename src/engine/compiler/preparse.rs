@@ -147,31 +147,38 @@ struct Saved<'s> {
     depth: u32,
 }
 
-struct Preparser<'s, 't> {
-    lexer: Lexer<'s>,
-    token: Token<'s>,
-    /// The end of the last token taken.
-    previous_end: usize,
-    bodies: &'t mut Bodies,
-    /// A name's number, and per number its first place.
-    numbers: FxHashMap<&'s str, u32>,
+/// The lists of a walk, kept for the next one.
+#[derive(Debug, Default)]
+pub(super) struct Lists {
+    /// Per name's number, its first place.
     places: Vec<(u32, u32)>,
     /// Per number, the last search that marked it.
     marks: Vec<u32>,
-    mark: u32,
     /// The names used in the open scopes and not declared in an inner one,
     /// the `var` names and parameters of the open functions and the lexical
     /// names of the open scopes. An inner scope's part is on top.
     names: Vec<u32>,
     vars: Vec<u32>,
     lexicals: Vec<u32>,
+    /// Where the parameters of the open functions start.
+    open: Vec<u32>,
+}
+
+struct Preparser<'s, 't> {
+    lexer: Lexer<'s>,
+    token: Token<'s>,
+    /// The end of the last token taken.
+    previous_end: usize,
+    bodies: &'t mut Bodies,
+    lists: Lists,
+    /// Each name's number.
+    numbers: FxHashMap<&'s str, u32>,
+    mark: u32,
     /// Open labels, each with whether it labels a loop.
     labels: Vec<(u32, bool)>,
     /// The first of the labels of the statement being read.
     attached: usize,
     function: Function,
-    /// Where the parameters of the open functions start.
-    open: Vec<u32>,
     /// `{a = 1}` seen so far and not taken as an assignment pattern.
     covers: u32,
     /// Where the assignment expression being read starts: an arrow function
@@ -182,8 +189,6 @@ struct Preparser<'s, 't> {
     depth: u32,
     /// The bytes read twice, for parameters that looked like an expression.
     repeated: usize,
-    /// Functions shorter than this many bytes are compiled at once.
-    shortest: usize,
 }
 
 /// Binary operators, without `in`.
@@ -254,15 +259,14 @@ pub(super) enum Head<'s> {
 }
 
 /// Walks the function whose parameters start at `start`, read in the context
-/// around it, unless `bodies` has it, and returns the answer. A function
-/// shorter than `shortest` bytes is to be compiled at once.
+/// around it, unless `bodies` has it, and returns the answer.
 pub(super) fn walk<'s>(
     lexer: &Lexer<'s>,
     bodies: &mut Bodies,
+    lists: &mut Lists,
     start: Position,
     context: LexContext,
     head: Head<'s>,
-    shortest: usize,
 ) -> Option<Rc<Body>> {
     let at = u32::try_from(start.byte_offset).ok()?;
     if let Some(known) = bodies.get(&at) {
@@ -277,35 +281,48 @@ pub(super) fn walk<'s>(
         token,
         previous_end: start.byte_offset,
         bodies,
-        numbers: FxHashMap::default(),
-        places: Vec::new(),
-        marks: Vec::new(),
+        lists: std::mem::take(lists),
+        numbers: FxHashMap::with_capacity_and_hasher(EXPECTED_NAMES, Default::default()),
         mark: 0,
-        names: Vec::new(),
-        vars: Vec::new(),
-        lexicals: Vec::new(),
         labels: Vec::new(),
         attached: 0,
         function: Function::default(),
-        open: Vec::new(),
         covers: 0,
         start: usize::MAX,
         in_allowed: true,
         depth: 0,
         repeated: 0,
-        shortest,
     };
-    if walk.outermost(head).is_err() {
+    let answered = walk.outermost(head).is_ok();
+    let Preparser {
+        lists: mut used, ..
+    } = walk;
+    if !answered {
         // What holds the construct that ended the walk holds it still when
         // the parser gets there.
-        let open = std::mem::take(&mut walk.open);
-        for at in open {
-            walk.bodies.insert(at, None);
+        for &at in &used.open {
+            bodies.insert(at, None);
         }
-        walk.bodies.insert(at, None);
+        bodies.insert(at, None);
     }
+    used.clear();
+    *lists = used;
     bodies.get(&at).cloned().flatten()
 }
+
+impl Lists {
+    fn clear(&mut self) {
+        self.places.clear();
+        self.marks.clear();
+        self.names.clear();
+        self.vars.clear();
+        self.lexicals.clear();
+        self.open.clear();
+    }
+}
+
+/// Room for the names of most functions from the start.
+const EXPECTED_NAMES: usize = 14;
 
 impl<'s> Preparser<'s, '_> {
     fn outermost(&mut self, head: Head<'s>) -> Walk {
@@ -447,9 +464,9 @@ impl<'s> Preparser<'s, '_> {
         self.repeated += self.previous_end.saturating_sub(saved.previous_end);
         self.lexer.seek(saved.token.span.end);
         self.previous_end = saved.previous_end;
-        self.names.truncate(saved.scope.names);
-        self.vars.truncate(saved.scope.vars);
-        self.lexicals.truncate(saved.scope.lexicals);
+        self.lists.names.truncate(saved.scope.names);
+        self.lists.vars.truncate(saved.scope.vars);
+        self.lists.lexicals.truncate(saved.scope.lexicals);
         self.function = saved.function;
         self.covers = saved.covers;
         self.depth = saved.depth;
@@ -476,13 +493,13 @@ impl<'s> Preparser<'s, '_> {
         if let Some(&number) = self.numbers.get(text) {
             return Ok(number);
         }
-        let number = self.places.len() as u32;
+        let number = self.lists.places.len() as u32;
         self.numbers.insert(text, number);
-        self.places.push((
+        self.lists.places.push((
             u32::try_from(start).map_err(|_| GiveUp)?,
             u32::try_from(text.len()).map_err(|_| GiveUp)?,
         ));
-        self.marks.push(0);
+        self.lists.marks.push(0);
         Ok(number)
     }
 
@@ -499,7 +516,7 @@ impl<'s> Preparser<'s, '_> {
     }
 
     fn text(&self, number: u32) -> &'s str {
-        let (start, len) = self.places[number as usize];
+        let (start, len) = self.lists.places[number as usize];
         &self.lexer.source()[start as usize..(start + len) as usize]
     }
 
@@ -515,16 +532,16 @@ impl<'s> Preparser<'s, '_> {
 
     fn declare(&mut self, name: u32, declare: Declare) {
         match declare {
-            Declare::Var => self.vars.push(name),
-            Declare::Lexical => self.lexicals.push(name),
+            Declare::Var => self.lists.vars.push(name),
+            Declare::Lexical => self.lists.lexicals.push(name),
         }
     }
 
     fn open_scope(&self) -> Scope {
         Scope {
-            names: self.names.len(),
-            vars: self.vars.len(),
-            lexicals: self.lexicals.len(),
+            names: self.lists.names.len(),
+            vars: self.lists.vars.len(),
+            lexicals: self.lists.lexicals.len(),
         }
     }
 
@@ -537,31 +554,35 @@ impl<'s> Preparser<'s, '_> {
     /// Removes the marked names from `names[from..]`.
     fn remove_marked(&mut self, from: usize) {
         let mut kept = from;
-        for at in from..self.names.len() {
-            let name = self.names[at];
-            if self.marks[name as usize] != self.mark {
-                self.names[kept] = name;
+        for at in from..self.lists.names.len() {
+            let name = self.lists.names[at];
+            if self.lists.marks[name as usize] != self.mark {
+                self.lists.names[kept] = name;
                 kept += 1;
             }
         }
-        self.names.truncate(kept);
+        self.lists.names.truncate(kept);
     }
 
     /// Closes a scope: its lexical names are declared once, and none of them
     /// is a `var` of the scope or what it holds.
     fn close_scope(&mut self, scope: Scope) -> Walk {
-        if self.lexicals.len() == scope.lexicals {
+        if self.lists.lexicals.len() == scope.lexicals {
             return Ok(());
         }
         self.mark += 1;
-        let once = Self::mark_all(&mut self.marks, self.mark, &self.lexicals[scope.lexicals..]);
-        let hides = self.vars[scope.vars..]
+        let once = Self::mark_all(
+            &mut self.lists.marks,
+            self.mark,
+            &self.lists.lexicals[scope.lexicals..],
+        );
+        let hides = self.lists.vars[scope.vars..]
             .iter()
-            .any(|&name| self.marks[name as usize] == self.mark);
+            .any(|&name| self.lists.marks[name as usize] == self.mark);
         if !once || hides {
             return Err(GiveUp);
         }
-        self.lexicals.truncate(scope.lexicals);
+        self.lists.lexicals.truncate(scope.lexicals);
         self.remove_marked(scope.names);
         Ok(())
     }
@@ -580,36 +601,39 @@ impl<'s> Preparser<'s, '_> {
     ) -> Walk {
         self.close_scope(Scope { names, ..scope })?;
         self.mark += 1;
-        Self::mark_all(&mut self.marks, self.mark, &self.vars[scope.vars..]);
-        self.vars.truncate(scope.vars);
+        Self::mark_all(
+            &mut self.lists.marks,
+            self.mark,
+            &self.lists.vars[scope.vars..],
+        );
+        self.lists.vars.truncate(scope.vars);
         self.remove_marked(names);
         // Each name once.
         self.mark += 1;
         let mark = self.mark;
         if let Some(own) = own {
-            self.marks[own as usize] = mark;
+            self.lists.marks[own as usize] = mark;
         }
         let mut kept = scope.names;
-        for index in scope.names..self.names.len() {
-            let name = self.names[index];
-            if std::mem::replace(&mut self.marks[name as usize], mark) == mark
+        for index in scope.names..self.lists.names.len() {
+            let name = self.lists.names[index];
+            if std::mem::replace(&mut self.lists.marks[name as usize], mark) == mark
                 || (!self.function.arrow && self.text(name) == "arguments")
             {
                 continue;
             }
-            self.names[kept] = name;
+            self.lists.names[kept] = name;
             kept += 1;
         }
-        self.names.truncate(kept);
+        self.lists.names.truncate(kept);
         let end = self.token.span.start;
-        let lazy =
-            has_body && !self.function.eager && end.byte_offset - at as usize >= self.shortest;
+        let lazy = has_body && !self.function.eager;
         let body = lazy.then(|| {
             Rc::new(Body {
                 end,
-                free: self.names[scope.names..]
+                free: self.lists.names[scope.names..]
                     .iter()
-                    .map(|&name| self.places[name as usize])
+                    .map(|&name| self.lists.places[name as usize])
                     .collect(),
                 this: self.function.arrow && self.function.uses_this,
                 strict: self.strict(),
@@ -617,7 +641,7 @@ impl<'s> Preparser<'s, '_> {
             })
         });
         self.bodies.insert(at, body);
-        self.open.pop();
+        self.lists.open.pop();
         Ok(())
     }
 
@@ -924,11 +948,11 @@ impl<'s> Preparser<'s, '_> {
 
     fn expression_statement(&mut self) -> Walk {
         let end = self.token.span.end.byte_offset;
-        let names = self.names.len();
+        let names = self.lists.names.len();
         let kind = self.expression(true)?;
         if kind == Kind::Name && self.previous_end == end && self.is(Punctuator::Colon) {
-            let label = self.names[names];
-            self.names.truncate(names);
+            let label = self.lists.names[names];
+            self.lists.names.truncate(names);
             if self.labels[self.function.labels..]
                 .iter()
                 .any(|&(open, _)| open == label)
@@ -1139,7 +1163,7 @@ impl<'s> Preparser<'s, '_> {
         let context = self.lexer.context();
         let scope = self.open_scope();
         let at = self.place()?;
-        self.open.push(at);
+        self.lists.open.push(at);
         self.function = Function {
             generator,
             asynchronous,
@@ -1196,12 +1220,16 @@ impl<'s> Preparser<'s, '_> {
     /// and returns where the names its body uses start.
     fn close_parameters(&mut self, scope: Scope) -> Walk<usize> {
         self.mark += 1;
-        if !Self::mark_all(&mut self.marks, self.mark, &self.vars[scope.vars..]) {
+        if !Self::mark_all(
+            &mut self.lists.marks,
+            self.mark,
+            &self.lists.vars[scope.vars..],
+        ) {
             return Err(GiveUp);
         }
         self.remove_marked(scope.names);
         self.function.guarded = false;
-        Ok(self.names.len())
+        Ok(self.lists.names.len())
     }
 
     /// `{ … }` as a function's body, in the function's context; `context` is
@@ -1228,7 +1256,7 @@ impl<'s> Preparser<'s, '_> {
         self.nested(Self::statements_to_brace)?;
         self.close_function(scope, names, own, at, true)?;
         self.lexer.set_context(context);
-        if self.open.is_empty() {
+        if self.lists.open.is_empty() {
             return Ok(());
         }
         self.advance()
@@ -1267,7 +1295,7 @@ impl<'s> Preparser<'s, '_> {
         in_allowed: bool,
     ) -> Walk<Kind> {
         let at = u32::try_from(at).map_err(|_| GiveUp)?;
-        self.open.push(at);
+        self.lists.open.push(at);
         let outer = self.function;
         let context = self.lexer.context();
         let scope = self.open_scope();
@@ -1282,7 +1310,7 @@ impl<'s> Preparser<'s, '_> {
         };
         let simple = match name {
             Some(name) => {
-                self.vars.push(name);
+                self.lists.vars.push(name);
                 self.function.length = 1;
                 true
             }
@@ -1393,7 +1421,7 @@ impl<'s> Preparser<'s, '_> {
         }
         if self.take(Punctuator::Equal)? {
             let outer = self.function;
-            let names = self.names.len();
+            let names = self.lists.names.len();
             self.function = Function {
                 super_property: true,
                 guarded: true,
@@ -1402,7 +1430,7 @@ impl<'s> Preparser<'s, '_> {
             };
             self.value(true)?;
             self.function = outer;
-            if self.names[names..]
+            if self.lists.names[names..]
                 .iter()
                 .any(|&name| self.text(name) == "arguments")
             {
@@ -1765,7 +1793,7 @@ impl<'s> Preparser<'s, '_> {
                     return self.async_word();
                 }
                 let name = self.identifier()?;
-                self.names.push(name);
+                self.lists.names.push(name);
                 let kind = if self.text(name) == "arguments" {
                     Kind::Arguments
                 } else {
@@ -1882,7 +1910,7 @@ impl<'s> Preparser<'s, '_> {
                 TokenKind::Punctuator(Punctuator::LeftParen) if at_start => {
                     let saved = self.save();
                     let word = self.identifier()?;
-                    self.names.push(word);
+                    self.lists.names.push(word);
                     self.advance()?;
                     if self.arguments_or_parameters()? {
                         return Ok(Kind::Other);
@@ -1896,7 +1924,7 @@ impl<'s> Preparser<'s, '_> {
             }
         }
         let word = self.identifier()?;
-        self.names.push(word);
+        self.lists.names.push(word);
         self.advance()?;
         Ok(Kind::Name)
     }
@@ -2027,7 +2055,7 @@ impl<'s> Preparser<'s, '_> {
                 }
                 pattern &= text != "arguments";
                 let name = self.number(text, start)?;
-                self.names.push(name);
+                self.lists.names.push(name);
                 if self.take(Punctuator::Equal)? {
                     self.value(true)?;
                     self.covers += 1;
@@ -2100,7 +2128,7 @@ impl<'s> Preparser<'s, '_> {
             .ok()
             .flatten()
             .ok_or(GiveUp)?;
-        oxide_regexp::compile(
+        super::compile_regexp(
             &pattern.utf16_units().collect::<Vec<_>>(),
             &literal.flags.encode_utf16().collect::<Vec<_>>(),
         )

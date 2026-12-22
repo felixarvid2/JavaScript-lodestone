@@ -25,7 +25,6 @@ use crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME;
 use crate::engine::value::JsString;
 use crate::engine::value::PrimitiveValue as Value;
 use std::borrow::Cow;
-use std::rc::Rc;
 
 impl<'source> Parser<'source> {
     pub(in crate::engine::compiler) fn parse_primary(
@@ -219,7 +218,7 @@ impl<'source> Parser<'source> {
                     .source_range_to_js_string(pattern_start..pattern_end)?
                     .ok_or_else(|| Error::internal("regexp source range is invalid"))?;
                 let flags = JsString::try_from_utf8(literal.flags)?;
-                let program = oxide_regexp::compile(
+                let program = crate::engine::compiler::compile_regexp(
                     &pattern.utf16_units().collect::<Vec<_>>(),
                     &flags.utf16_units().collect::<Vec<_>>(),
                 )
@@ -233,10 +232,7 @@ impl<'source> Parser<'source> {
                     let message = oxide_regexp::javascript_compile_error_message(&error).to_owned();
                     Error::new(kind, message).with_span(token.span)
                 })?;
-                let constant = self.add_constant(IrConstant::RegExp {
-                    pattern,
-                    program: Rc::new(program),
-                })?;
+                let constant = self.add_constant(IrConstant::RegExp { pattern, program })?;
                 self.emit_instruction_at(
                     Instruction::RegExp(constant),
                     source_offset(token.span)?,

@@ -4,6 +4,7 @@ use crate::engine::compiler::model::bindings::{
     IrHoistedFunction, binding_kind_from_closure_flags, binding_kinds_compatible,
 };
 use crate::engine::compiler::model::ir::function::ClosureKey;
+use crate::engine::compiler::model::ir::function::ExternalIndex;
 use crate::engine::compiler::model::ir::function::FunctionIr;
 use crate::engine::compiler::model::ir::function::FunctionKind;
 use crate::engine::compiler::model::ir::function::FunctionTree;
@@ -2287,61 +2288,74 @@ fn resolve_eval_external_chain(
     name: NameId,
     sources: &mut Vec<DynamicEnvironmentSource>,
 ) -> Result<Option<ResolvedBinding>, Error> {
-    for index in 0..tree.functions[defining_function].external_bindings.len() {
-        let binding = &tree.functions[defining_function].external_bindings[index];
-        let index = u16::try_from(index)
-            .map_err(|_| Error::new(ErrorKind::JsInternal, "too many closure variables"))?;
-        if matches!(
-            binding.kind,
-            ClosureVariableKind::EvalVariableObject
-                | ClosureVariableKind::ArgEvalVariableObject
-                | ClosureVariableKind::WithObject
-        ) {
-            let (kind, sentinel) = match binding.kind {
-                ClosureVariableKind::EvalVariableObject => (
-                    BindingKind::EvalVariableObject,
-                    lookup_interned_name(tree, EVAL_VARIABLE_OBJECT_LOCAL_NAME)?,
-                ),
-                ClosureVariableKind::ArgEvalVariableObject => (
-                    BindingKind::ArgEvalVariableObject,
-                    lookup_interned_name(tree, ARG_EVAL_VARIABLE_OBJECT_LOCAL_NAME)?,
-                ),
-                ClosureVariableKind::WithObject => (
-                    BindingKind::WithObject,
-                    lookup_interned_name(tree, WITH_OBJECT_LOCAL_NAME)?,
-                ),
-                _ => unreachable!(),
-            };
-            push_dynamic_environment_source(
-                tree,
-                defining_function,
-                consuming_function,
-                ResolvedBinding {
-                    storage: BindingStorage::External(index),
-                    kind,
-                },
-                sentinel,
-                sources,
-            )?;
-            continue;
-        }
+    let count = tree.functions[defining_function].external_bindings.len();
+    let (found, objects) = if count > 8 {
+        let name = tree.names.js_string(name)?;
+        let function = &mut tree.functions[defining_function];
+        let index = function
+            .external_index
+            .get_or_insert_with(|| Box::new(ExternalIndex::new(&function.external_bindings)));
+        let found = index.names.get(&name).copied();
+        // Rare: `with`, or a sloppy direct `eval`, around the function.
+        (found, index.objects.clone())
+    } else {
         let text = tree.names.name(name);
-        let same = match binding.name.flat_latin1() {
-            Some(bytes) if bytes.is_ascii() => bytes == text.as_bytes(),
-            _ => binding.name.to_utf8_lossy() == text,
-        };
-        if !same {
-            continue;
+        let bindings = &tree.functions[defining_function].external_bindings;
+        let found = bindings.iter().position(|binding| {
+            !binding.kind.is_environment_object()
+                && match binding.name.flat_latin1() {
+                    Some(bytes) if bytes.is_ascii() => bytes == text.as_bytes(),
+                    _ => binding.name.to_utf8_lossy() == text,
+                }
+        });
+        let objects = (0..count)
+            .filter(|&index| bindings[index].kind.is_environment_object())
+            .collect();
+        (found, objects)
+    };
+    let slot = |index: usize| {
+        u16::try_from(index)
+            .map_err(|_| Error::new(ErrorKind::JsInternal, "too many closure variables"))
+    };
+    for index in objects {
+        if found.is_some_and(|found| found < index) {
+            break;
         }
-        let kind =
-            binding_kind_from_closure_flags(binding.kind, binding.is_lexical, binding.is_const)
-                .ok_or_else(|| Error::internal("eval caller binding flags are inconsistent"))?;
-        return Ok(Some(ResolvedBinding {
-            storage: BindingStorage::External(index),
-            kind,
-        }));
+        let (kind, sentinel) = match tree.functions[defining_function].external_bindings[index].kind
+        {
+            ClosureVariableKind::EvalVariableObject => (
+                BindingKind::EvalVariableObject,
+                EVAL_VARIABLE_OBJECT_LOCAL_NAME,
+            ),
+            ClosureVariableKind::ArgEvalVariableObject => (
+                BindingKind::ArgEvalVariableObject,
+                ARG_EVAL_VARIABLE_OBJECT_LOCAL_NAME,
+            ),
+            _ => (BindingKind::WithObject, WITH_OBJECT_LOCAL_NAME),
+        };
+        let sentinel = lookup_interned_name(tree, sentinel)?;
+        push_dynamic_environment_source(
+            tree,
+            defining_function,
+            consuming_function,
+            ResolvedBinding {
+                storage: BindingStorage::External(slot(index)?),
+                kind,
+            },
+            sentinel,
+            sources,
+        )?;
     }
-    Ok(None)
+    let Some(index) = found else {
+        return Ok(None);
+    };
+    let binding = &tree.functions[defining_function].external_bindings[index];
+    let kind = binding_kind_from_closure_flags(binding.kind, binding.is_lexical, binding.is_const)
+        .ok_or_else(|| Error::internal("eval caller binding flags are inconsistent"))?;
+    Ok(Some(ResolvedBinding {
+        storage: BindingStorage::External(slot(index)?),
+        kind,
+    }))
 }
 
 fn wrap_dynamic_identifier(

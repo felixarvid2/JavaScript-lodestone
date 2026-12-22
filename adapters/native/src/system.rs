@@ -23,6 +23,16 @@ pub struct CoreSystemHost {
     cached_time_zone: RefCell<Option<CachedTimeZone>>,
 }
 
+/// How long a zone is used before the process's `TZ` and `/etc/localtime` are looked at again.
+const ZONE_LIFETIME: Duration = Duration::from_millis(500);
+
+/// The start of 1973. Since then every zone has changed its offset at a whole minute, for the last
+/// change at another second was the one of Liberia in 1972.
+const WHOLE_MINUTES: i64 = 94_694_400;
+
+/// Offsets kept for the minutes asked about last.
+const KEPT_OFFSETS: usize = 64;
+
 /// The core's host over the system clock and the host TZif/POSIX
 /// rules; output and files are the process's.
 #[cfg(feature = "api")]
@@ -33,45 +43,57 @@ pub struct SystemHost(CoreSystemHost);
 struct CachedTimeZone {
     environment: Option<OsString>,
     time_zone: TimeZone,
+    read_at: Instant,
+    /// The minutes asked about, each at its last bits, and their offsets.
+    offsets: [(i64, i32); KEPT_OFFSETS],
+}
+
+impl CachedTimeZone {
+    fn read(environment: Option<OsString>) -> CachedTimeZone {
+        // QuickJS's Windows path also falls back to zero when the host
+        // conversion fails. The POSIX path assumes localtime_r works.
+        let time_zone =
+            load_host_time_zone(environment.as_deref()).unwrap_or_else(|_| TimeZone::utc());
+        CachedTimeZone {
+            environment,
+            time_zone,
+            read_at: Instant::now(),
+            offsets: [(i64::MIN, 0); KEPT_OFFSETS],
+        }
+    }
+
+    fn offset(&mut self, unix_seconds: i64) -> i32 {
+        if unix_seconds < WHOLE_MINUTES {
+            return timezone_offset_at(&self.time_zone, unix_seconds);
+        }
+        let minute = unix_seconds.div_euclid(60);
+        let kept = &mut self.offsets[minute.rem_euclid(KEPT_OFFSETS as i64) as usize];
+        if kept.0 != minute {
+            *kept = (minute, timezone_offset_at(&self.time_zone, unix_seconds));
+        }
+        kept.1
+    }
 }
 
 impl CoreSystemHost {
     fn timezone_offset_minutes(&self, epoch_millis: i64) -> i32 {
         let unix_seconds = epoch_millis / 1_000;
-        let environment = env::var_os("TZ");
-
-        // With no explicit TZ, libc's localtime path consults the host's
-        // current local-zone configuration. Reload `/etc/localtime` instead
-        // of freezing its first snapshot for the Runtime's whole lifetime, so
-        // replacing the host configuration remains observable like QuickJS.
-        if environment.is_none() {
-            return timezone_offset_at(
-                &load_host_time_zone(None).unwrap_or_else(|_| TimeZone::utc()),
-                unix_seconds,
-            );
-        }
-
         let mut cached = self.cached_time_zone.borrow_mut();
-        if cached
-            .as_ref()
-            .is_none_or(|cached| cached.environment != environment)
-        {
-            let time_zone = load_host_time_zone(environment.as_deref())
-                // QuickJS's Windows path also falls back to zero when the host
-                // conversion fails. The POSIX path assumes localtime_r works.
-                .unwrap_or_else(|_| TimeZone::utc());
-            *cached = Some(CachedTimeZone {
-                environment: environment.clone(),
-                time_zone,
-            });
+        // libc's localtime path consults the host's current configuration, so a change stays
+        // observable, but not at the price of reading `/etc/localtime` for every field of a date.
+        if let Some(zone) = &mut *cached {
+            if zone.read_at.elapsed() < ZONE_LIFETIME {
+                return zone.offset(unix_seconds);
+            }
+            let environment = env::var_os("TZ");
+            if environment.is_some() && environment == zone.environment {
+                zone.read_at = Instant::now();
+                return zone.offset(unix_seconds);
+            }
         }
-        timezone_offset_at(
-            &cached
-                .as_ref()
-                .expect("Date timezone cache was initialized above")
-                .time_zone,
-            unix_seconds,
-        )
+        cached
+            .insert(CachedTimeZone::read(env::var_os("TZ")))
+            .offset(unix_seconds)
     }
 }
 
@@ -192,6 +214,34 @@ fn system_time_random_seed(time: SystemTime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kept offsets against the zone's own, around both changes of a year and over minutes
+    /// that share a place.
+    #[test]
+    fn kept_offsets_are_the_zones() {
+        for rule in [
+            "CET-1CEST,M3.5.0,M10.5.0/3",
+            "IST-5:30",
+            "NST3:30NDT,M3.2.0,M11.1.0",
+        ] {
+            let mut zone = CachedTimeZone::read(Some(rule.into()));
+            for near in [
+                0,
+                WHOLE_MINUTES,
+                1_774_746_000,
+                1_792_890_000,
+                1_772_951_400,
+            ] {
+                for step in -400..400 {
+                    for second in [near + step * 17, near + step * 60 * 64] {
+                        let expected = timezone_offset_at(&zone.time_zone, second);
+                        assert_eq!(zone.offset(second), expected, "{rule} {second}");
+                        assert_eq!(zone.offset(second), expected, "{rule} {second}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn pre_epoch_submillisecond_time_rounds_like_gettimeofday() {

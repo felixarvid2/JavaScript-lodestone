@@ -7,6 +7,7 @@
 pub mod builders;
 pub mod builtins;
 pub mod builtins_js;
+pub mod class;
 pub mod context;
 pub mod error;
 mod host;

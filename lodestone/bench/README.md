@@ -28,6 +28,7 @@ or when the load average is above 1.5 at the start. A full run takes about 10 mi
 machine.
 
 `live.py` compares two builds of `lode-shell` on Lodestone's 50 live sites; see its docstring.
+`profile_sites.py` does the same under `perf` and splits the time between the engine and Lodestone.
 
 ## What is measured
 

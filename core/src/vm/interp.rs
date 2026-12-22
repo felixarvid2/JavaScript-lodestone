@@ -29,13 +29,17 @@ use crate::bytecode::{Capture, CodeStore, CodeUnit, CodeUnitId, Insn, Opcode, Un
 use crate::heap::Heap;
 use crate::heap::arena::Arena;
 use crate::heap::atom::PropertyKey;
-use crate::heap::object::{FunctionRecord, NONE, ObjectHeader, ObjectKind};
+use crate::heap::object::{FunctionRecord, Internal, NONE, ObjectHeader, ObjectKind};
 use crate::heap::values::ValueHeap;
 use crate::runtime::{Intrinsic, Names};
 use crate::shape::PropertyFlags;
 use crate::value::{BytecodeId, ObjectId, ScopeId, ShapeId, Value};
 
 mod call_plan;
+mod combined;
+mod walk;
+
+pub(crate) use walk::Walk;
 
 /// What a call's callee value is.
 enum Callee {
@@ -718,6 +722,53 @@ fn rewrite_call(
         argc = result.inspect_err(|_| super::via::abandon(cx))?;
         this = cx.heap.vm.registers[at];
     }
+}
+
+/// Rewrites a call of a bound function whose target is bytecode into a call of
+/// the target, so that recursion through `bind` takes no native stack: the
+/// arguments in the window at `at` move up to make room for the bound ones.
+/// Returns the callee, its function, `this` and the argument count; `None` for
+/// anything else, with the window untouched.
+#[inline(never)]
+fn rewrite_bound(
+    cx: &mut Cx<'_>,
+    at: usize,
+    function: Value,
+    mut argc: usize,
+) -> Result<Option<(Callee, Value, Value, usize)>, Throw> {
+    let bound_function = |heap: &Heap, function: Value| {
+        function
+            .as_object()
+            .filter(|&object| heap.object_kind(object) == ObjectKind::BoundFunction)
+    };
+    let mut last = function;
+    while let Some(object) = bound_function(cx.heap, last) {
+        last = cx.heap.internal(object).slots[0];
+    }
+    if last == function || !matches!(callee(cx.heap, last), Callee::Bytecode(..)) {
+        return Ok(None);
+    }
+    let mut function = function;
+    let mut this = Value::UNDEFINED;
+    while let Some(object) = bound_function(cx.heap, function) {
+        let bound = cx.heap.internal(object).slots.len() - 2;
+        let end = at + 1 + bound + argc;
+        if !cx.heap.vm.reserve(end) {
+            return Err(error::stack_overflow(cx));
+        }
+        let heap = &mut *cx.heap;
+        let payload = heap.objects.get(object.index()).payload;
+        let slots = &heap.payloads.internals.get(payload).slots;
+        let registers = &mut heap.vm.registers;
+        registers.copy_within(at + 1..at + 1 + argc, at + 1 + bound);
+        this = slots[1];
+        registers[at] = this;
+        registers[at + 1..at + 1 + bound].copy_from_slice(&slots[2..]);
+        function = slots[0];
+        argc += bound;
+        heap.vm.top = heap.vm.top.max(end as u32);
+    }
+    Ok(Some((callee(cx.heap, function), function, this, argc)))
 }
 
 /// Calls a native with its `this` in register `at` and its arguments after
@@ -1815,12 +1866,13 @@ fn set_global(
     Ok(())
 }
 
-/// A global entry: the generation, the slot, the flags and the holder (the
-/// global object or the lexical environment).
+/// A global entry: the generation, the slot's index in the value arena (a move
+/// of the slots changes the generation), the flags and the holder (the global
+/// object or the lexical environment).
 fn global_entry(heap: &Heap, holder: ObjectId, slot: u32, property: PropertyFlags) -> IcEntry {
     IcEntry {
         w0: heap.global_generation,
-        w1: slot,
+        w1: heap.objects.get(holder.index()).slots_start + slot,
         w2: u32::from(property.bits()),
         w3: holder.index(),
     }
@@ -2058,7 +2110,7 @@ enum Called<'a> {
     Entered(UnitRef<'a>),
     Value(Value),
     Threw(Throw),
-    Exit(Value),
+    Exit(Result<Value, Throw>),
     Resume(Resume),
 }
 
@@ -2089,6 +2141,32 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
         cx.site_pc = outer;
         match rewritten {
             Ok(rewritten) => (target, function, window, this, argc, via) = rewritten,
+            Err(throw) => return Called::Threw(throw),
+        }
+    }
+    if !CONSTRUCT
+        && let Callee::Native(native) = target
+        && native.walks()
+        && cx.heap.vm.via.calls.is_empty()
+        && let Some(called) = walk::start(
+            cx,
+            frame_end(frame, caller),
+            native,
+            function,
+            base + window,
+            this,
+            argc,
+            pc,
+            (base + dst as usize) as u32,
+            TAIL,
+        )
+    {
+        return called;
+    }
+    if !CONSTRUCT && matches!(target, Callee::NotCallable) && cx.heap.vm.via.calls.is_empty() {
+        match rewrite_bound(cx, base + window, function, argc) {
+            Ok(Some(bound)) => (target, function, this, argc) = bound,
+            Ok(None) => {}
             Err(throw) => return Called::Threw(throw),
         }
     }
@@ -2277,6 +2355,16 @@ fn add_at(cx: &mut Cx<'_>, x: Value, y: Value, pc: usize) -> Result<Value, Throw
 #[inline(never)]
 fn instance_of_at(cx: &mut Cx<'_>, x: Value, y: Value, pc: usize) -> Result<Value, Throw> {
     at(cx, pc, |cx| ops::instance_of(cx, x, y).map(Value::bool))
+}
+
+#[inline(never)]
+fn typed_get(internals: &Arena<Internal>, internal: u32, index: u32) -> Option<Value> {
+    typed::fast_get(internals, internal, index)
+}
+
+#[inline(never)]
+fn typed_set(internals: &mut Arena<Internal>, internal: u32, index: u32, value: Value) -> bool {
+    typed::fast_set(internals, internal, index, value)
 }
 
 #[inline(never)]
@@ -2487,7 +2575,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                 }
                 Called::Value(value) => set!($dispatch, $insn.a, value),
                 Called::Threw(throw) => Err(throw),
-                Called::Exit(value) => return Ok(value),
+                Called::Exit(value) => return value,
                 Called::Resume(resume) => break $restore resume,
             }
         }};
@@ -2680,13 +2768,64 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
 
                     // ---- arithmetic ----
-                    Opcode::Add | Opcode::AddI => {
-                        let x = reg!(insn.b);
-                        let y = if insn.op == Opcode::Add {
-                            reg!(insn.c)
-                        } else {
-                            Value::int32(insn.int())
+                    Opcode::AddSarGet
+                    | Opcode::AddSarSet
+                    | Opcode::SarGet
+                    | Opcode::SarSet
+                    | Opcode::AddGet
+                    | Opcode::AddToInt
+                    | Opcode::AddIToInt
+                    | Opcode::LoadDiv => {
+                        let ran = match code[pc - 1..].first_chunk() {
+                            Some(group) => {
+                                let objects = &cx.heap.objects;
+                                let internals = &mut cx.heap.payloads.internals;
+                                let values = &mut cx.heap.values;
+                                use combined::{get, set};
+                                match insn.op {
+                                    Opcode::AddSarGet => {
+                                        get::<true, true>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::SarGet => {
+                                        get::<false, true>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::AddGet => {
+                                        get::<true, false>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::AddSarSet => {
+                                        set::<true>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::SarSet => {
+                                        set::<false>(objects, internals, values, regs, group)
+                                    }
+                                    Opcode::LoadDiv => combined::load_divide(regs, group),
+                                    _ => combined::add_to_int(regs, group),
+                                }
+                            }
+                            None => 0,
                         };
+                        if ran != 0 {
+                            pc += ran - 1;
+                            continue 'dispatch;
+                        }
+                        write!('dispatch, insn.a, combined::first(cx, *insn, base, pc))
+                    }
+                    Opcode::AddI => {
+                        let x = reg!(insn.b);
+                        if let Some(i) = x.as_int32()
+                            && let Some(sum) = i.checked_add(insn.int())
+                        {
+                            reg!(insn.a) = Value::int32(sum);
+                            continue 'dispatch;
+                        }
+                        if let Some(f) = x.as_f64() {
+                            reg!(insn.a) = Value::number(f + f64::from(insn.int()));
+                            continue 'dispatch;
+                        }
+                        write!('dispatch, insn.a, add_at(cx, x, Value::int32(insn.int()), pc))
+                    }
+                    Opcode::Add => {
+                        let (x, y) = (reg!(insn.b), reg!(insn.c));
                         if let (Some(i), Some(j)) = (x.as_int32(), y.as_int32())
                             && let Some(sum) = i.checked_add(j)
                         {
@@ -2955,10 +3094,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             }
                             // A typed array's element.
                             if header.kind == ObjectKind::TypedArray
-                                && let Some(element) = typed::fast_get(
-                                    &cx.heap.objects,
+                                && let Some(element) = typed_get(
                                     &cx.heap.payloads.internals,
-                                    target,
+                                    header.payload,
                                     index as u32,
                                 )
                             {
@@ -2981,10 +3119,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             // its cells: only arrays and ordinary objects take the
                             // dense write.
                             if header.kind == ObjectKind::TypedArray {
-                                if typed::fast_set(
-                                    &cx.heap.objects,
+                                if typed_set(
                                     &mut cx.heap.payloads.internals,
-                                    target,
+                                    header.payload,
                                     index as u32,
                                     value,
                                 ) {
@@ -3031,8 +3168,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         let site = ic_base + global_site(*insn);
                         let entry = cx.heap.ics.entries[site];
                         if entry.w0 == cx.heap.global_generation {
-                            let start = cx.heap.objects.get(entry.w3).slots_start;
-                            reg!(insn.a) = cx.heap.values.get_at(start + entry.w1);
+                            reg!(insn.a) = cx.heap.values.get_at(entry.w1);
                             cx.heap.ics.count_hit(IcKind::Global);
                             continue 'dispatch;
                         }
@@ -3045,8 +3181,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         if entry.w0 == cx.heap.global_generation
                             && entry.w2 & u32::from(PropertyFlags::WRITABLE) != 0
                         {
-                            let start = cx.heap.objects.get(entry.w3).slots_start;
-                            cx.heap.values.set_at(start + entry.w1, value);
+                            cx.heap.values.set_at(entry.w1, value);
                             cx.heap.ics.count_hit(IcKind::Global);
                             continue 'dispatch;
                         }
@@ -3379,7 +3514,10 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         // a tail call) returns to the frame below, loaded once;
                         // the backtrace's `VIA_*` marks do not matter here.
                         if frame.flags
-                            & (frame_flags::ENTRY | frame_flags::CONSTRUCT | frame_flags::TAIL)
+                            & (frame_flags::ENTRY
+                                | frame_flags::CONSTRUCT
+                                | frame_flags::TAIL
+                                | frame_flags::WALK)
                             == 0
                         {
                             break 'restore Resume {
@@ -3389,7 +3527,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             };
                         }
                         match finish_popped_return(cx, frame, value) {
-                            Returned::Exit(value) => return Ok(value),
+                            Returned::Exit(value) => return value,
                             Returned::Resume(resume) => break 'restore resume,
                         }
                     }
@@ -3404,7 +3542,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::Await => {
                         let frame = current_frame!();
                         match suspend_op(cx, &frame, unit, *insn, pc) {
-                            Ok(Returned::Exit(value)) => return Ok(value),
+                            Ok(Returned::Exit(value)) => return value,
                             Ok(Returned::Resume(resume)) => break 'restore resume,
                             Err(throw) => Err(throw),
                         }
@@ -3458,6 +3596,9 @@ fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut next: usize) -> Result<R
         if done.flags & frame_flags::ENTRY != 0 {
             return Err(Throw(thrown));
         }
+        if done.flags & frame_flags::WALK != 0 {
+            walk::end(cx);
+        }
         let caller = top_frame(&cx.heap.vm.frames);
         let caller_unit = cx.unit(caller.unit);
         raise_top(cx, frame_end(&caller, &caller_unit));
@@ -3474,6 +3615,9 @@ fn unwind_uncatchable(cx: &mut Cx<'_>, thrown: Value) -> Throw {
     while let Some(done) = cx.heap.vm.frames.pop() {
         if done.flags & frame_flags::ENTRY != 0 {
             break;
+        }
+        if done.flags & frame_flags::WALK != 0 {
+            walk::end(cx);
         }
     }
     Throw(thrown)
@@ -3798,8 +3942,8 @@ struct Resume {
 }
 
 enum Returned {
-    /// The entry frame returned this value.
-    Exit(Value),
+    /// The entry frame returned this value, or a throw left it.
+    Exit(Result<Value, Throw>),
     /// The caller is on top; restore its roots before installing the value.
     Resume(Resume),
 }
@@ -3916,7 +4060,10 @@ fn suspension(
             }
             let promise = promise?;
             if done.flags & frame_flags::ENTRY != 0 {
-                return Ok(Returned::Exit(promise));
+                return Ok(Returned::Exit(Ok(promise)));
+            }
+            if done.flags & frame_flags::WALK != 0 {
+                return Ok(walk::returned(cx, promise));
             }
             Ok(Returned::Resume(Resume {
                 pc: done.return_pc,
@@ -3966,7 +4113,10 @@ fn finish_popped_return(cx: &mut Cx<'_>, mut done: Frame, mut value: Value) -> R
             }
         }
         if done.flags & frame_flags::ENTRY != 0 {
-            return Returned::Exit(value);
+            return Returned::Exit(Ok(value));
+        }
+        if done.flags & frame_flags::WALK != 0 {
+            return walk::returned(cx, value);
         }
         if done.flags & frame_flags::TAIL != 0 {
             done = cx.heap.vm.frames.pop().expect("a tail caller");

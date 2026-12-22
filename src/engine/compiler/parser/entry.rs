@@ -213,28 +213,7 @@ impl<'source> Parser<'source> {
         let source_span = first_token.span;
         // Resolution and lowering read these names back through `lookup`, so
         // the parser pre-interns them before any authored name can appear.
-        let mut names = NameTable::new();
-        for synthetic in [
-            crate::engine::compiler::EVAL_RET_LOCAL_NAME,
-            crate::engine::compiler::FINALLY_EVAL_RET_LOCAL_NAME,
-            crate::engine::compiler::DISPOSE_RECORD_LOCAL_NAME,
-            crate::engine::compiler::DISPOSE_VALUE_LOCAL_NAME,
-            crate::engine::compiler::CATCH_VALUE_LOCAL_NAME,
-            crate::engine::compiler::EVAL_VARIABLE_OBJECT_LOCAL_NAME,
-            crate::engine::compiler::ARG_EVAL_VARIABLE_OBJECT_LOCAL_NAME,
-            crate::engine::compiler::WITH_OBJECT_LOCAL_NAME,
-            "arguments",
-            crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME,
-            crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME,
-            crate::engine::compiler::pseudo_binding::HOME_OBJECT_LOCAL_NAME,
-            crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME,
-        ] {
-            names.intern(synthetic);
-        }
-        if is_module {
-            names.intern(crate::engine::code::module::MODULE_IMPORT_META_BINDING_NAME);
-            names.intern(crate::engine::code::module::MODULE_DEFAULT_BINDING_NAME);
-        }
+        let mut names = NameTable::take(SYNTHETIC_NAMES);
         let function_name = (!is_module).then(|| names.intern("<eval>"));
         let root_function = FunctionBuilder::new(
             None,
@@ -338,6 +317,26 @@ impl<'source> Parser<'source> {
     }
 }
 
+/// Names resolution and lowering read back.
+const SYNTHETIC_NAMES: &[&str] = &[
+    crate::engine::compiler::EVAL_RET_LOCAL_NAME,
+    crate::engine::compiler::FINALLY_EVAL_RET_LOCAL_NAME,
+    crate::engine::compiler::DISPOSE_RECORD_LOCAL_NAME,
+    crate::engine::compiler::DISPOSE_VALUE_LOCAL_NAME,
+    crate::engine::compiler::CATCH_VALUE_LOCAL_NAME,
+    crate::engine::compiler::EVAL_VARIABLE_OBJECT_LOCAL_NAME,
+    crate::engine::compiler::ARG_EVAL_VARIABLE_OBJECT_LOCAL_NAME,
+    crate::engine::compiler::WITH_OBJECT_LOCAL_NAME,
+    "arguments",
+    crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME,
+    crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME,
+    crate::engine::compiler::pseudo_binding::HOME_OBJECT_LOCAL_NAME,
+    crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME,
+    crate::engine::code::module::MODULE_IMPORT_META_BINDING_NAME,
+    crate::engine::code::module::MODULE_DEFAULT_BINDING_NAME,
+    "<eval>",
+];
+
 use crate::engine::api::error::ErrorKind;
 use crate::engine::code::function::metadata::ClosureSource;
 use crate::engine::code::function::metadata::ClosureVariable;
@@ -347,6 +346,7 @@ use crate::engine::code::function::metadata::EvalScopeKind;
 use crate::engine::compiler::ARG_EVAL_VARIABLE_OBJECT_LOCAL_NAME;
 use crate::engine::compiler::EVAL_VARIABLE_OBJECT_LOCAL_NAME;
 use crate::engine::compiler::WITH_OBJECT_LOCAL_NAME;
+use crate::engine::compiler::model::bindings::BindingKind;
 use crate::engine::compiler::model::bindings::BindingStorage;
 use crate::engine::compiler::model::bindings::binding_kind_from_closure_flags;
 use crate::engine::compiler::model::ir::function::FunctionIr;
@@ -501,6 +501,10 @@ pub(in crate::engine::compiler) fn install_eval_external_bindings(
         function.bindings[installed.0].is_catch_parameter = binding.is_catch_parameter;
     }
     function.external_bindings = bindings.into_vec();
+    function.external_with_object = function.bindings.iter().any(|binding| {
+        binding.kind == BindingKind::WithObject
+            && matches!(binding.storage, BindingStorage::External(_))
+    });
     function.eval_caller_profile = caller_profile;
     Ok(())
 }

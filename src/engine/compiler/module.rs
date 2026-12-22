@@ -101,6 +101,10 @@ pub(super) struct IrModule {
 }
 
 impl IrModule {
+    pub(super) fn requested_modules(&self) -> &[ModuleRequest] {
+        &self.requested_modules
+    }
+
     pub(super) fn binding_id(&self, name: NameId) -> Option<ModuleBindingId> {
         self.bindings
             .iter()

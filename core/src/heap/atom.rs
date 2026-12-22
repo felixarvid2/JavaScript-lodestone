@@ -192,6 +192,14 @@ impl AtomTable {
         self.try_insert(hash, id).expect("atom table allocation");
     }
 
+    /// Enters string `id`, which no atom equals, as an atom.
+    pub(super) fn adopt(&mut self, hash: u32, id: StringId) -> Result<(), HeapError> {
+        if id.0 >= KEY_INDEX_LIMIT {
+            return Err(HeapError::OutOfMemory);
+        }
+        self.try_insert(hash, id)
+    }
+
     fn try_insert(&mut self, hash: u32, id: StringId) -> Result<(), HeapError> {
         debug_assert!(id.0 < KEY_INDEX_LIMIT);
         match self.buckets.get_mut(&hash) {

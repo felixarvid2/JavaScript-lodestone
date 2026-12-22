@@ -104,6 +104,7 @@ pub struct FunctionMetadata {
     /// Dynamic eval-name opcodes may name only this authenticated slot.
     pub eval_variable_object_local: Option<u16>,
     pub closure_count: u16,
+    /// The operand stack the code needs; only computed with assertions on.
     pub max_stack: u16,
     pub strict: bool,
     /// QuickJS `strip_var_debug`: this function sampled StripDebug and has no
@@ -286,6 +287,16 @@ pub enum ClosureVariableKind {
     PrivateSetter,
     /// Primary getter cell for a paired private getter/setter declaration.
     PrivateGetterSetter,
+}
+
+impl ClosureVariableKind {
+    /// Whether names are looked up in the binding's value at run time.
+    pub(crate) const fn is_environment_object(self) -> bool {
+        matches!(
+            self,
+            Self::EvalVariableObject | Self::ArgEvalVariableObject | Self::WithObject
+        )
+    }
 }
 
 impl ClosureVariableKind {}

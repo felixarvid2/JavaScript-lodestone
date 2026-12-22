@@ -19,6 +19,12 @@ use crate::value::{StringId, Value};
 /// permanent storage. A run-time byte slice is copied on construction.
 #[derive(Clone, Debug, Eq)]
 pub enum Latin1 {
+    /// Up to [`SHORT`] bytes, in the record itself.
+    Short {
+        len: u8,
+        bytes: [u8; SHORT],
+    },
+    /// More than that.
     Owned(Box<[u8]>),
     Static(&'static [u8]),
     /// Shared with the embedder ([`super::Heap::share_latin1`]).
@@ -30,6 +36,10 @@ pub enum Latin1 {
         len: u32,
     },
 }
+
+/// The longest string kept in its record: what fits beside the tag in the space the other
+/// representations need. Most strings a page makes are this short, and need no allocation.
+pub const SHORT: usize = 22;
 
 /// The units a string shares with the strings cut from it. They count
 /// toward the heap cap until the last of those is freed.
@@ -61,12 +71,53 @@ pub(crate) const SHORTEST_SLICE: usize = 1024;
 /// A slice keeps at most this many times its own length alive.
 const SLICE_SHARE: usize = 8;
 
+impl Latin1 {
+    /// `bytes` in the record, if they fit.
+    #[inline]
+    fn short(bytes: &[u8]) -> Option<Self> {
+        let mut out = [0; SHORT];
+        out.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(Self::Short {
+            len: bytes.len() as u8,
+            bytes: out,
+        })
+    }
+}
+
+/// Short text being put together: at most `N` bytes, on the stack.
+pub(crate) struct Joined<const N: usize> {
+    len: usize,
+    bytes: [u8; N],
+}
+
+impl<const N: usize> Joined<N> {
+    pub(crate) const fn new() -> Self {
+        Joined {
+            len: 0,
+            bytes: [0; N],
+        }
+    }
+
+    /// Appends `part`, which fits.
+    #[inline]
+    pub(crate) fn push(&mut self, part: &[u8]) {
+        self.bytes[self.len..self.len + part.len()].copy_from_slice(part);
+        self.len += part.len();
+    }
+
+    #[inline]
+    pub(crate) fn repr(&self) -> StringRepr {
+        StringRepr::OneByte(self.bytes[..self.len].into())
+    }
+}
+
 impl Deref for Latin1 {
     type Target = [u8];
 
     #[inline]
     fn deref(&self) -> &[u8] {
         match self {
+            Self::Short { len, bytes } => &bytes[..usize::from(*len).min(SHORT)],
             Self::Owned(bytes) => bytes,
             Self::Static(bytes) => bytes,
             Self::Shared(bytes) => bytes,
@@ -84,20 +135,21 @@ impl PartialEq for Latin1 {
 }
 
 impl From<&[u8]> for Latin1 {
+    #[inline]
     fn from(bytes: &[u8]) -> Self {
-        Self::Owned(bytes.into())
+        Self::short(bytes).unwrap_or_else(|| Self::Owned(bytes.into()))
     }
 }
 
 impl From<Vec<u8>> for Latin1 {
     fn from(bytes: Vec<u8>) -> Self {
-        Self::Owned(bytes.into())
+        Self::short(&bytes).unwrap_or_else(|| Self::Owned(bytes.into()))
     }
 }
 
 impl From<Box<[u8]>> for Latin1 {
     fn from(bytes: Box<[u8]>) -> Self {
-        Self::Owned(bytes)
+        Self::short(&bytes).unwrap_or(Self::Owned(bytes))
     }
 }
 
@@ -208,6 +260,16 @@ impl StringRepr {
 
     pub fn from_units(units: &[u16]) -> StringRepr {
         if units.iter().all(|&unit| unit <= 0xFF) {
+            if units.len() <= SHORT {
+                let mut bytes = [0; SHORT];
+                for (byte, &unit) in bytes.iter_mut().zip(units) {
+                    *byte = unit as u8;
+                }
+                return StringRepr::OneByte(Latin1::Short {
+                    len: units.len() as u8,
+                    bytes,
+                });
+            }
             StringRepr::OneByte(Latin1::Owned(
                 units.iter().map(|&unit| unit as u8).collect(),
             ))
@@ -265,7 +327,7 @@ impl StringRepr {
         match self {
             Self::OneByte(Latin1::Owned(bytes)) => bytes.len(),
             Self::OneByte(Latin1::Shared(bytes)) => bytes.len(),
-            Self::OneByte(Latin1::Static(_) | Latin1::Slice { .. }) => 0,
+            Self::OneByte(Latin1::Short { .. } | Latin1::Static(_) | Latin1::Slice { .. }) => 0,
             Self::TwoByte(units) => core::mem::size_of_val(&**units),
             Self::TwoByteSlice { .. } => 0,
         }
@@ -308,12 +370,13 @@ pub fn array_index(len: usize, mut units: impl Iterator<Item = u16>) -> Option<u
     (value < u64::from(u32::MAX)).then_some(value as u32)
 }
 
+/// Never 0, which stands for a hash not computed yet.
 pub fn content_hash(units: impl Iterator<Item = u16>) -> u32 {
     let mut hash: u32 = 0x811C_9DC5;
     for unit in units {
         hash = (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193);
     }
-    hash
+    hash.max(1)
 }
 
 /// What keeps an atom alive besides its holders.
@@ -407,7 +470,7 @@ impl StringRecord {
             return Some(Rc::clone(shared));
         }
         let shared: Rc<[u8]> = Rc::from(&**bytes);
-        if matches!(bytes, Latin1::Owned(_)) {
+        if matches!(bytes, Latin1::Short { .. } | Latin1::Owned(_)) {
             *bytes = Latin1::Shared(Rc::clone(&shared));
         }
         Some(shared)
@@ -512,7 +575,7 @@ impl StringRecord {
         if cached != 0 {
             return cached;
         }
-        let hash = self.repr().content_hash().max(1);
+        let hash = self.repr().content_hash();
         self.hash.set(hash);
         hash
     }
@@ -529,6 +592,13 @@ impl Record for StringRecord {
             Some(flat) if !self.born_rope => flat.owned_bytes(),
             _ => 0,
         }
+    }
+}
+
+impl StringRecord {
+    /// What the arena counts for the record beyond its own size.
+    pub(super) fn arena_bytes(&self) -> usize {
+        self.extra_bytes()
     }
 }
 
@@ -578,7 +648,7 @@ impl Heap {
         };
         self.safepoint(&need, &parts.map(|(id, _)| Value::string(id)))?;
         let repr = if one_byte {
-            StringRepr::OneByte(Latin1::Owned(self.join_units(&parts, len, |u| u as u8)?))
+            StringRepr::OneByte(self.join_units(&parts, len, |u| u as u8)?.into())
         } else {
             StringRepr::TwoByte(self.join_units(&parts, len, |u| u)?)
         };
@@ -625,7 +695,19 @@ mod tests {
         assert_eq!(borrowed.content_hash(), owned.content_hash());
         assert_eq!(borrowed.content_bytes(), TEXT.len());
         assert_eq!(StringRecord::new(borrowed).extra_bytes(), 0);
-        assert_eq!(StringRecord::new(owned).extra_bytes(), TEXT.len());
+        // A short text is in the record, a longer one beside it.
+        assert_eq!(StringRecord::new(owned).extra_bytes(), 0);
+        for size in [0, SHORT, SHORT + 1, 100] {
+            let text = "x".repeat(size);
+            let (short, repr) = (size <= SHORT, StringRepr::from_text(&text));
+            assert_eq!(repr.content_bytes(), size);
+            assert_eq!(
+                repr.content_hash(),
+                StringRepr::TwoByte(alloc::vec![120; size].into()).content_hash()
+            );
+            let extra = if short { 0 } else { size };
+            assert_eq!(StringRecord::new(repr).extra_bytes(), extra);
+        }
         for text in ["café", "音乐", "🎼"] {
             assert_eq!(StringRepr::from_static(text), StringRepr::from_text(text));
         }

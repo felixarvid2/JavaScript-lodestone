@@ -877,18 +877,6 @@ impl<'source> Parser<'source> {
             self.emit_instruction(Instruction::Undefined)?;
         } else {
             self.parse_expression()?;
-            // QuickJS folds `call; return` to a tail-call opcode and moves the
-            // source marker to the `return` keyword. Preserve that observable
-            // debug site even though this typed VM keeps two instructions.
-            if let Some(SpannedIrOp {
-                op:
-                    IrOp::Bytecode(Instruction::Call(_) | Instruction::CallMethod(_))
-                    | IrOp::TemplateCall { .. },
-                pc_site,
-            }) = self.current_ir_mut().ops.last_mut()
-            {
-                *pc_site = Some(source_offset(return_span)?);
-            }
         }
         self.emit_return_completion(return_span, has_value)?;
         self.consume_statement_terminator()?;

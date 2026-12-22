@@ -15,7 +15,7 @@
 //! `eval`) has more to it than a capture. A tree where a stub reads one is
 //! compiled again without stubs.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use crate::engine::api::error::Error;
@@ -30,7 +30,7 @@ use crate::engine::compiler::EvalCompileContext;
 use crate::engine::compiler::arrow::ArrowHead;
 use crate::engine::compiler::function::{FunctionDefinitionHeader, FunctionDefinitionOptions};
 use crate::engine::compiler::lexer::{LexContext, Position, Punctuator, Span, TokenKind};
-use crate::engine::compiler::lowering::lower_unlinked_tree;
+use crate::engine::compiler::lowering::lower_subtree;
 use crate::engine::compiler::model::ir::function::{
     FunctionIrOptions, FunctionKind, FunctionSourceInfo, FunctionTree, ParentLink,
     SuperCapabilities,
@@ -41,17 +41,13 @@ use crate::engine::compiler::model::ir::{
 use crate::engine::compiler::parser::builder::FunctionBuilder;
 use crate::engine::compiler::parser::context::{Parser, RootCompileContext};
 use crate::engine::compiler::parser::diagnostics::source_offset;
-use crate::engine::compiler::preparse::{self, Bodies, Body, Head, Shape};
+use crate::engine::compiler::preparse::{self, Bodies, Body, Head, Lists, Shape};
 use crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME;
 use crate::engine::compiler::resolution::{ensure_string_constant, resolve_identifiers};
 use crate::engine::value::{JsString, PrimitiveValue};
 use crate::source::SourceOffset;
 use crate::source::coordinates::LineColumn;
 use crate::source::text::SourceText;
-
-/// Functions shorter than this many bytes are compiled at once: a stub is
-/// not much smaller than they are.
-const SHORTEST: usize = if STRESS { 0 } else { 128 };
 
 /// Whether every function that can be lazy is.
 const STRESS: bool = cfg!(feature = "lazy-stress");
@@ -63,6 +59,9 @@ pub(crate) struct LazySource {
     filename: JsString,
     debug_info: DebugInfoMode,
     bodies: RefCell<Bodies>,
+    lists: RefCell<Lists>,
+    /// Whether the functions compiled stay with their stubs.
+    kept: Cell<bool>,
     /// The source's coordinate checkpoints.
     pub(super) checkpoints: OnceCell<Rc<[LineColumn]>>,
 }
@@ -78,8 +77,18 @@ impl LazySource {
             filename: filename.clone(),
             debug_info,
             bodies: RefCell::default(),
+            lists: RefCell::default(),
+            kept: Cell::new(false),
             checkpoints: OnceCell::new(),
         })
+    }
+
+    pub(super) fn keep_functions(&self) {
+        self.kept.set(true);
+    }
+
+    pub(super) fn rename(&mut self, filename: JsString) {
+        self.filename = filename;
     }
 }
 
@@ -119,6 +128,8 @@ pub(crate) struct LazyFunction {
     /// Which captures are initialized wherever the function is created, set
     /// when the code around it is lowered.
     initialized: OnceCell<Box<[bool]>>,
+    /// The function, if another runtime may want it.
+    compiled: OnceCell<Rc<UnlinkedFunction>>,
 }
 
 impl LazyFunction {
@@ -216,10 +227,10 @@ impl<'source> Parser<'source> {
         let body = preparse::walk(
             &self.lexer,
             &mut lazy.bodies.borrow_mut(),
+            &mut lazy.lists.borrow_mut(),
             self.current().span.start,
             context,
             head,
-            SHORTEST,
         )?;
         // `function () { … }(` calls it too.
         if !STRESS && source[body.end.byte_offset + 1..].starts_with('(') {
@@ -358,12 +369,6 @@ pub(super) fn finish_stub(tree: &mut FunctionTree, function: FunctionId) -> Resu
         return Ok(false);
     }
     ir.ops.truncate(1);
-    for instruction in [Instruction::PushNewTarget, Instruction::Return] {
-        ir.ops.push(SpannedIrOp {
-            op: IrOp::Bytecode(instruction),
-            pc_site: None,
-        });
-    }
     Ok(true)
 }
 
@@ -408,6 +413,7 @@ pub(super) fn lazy_function(
         stub,
         captures,
         initialized: OnceCell::new(),
+        compiled: OnceCell::new(),
     }))
 }
 
@@ -482,8 +488,20 @@ fn parse_lazy(lazy: &LazyFunction, thorough: bool) -> Result<Parser<'_>, Error> 
     Ok(parser)
 }
 
-/// Compiles a stub's function: a root whose only child it is.
-pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<UnlinkedFunction, Error> {
+/// A stub's function.
+pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<Rc<UnlinkedFunction>, Error> {
+    if let Some(function) = lazy.compiled.get() {
+        return Ok(Rc::clone(function));
+    }
+    let function = Rc::new(compile(lazy)?);
+    if lazy.shared.kept.get() {
+        let _ = lazy.compiled.set(Rc::clone(&function));
+    }
+    Ok(function)
+}
+
+/// Compiles a stub's function, the only child of its tree's root.
+fn compile(lazy: &LazyFunction) -> Result<UnlinkedFunction, Error> {
     let shared = &lazy.shared;
     // The first parse can take a pattern for a literal.
     let parser = parse_lazy(lazy, false).or_else(|_| parse_lazy(lazy, true))?;
@@ -526,5 +544,5 @@ pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<UnlinkedFunct
     if let Some(error) = tree.pending_unsupported.take() {
         return Err(error);
     }
-    lower_unlinked_tree(tree, shared.debug_info)
+    lower_subtree(tree, shared.debug_info, 1)
 }

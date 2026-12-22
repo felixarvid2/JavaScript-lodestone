@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use boa_engine::builtins::promise::PromiseState;
+use boa_engine::class::{Class, ClassBuilder};
 use boa_engine::context::ContextBuilder;
 use boa_engine::module::{Module, ModuleLoaded, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::builtins::JsPromise;
@@ -368,6 +369,23 @@ fn a_stack_overflow_is_a_range_error() {
 }
 
 #[test]
+fn modules_run_in_jobs_where_a_deadline_stops_them() {
+    let mut context = ContextBuilder::new()
+        .module_loader(Rc::new(Loader::default()))
+        .build()
+        .unwrap();
+    let source = Source::from_bytes("globalThis.ran = true; for (;;) {}");
+    let module = Module::parse(source, None, &mut context).unwrap();
+    let promise = module.load_link_evaluate(&mut context);
+    assert_eq!(text(&mut context, "typeof ran"), "undefined");
+    context.set_deadline(Some(Instant::now() + Duration::from_millis(20)));
+    assert!(!context.run_jobs().unwrap_err().is_catchable());
+    context.set_deadline(None);
+    assert_eq!(text(&mut context, "typeof ran"), "boolean");
+    assert_eq!(promise.state(&mut context), PromiseState::Pending);
+}
+
+#[test]
 fn a_deadline_stops_a_script_and_no_catch_sees_it() {
     let mut context = Context::default();
     context.set_deadline(Some(Instant::now() + Duration::from_millis(20)));
@@ -453,4 +471,126 @@ fn the_loop_count_starts_again_with_each_job_and_module() {
             PromiseState::Fulfilled(JsValue::undefined())
         );
     }
+}
+
+#[derive(Trace, Finalize, JsData)]
+struct Counter {
+    count: i32,
+}
+
+impl Counter {
+    fn read(this: &JsValue) -> JsResult<i32> {
+        let object = this.as_object();
+        let counter = object
+            .as_ref()
+            .and_then(|object| object.downcast_ref::<Counter>())
+            .ok_or_else(|| JsNativeError::typ().with_message("not a Counter"))?;
+        Ok(counter.count)
+    }
+}
+
+impl Class for Counter {
+    const NAME: &'static str = "Counter";
+    const LENGTH: usize = 1;
+
+    fn data_constructor(_: &JsValue, args: &[JsValue], _: &mut Context<'_>) -> JsResult<Self> {
+        match args.first().and_then(JsValue::as_i32) {
+            Some(count) => Ok(Counter { count }),
+            None => Err(JsNativeError::range().with_message("no count").into()),
+        }
+    }
+
+    fn init(class: &mut ClassBuilder<'_>) -> JsResult<()> {
+        let realm = class.context().realm().clone();
+        let get = NativeFunction::from_fn_ptr(|this, _, _| Counter::read(this).map(JsValue::from));
+        class.accessor(
+            js_string!("count"),
+            Some(get.to_js_function(&realm)),
+            None,
+            Attribute::CONFIGURABLE,
+        );
+        class.method(
+            js_string!("next"),
+            0,
+            NativeFunction::from_fn_ptr(|this, _, _| Ok((Counter::read(this)? + 1).into())),
+        );
+        Ok(())
+    }
+}
+
+#[test]
+fn a_native_class_holds_rust_data() {
+    let mut context = Context::default();
+    assert!(Counter::from_data(Counter { count: 0 }, &mut context).is_err());
+    context.register_global_class::<Counter>().unwrap();
+    assert!(context.register_global_class::<Counter>().is_err());
+    assert_eq!(
+        text(
+            &mut context,
+            "var c = new Counter(4); [c.count, c.next(), c instanceof Counter, Counter.length, Counter.name].join()"
+        ),
+        "4,5,true,1,Counter"
+    );
+    assert_eq!(
+        text(
+            &mut context,
+            "class Sub extends Counter {}; var s = new Sub(1); [s instanceof Sub, s instanceof Counter, s.next()].join()"
+        ),
+        "true,true,2"
+    );
+    for (source, name) in [
+        ("new Counter()", "RangeError"),
+        ("Counter(1)", "TypeError"),
+        ("Counter.prototype.next.call({})", "TypeError"),
+    ] {
+        let script = format!("try {{ {source}; 'none' }} catch (e) {{ e.name }}");
+        assert_eq!(text(&mut context, &script), name, "{source}");
+    }
+    let object = eval(&mut context, "c").as_object().unwrap();
+    assert_eq!(object.downcast_ref::<Counter>().unwrap().count, 4);
+
+    let made = Counter::from_data(Counter { count: 7 }, &mut context).unwrap();
+    context
+        .register_global_property(js_string!("made"), made, Attribute::all())
+        .unwrap();
+    context.collect_garbage();
+    assert_eq!(
+        text(&mut context, "[made.count, made instanceof Counter].join()"),
+        "7,true"
+    );
+}
+
+#[test]
+fn a_host_match_leaves_the_legacy_regexp_properties() {
+    let mut context = Context::default();
+    eval(&mut context, "/(b)/.exec('abc')");
+    let exec = NativeFunction::from_fn_ptr(Context::unrecorded_regexp_exec)
+        .to_js_function(context.realm());
+    let run = eval(&mut context, "(exec) => exec.call(/(y)/, 'xyz')[1]");
+    let found = run
+        .as_callable()
+        .unwrap()
+        .call(&JsValue::undefined(), &[exec.into()], &mut context)
+        .unwrap();
+    assert_eq!(found, JsValue::from(js_string!("y")));
+    assert_eq!(
+        text(&mut context, "[RegExp.$1, RegExp.input].join()"),
+        "b,abc"
+    );
+}
+
+#[test]
+fn recursion_through_bind_takes_no_native_stack() {
+    let mut context = Context::default();
+    assert_eq!(
+        text(
+            &mut context,
+            "function g(a, n) { return n ? a + g.call(this, a, n - 1) : this.x } \
+             var f = g.bind({ x: 1 }, 1); function h(n) { return n ? h2(n - 1) : f(2) } \
+             var h2 = h.bind(null).bind(7); \
+             function r(a, b, n) { return n ? s(n - 1) : a + b + arguments.length } \
+             var s = r.bind(null, 'a').bind(null, 'b'); String([h(30000), s(30000)])"
+        ),
+        "3,ab3"
+    );
 }

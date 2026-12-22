@@ -14,6 +14,16 @@ use crate::engine::value::{JsString, JsStringError};
 pub(in crate::engine::compiler) struct NameId(u32);
 
 const RECENT_NAMES: usize = 256;
+/// Room for the names of a small script from the start.
+const EXPECTED_NAMES: usize = 100;
+/// Tables with more names than this are not kept for the next compile.
+const KEPT_NAMES: usize = 16 * 1024;
+
+thread_local! {
+    /// The last compile's table. Most compiles are of one small function of
+    /// a script whose other functions read the same names.
+    static KEPT: Cell<Option<Box<NameTable>>> = const { Cell::new(None) };
+}
 
 #[derive(Debug)]
 pub(in crate::engine::compiler) struct NameTable {
@@ -28,10 +38,29 @@ impl NameTable {
     pub(in crate::engine::compiler) fn new() -> Self {
         Self {
             names: Vec::new(),
-            by_name: HashMap::new(),
+            by_name: HashMap::with_capacity(EXPECTED_NAMES),
             ascii_names: [None; 128],
             recent_names: [const { Cell::new(None) }; RECENT_NAMES],
             js_strings: Vec::new(),
+        }
+    }
+
+    /// The table a compile starts from, which has `expected` in it. It may
+    /// have any other name, so that a name is in it says nothing.
+    pub(in crate::engine::compiler) fn take(expected: &[&str]) -> Box<Self> {
+        KEPT.take().unwrap_or_else(|| {
+            let mut names = Box::new(Self::new());
+            for name in expected {
+                names.intern(name);
+            }
+            names
+        })
+    }
+
+    /// Keeps the table for the next compile.
+    pub(in crate::engine::compiler) fn keep(self: Box<Self>) {
+        if self.names.len() <= KEPT_NAMES {
+            KEPT.set(Some(self));
         }
     }
 

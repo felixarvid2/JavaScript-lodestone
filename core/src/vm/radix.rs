@@ -747,9 +747,49 @@ fn digit_value(unit: u16) -> Option<u32> {
 /// accept.
 pub const MAX_DIGITS: i32 = 100;
 
+/// [`round_scaled_away`] when 128 bits hold the numerator and the
+/// denominator, as they do for the numbers a page prints.
+fn round_scaled_small(significand: u64, binary_exponent: i32, scale: i32) -> Option<u128> {
+    let power = 10_u128.checked_pow(scale.unsigned_abs())?;
+    let shift = binary_exponent.unsigned_abs();
+    let (mut numerator, mut divisor) = (u128::from(significand), 1);
+    let scaled = if scale >= 0 {
+        &mut numerator
+    } else {
+        &mut divisor
+    };
+    *scaled = scaled.checked_mul(power)?;
+    let shifted = if binary_exponent >= 0 {
+        &mut numerator
+    } else {
+        &mut divisor
+    };
+    // One bit is left for doubling the remainder.
+    if shift >= shifted.leading_zeros() {
+        return None;
+    }
+    *shifted <<= shift;
+    let (quotient, remainder) = if divisor.is_power_of_two() {
+        let shift = divisor.trailing_zeros();
+        (numerator >> shift, numerator & (divisor - 1))
+    } else {
+        (numerator / divisor, numerator % divisor)
+    };
+    Some(quotient + u128::from(remainder >= divisor - remainder))
+}
+
 /// `value * radix^scale`, rounded to the nearest integer, ties away from
 /// zero (QuickJS's `JS_RNDNA` for fixed digit counts).
 fn round_scaled_away(significand: u64, binary_exponent: i32, scale: i32) -> Big {
+    if let Some(rounded) = round_scaled_small(significand, binary_exponent, scale)
+        && let Ok(rounded) = u64::try_from(rounded)
+    {
+        return Big::from_u64(rounded);
+    }
+    round_scaled_big(significand, binary_exponent, scale)
+}
+
+fn round_scaled_big(significand: u64, binary_exponent: i32, scale: i32) -> Big {
     let (mut numerator, shift) = fraction(significand, binary_exponent);
     let divisor = if scale >= 0 {
         numerator = must(numerator.mul(&radix_power(10, scale)));
@@ -856,10 +896,16 @@ pub fn to_fixed(value: f64, fraction_digits: i32) -> String {
         "0".to_owned()
     } else {
         let (significand, binary_exponent) = decompose(magnitude);
-        big_digits(
-            &round_scaled_away(significand, binary_exponent, fraction_digits),
-            10,
-        )
+        match round_scaled_small(significand, binary_exponent, fraction_digits) {
+            Some(rounded) => match u64::try_from(rounded) {
+                Ok(rounded) => rounded.to_string(),
+                Err(_) => rounded.to_string(),
+            },
+            None => big_digits(
+                &round_scaled_big(significand, binary_exponent, fraction_digits),
+                10,
+            ),
+        }
     };
     if fraction_digits > 0 {
         let fraction = fraction_digits as usize;
@@ -931,6 +977,43 @@ mod tests {
             expected.to_bits(),
             "actual {actual:?}, expected {expected:?}"
         );
+    }
+
+    #[test]
+    fn rounding_in_128_bits_is_the_exact_one() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut small = 0;
+        for round in 0..40_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            // Halves and other ties, prices, and any double at all.
+            let value = match round % 4 {
+                0 => (state % 1_000_000) as f64 / 8.0,
+                1 => (state % 100_000_000) as f64 / 100.0,
+                2 => (state % 4096) as f64 * 1e15,
+                _ => f64::from_bits(state >> 1),
+            };
+            if !value.is_finite() {
+                continue;
+            }
+            let (significand, exponent) = decompose(value);
+            let scale = (state >> 32) as i32 % 26 - 5;
+            if let Some(rounded) = round_scaled_small(significand, exponent, scale) {
+                small += 1;
+                let exact = round_scaled_big(significand, exponent, scale);
+                assert_eq!(
+                    rounded.to_string(),
+                    big_digits(&exact, 10),
+                    "{value} {scale}"
+                );
+            }
+        }
+        assert!(small > 20_000, "{small}");
+        assert_eq!(to_fixed(1.005, 2), "1.00");
+        assert_eq!(to_fixed(2.5, 0), "3");
+        assert_eq!(to_fixed(-0.000_000_1, 2), "-0.00");
+        assert_eq!(to_fixed(123.456, 2), "123.46");
     }
 
     #[test]

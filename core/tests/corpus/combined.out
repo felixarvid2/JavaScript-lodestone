@@ -1,0 +1,3501 @@
+get addShift 0 1 
+get shift 0 1 
+get add 0 -2 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 1,0 
+get same 0 1,0 
+get addShift 1 1 
+get shift 1 1 
+get add 1 0 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 1,0 
+get same 1 1,0 
+get addShift 2 1 
+get shift 2 1 
+get add 2 65534 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 1,0 
+get same 2 1,0 
+get addShift 3 1 
+get shift 3 1 
+get add 3 4294967294 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 1,0 
+get same 3 1,0 
+get addShift 4 1.5 
+get shift 4 1.5 
+get add 4 -2.5 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 1.5,0 
+get same 4 1.5,0 
+get addShift 5 1.5 
+get shift 5 1.5 
+get add 5 NaN 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 1.5,0 
+get same 5 1.5,0 
+get addShift 6 1n 
+get shift 6 1n 
+get add 6 -2n 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 1n,0 
+get same 6 1n,0 
+get addShift 7 0 
+get shift 7 0 
+get add 7 0 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 0,0 
+get same 7 0,0 
+get addShift 8 1 
+get shift 8 1 
+get add 8 2 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 1,0 
+get same 8 1,0 
+get addShift 9 a 
+get shift 9 a 
+get add 9 b 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 a,0 
+get same 9 a,0 
+get addShift 10 h 
+get shift 10 h 
+get add 10 e 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 h,0 
+get same 10 h,0 
+get addShift 11 1 
+get shift 11 1 
+get add 11 2 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 1,0 
+get same 11 1,0 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,0 
+get same 13 undefined,0 
+sum registers 0 
+sum immediate 5 
+sum kept 0,0 
+sum registers 1 
+sum immediate 5 
+sum kept 1,1 
+sum registers 5 
+sum immediate 5 
+sum kept 5,5 
+sum registers -1 
+sum immediate 5 
+sum kept -1,-1 
+sum registers -7 
+sum immediate 5 
+sum kept -7,-7 
+sum registers 2147483647 
+sum immediate 5 
+sum kept 2147483647,2147483647 
+sum registers -2147483648 
+sum immediate 5 
+sum kept -2147483648,-2147483648 
+sum registers 1 
+sum immediate 5 
+sum kept 1.5,1 
+sum registers 0 
+sum immediate 5 
+sum kept NaN,0 
+sum registers 3 
+sum immediate 5 
+sum kept 03,3 
+sum registers 0 
+sum immediate 5 
+sum kept 0,0 
+sum registers 3 v
+sum immediate 5 
+sum kept 3,3 v
+sum registers TypeError 
+sum immediate 5 
+sum kept TypeError 
+quotient four 0 
+quotient minus -0 
+quotient zero NaN 
+get addShift 0 -2 
+get shift 0 1 
+get add 0 44 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 -2,1 
+get same 0 1,0 
+get addShift 1 0 
+get shift 1 1 
+get add 1 255 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 0,1 
+get same 1 1,0 
+get addShift 2 65534 
+get shift 2 1 
+get add 2 300 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 65534,1 
+get same 2 1,0 
+get addShift 3 4294967294 
+get shift 3 1 
+get add 3 300 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 4294967294,1 
+get same 3 1,0 
+get addShift 4 -2.5 
+get shift 4 1.5 
+get add 4 3 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 -2.5,1 
+get same 4 1.5,0 
+get addShift 5 NaN 
+get shift 5 1.5 
+get add 5 -0 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 NaN,1 
+get same 5 1.5,0 
+get addShift 6 -2n 
+get shift 6 1n 
+get add 6 3n 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 -2n,1 
+get same 6 1n,0 
+get addShift 7 0 
+get shift 7 0 
+get add 7 undefined 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 0,1 
+get same 7 0,0 
+get addShift 8 2 
+get shift 8 1 
+get add 8 undefined 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 2,1 
+get same 8 1,0 
+get addShift 9 b 
+get shift 9 a 
+get add 9 undefined 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 b,1 
+get same 9 a,0 
+get addShift 10 e 
+get shift 10 h 
+get add 10 l 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 e,1 
+get same 10 h,0 
+get addShift 11 2 
+get shift 11 1 
+get add 11 3 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 2,1 
+get same 11 1,0 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,1 
+get same 13 undefined,0 
+sum registers 1 
+sum immediate 6 
+sum kept 1,1 
+sum registers 2 
+sum immediate 6 
+sum kept 2,2 
+sum registers 6 
+sum immediate 6 
+sum kept 6,6 
+sum registers 0 
+sum immediate 6 
+sum kept 0,0 
+sum registers -6 
+sum immediate 6 
+sum kept -6,-6 
+sum registers -2147483648 
+sum immediate 6 
+sum kept 2147483648,-2147483648 
+sum registers -2147483647 
+sum immediate 6 
+sum kept -2147483647,-2147483647 
+sum registers 2 
+sum immediate 6 
+sum kept 2.5,2 
+sum registers 0 
+sum immediate 6 
+sum kept NaN,0 
+sum registers 13 
+sum immediate 6 
+sum kept 13,13 
+sum registers 1 
+sum immediate 6 
+sum kept 1,1 
+sum registers 4 v
+sum immediate 6 
+sum kept 4,4 v
+sum registers TypeError 
+sum immediate 6 
+sum kept TypeError 
+quotient four 0.25 
+quotient minus -0.3333333333333333 
+quotient zero Infinity 
+get addShift 0 4 
+get shift 0 -2 
+get add 0 undefined 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 4,3 
+get same 0 44,2 
+get addShift 1 4 
+get shift 1 0 
+get add 1 undefined 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 4,3 
+get same 1 255,2 
+get addShift 2 4 
+get shift 2 65534 
+get add 2 undefined 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 4,3 
+get same 2 300,2 
+get addShift 3 4 
+get shift 3 4294967294 
+get add 3 undefined 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 4,3 
+get same 3 300,2 
+get addShift 4 4 
+get shift 4 -2.5 
+get add 4 undefined 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 4,3 
+get same 4 3,2 
+get addShift 5 4 
+get shift 5 NaN 
+get add 5 undefined 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 4,3 
+get same 5 -0,2 
+get addShift 6 4n 
+get shift 6 -2n 
+get add 6 undefined 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 4n,3 
+get same 6 3n,2 
+get addShift 7 undefined 
+get shift 7 0 
+get add 7 undefined 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 undefined,3 
+get same 7 undefined,2 
+get addShift 8 4 
+get shift 8 2 
+get add 8 undefined 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 4,3 
+get same 8 undefined,2 
+get addShift 9 undefined 
+get shift 9 b 
+get add 9 undefined 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 undefined,3 
+get same 9 undefined,2 
+get addShift 10 l 
+get shift 10 e 
+get add 10 undefined 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 l,3 
+get same 10 l,2 
+get addShift 11 4 
+get shift 11 2 
+get add 11 undefined 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 4,3 
+get same 11 3,2 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,3 
+get same 13 undefined,2 
+sum registers 5 
+sum immediate 10 
+sum kept 5,5 
+sum registers 6 
+sum immediate 10 
+sum kept 6,6 
+sum registers 10 
+sum immediate 10 
+sum kept 10,10 
+sum registers 4 
+sum immediate 10 
+sum kept 4,4 
+sum registers -2 
+sum immediate 10 
+sum kept -2,-2 
+sum registers -2147483644 
+sum immediate 10 
+sum kept 2147483652,-2147483644 
+sum registers -2147483643 
+sum immediate 10 
+sum kept -2147483643,-2147483643 
+sum registers 6 
+sum immediate 10 
+sum kept 6.5,6 
+sum registers 0 
+sum immediate 10 
+sum kept NaN,0 
+sum registers 53 
+sum immediate 10 
+sum kept 53,53 
+sum registers 5 
+sum immediate 10 
+sum kept 5,5 
+sum registers 8 v
+sum immediate 10 
+sum kept 8,8 v
+sum registers TypeError 
+sum immediate 10 
+sum kept TypeError 
+quotient four 1.25 
+quotient minus -1.6666666666666667 
+quotient zero Infinity 
+get addShift 0 1 
+get shift 0 undefined 
+get add 0 1 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 1,0 
+get same 0 undefined,-1 
+get addShift 1 1 
+get shift 1 undefined 
+get add 1 1 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 1,0 
+get same 1 undefined,-1 
+get addShift 2 1 
+get shift 2 undefined 
+get add 2 1 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 1,0 
+get same 2 undefined,-1 
+get addShift 3 1 
+get shift 3 undefined 
+get add 3 1 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 1,0 
+get same 3 undefined,-1 
+get addShift 4 1.5 
+get shift 4 undefined 
+get add 4 1.5 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 1.5,0 
+get same 4 undefined,-1 
+get addShift 5 1.5 
+get shift 5 undefined 
+get add 5 1.5 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 1.5,0 
+get same 5 undefined,-1 
+get addShift 6 1n 
+get shift 6 undefined 
+get add 6 1n 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 1n,0 
+get same 6 undefined,-1 
+get addShift 7 0 
+get shift 7 undefined 
+get add 7 0 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 0,0 
+get same 7 undefined,-1 
+get addShift 8 1 
+get shift 8 undefined 
+get add 8 1 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 1,0 
+get same 8 undefined,-1 
+get addShift 9 a 
+get shift 9 undefined 
+get add 9 a 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 a,0 
+get same 9 undefined,-1 
+get addShift 10 h 
+get shift 10 undefined 
+get add 10 h 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 h,0 
+get same 10 undefined,-1 
+get addShift 11 1 
+get shift 11 undefined 
+get add 11 1 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 1,0 
+get same 11 undefined,-1 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,0 
+get same 13 undefined,-1 
+sum registers -1 
+sum immediate 4 
+sum kept -1,-1 
+sum registers 0 
+sum immediate 4 
+sum kept 0,0 
+sum registers 4 
+sum immediate 4 
+sum kept 4,4 
+sum registers -2 
+sum immediate 4 
+sum kept -2,-2 
+sum registers -8 
+sum immediate 4 
+sum kept -8,-8 
+sum registers 2147483646 
+sum immediate 4 
+sum kept 2147483646,2147483646 
+sum registers 2147483647 
+sum immediate 4 
+sum kept -2147483649,2147483647 
+sum registers 0 
+sum immediate 4 
+sum kept 0.5,0 
+sum registers 0 
+sum immediate 4 
+sum kept NaN,0 
+sum registers -13 
+sum immediate 4 
+sum kept -13,-13 
+sum registers -1 
+sum immediate 4 
+sum kept -1,-1 
+sum registers 2 v
+sum immediate 4 
+sum kept 2,2 v
+sum registers TypeError 
+sum immediate 4 
+sum kept TypeError 
+quotient four -0.25 
+quotient minus 0.3333333333333333 
+quotient zero -Infinity 
+get addShift 0 undefined 
+get shift 0 undefined 
+get add 0 undefined 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 undefined,-3 
+get same 0 undefined,-4 
+get addShift 1 undefined 
+get shift 1 undefined 
+get add 1 undefined 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 undefined,-3 
+get same 1 undefined,-4 
+get addShift 2 undefined 
+get shift 2 undefined 
+get add 2 undefined 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 undefined,-3 
+get same 2 undefined,-4 
+get addShift 3 undefined 
+get shift 3 undefined 
+get add 3 undefined 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 undefined,-3 
+get same 3 undefined,-4 
+get addShift 4 undefined 
+get shift 4 undefined 
+get add 4 undefined 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 undefined,-3 
+get same 4 undefined,-4 
+get addShift 5 undefined 
+get shift 5 undefined 
+get add 5 undefined 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 undefined,-3 
+get same 5 undefined,-4 
+get addShift 6 undefined 
+get shift 6 undefined 
+get add 6 undefined 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 undefined,-3 
+get same 6 undefined,-4 
+get addShift 7 undefined 
+get shift 7 undefined 
+get add 7 undefined 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 undefined,-3 
+get same 7 undefined,-4 
+get addShift 8 undefined 
+get shift 8 undefined 
+get add 8 undefined 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 undefined,-3 
+get same 8 undefined,-4 
+get addShift 9 undefined 
+get shift 9 undefined 
+get add 9 undefined 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 undefined,-3 
+get same 9 undefined,-4 
+get addShift 10 undefined 
+get shift 10 undefined 
+get add 10 undefined 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 undefined,-3 
+get same 10 undefined,-4 
+get addShift 11 undefined 
+get shift 11 undefined 
+get add 11 undefined 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 undefined,-3 
+get same 11 undefined,-4 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,-3 
+get same 13 undefined,-4 
+sum registers -7 
+sum immediate -2 
+sum kept -7,-7 
+sum registers -6 
+sum immediate -2 
+sum kept -6,-6 
+sum registers -2 
+sum immediate -2 
+sum kept -2,-2 
+sum registers -8 
+sum immediate -2 
+sum kept -8,-8 
+sum registers -14 
+sum immediate -2 
+sum kept -14,-14 
+sum registers 2147483640 
+sum immediate -2 
+sum kept 2147483640,2147483640 
+sum registers 2147483641 
+sum immediate -2 
+sum kept -2147483655,2147483641 
+sum registers -5 
+sum immediate -2 
+sum kept -5.5,-5 
+sum registers 0 
+sum immediate -2 
+sum kept NaN,0 
+sum registers -73 
+sum immediate -2 
+sum kept -73,-73 
+sum registers -7 
+sum immediate -2 
+sum kept -7,-7 
+sum registers -4 v
+sum immediate -2 
+sum kept -4,-4 v
+sum registers TypeError 
+sum immediate -2 
+sum kept TypeError 
+quotient four -1.75 
+quotient minus 2.3333333333333335 
+quotient zero -Infinity 
+get addShift 0 undefined 
+get shift 0 undefined 
+get add 0 undefined 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 undefined,-1073741824 
+get same 0 undefined,1073741823 
+get addShift 1 undefined 
+get shift 1 undefined 
+get add 1 undefined 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 undefined,-1073741824 
+get same 1 undefined,1073741823 
+get addShift 2 undefined 
+get shift 2 undefined 
+get add 2 undefined 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 undefined,-1073741824 
+get same 2 undefined,1073741823 
+get addShift 3 undefined 
+get shift 3 undefined 
+get add 3 undefined 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 undefined,-1073741824 
+get same 3 undefined,1073741823 
+get addShift 4 undefined 
+get shift 4 undefined 
+get add 4 undefined 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 undefined,-1073741824 
+get same 4 undefined,1073741823 
+get addShift 5 undefined 
+get shift 5 undefined 
+get add 5 undefined 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 undefined,-1073741824 
+get same 5 undefined,1073741823 
+get addShift 6 undefined 
+get shift 6 undefined 
+get add 6 undefined 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 undefined,-1073741824 
+get same 6 undefined,1073741823 
+get addShift 7 undefined 
+get shift 7 undefined 
+get add 7 undefined 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 undefined,-1073741824 
+get same 7 undefined,1073741823 
+get addShift 8 undefined 
+get shift 8 undefined 
+get add 8 undefined 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 undefined,-1073741824 
+get same 8 undefined,1073741823 
+get addShift 9 undefined 
+get shift 9 undefined 
+get add 9 undefined 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 undefined,-1073741824 
+get same 9 undefined,1073741823 
+get addShift 10 undefined 
+get shift 10 undefined 
+get add 10 undefined 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 undefined,-1073741824 
+get same 10 undefined,1073741823 
+get addShift 11 undefined 
+get shift 11 undefined 
+get add 11 undefined 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 undefined,-1073741824 
+get same 11 undefined,1073741823 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,-1073741824 
+get same 13 undefined,1073741823 
+sum registers 2147483647 
+sum immediate -2147483644 
+sum kept 2147483647,2147483647 
+sum registers -2147483648 
+sum immediate -2147483644 
+sum kept 2147483648,-2147483648 
+sum registers -2147483644 
+sum immediate -2147483644 
+sum kept 2147483652,-2147483644 
+sum registers 2147483646 
+sum immediate -2147483644 
+sum kept 2147483646,2147483646 
+sum registers 2147483640 
+sum immediate -2147483644 
+sum kept 2147483640,2147483640 
+sum registers -2 
+sum immediate -2147483644 
+sum kept 4294967294,-2 
+sum registers -1 
+sum immediate -2147483644 
+sum kept -1,-1 
+sum registers -2147483648 
+sum immediate -2147483644 
+sum kept 2147483648.5,-2147483648 
+sum registers 0 
+sum immediate -2147483644 
+sum kept NaN,0 
+sum registers -7 
+sum immediate -2147483644 
+sum kept 21474836473,-7 
+sum registers 2147483647 
+sum immediate -2147483644 
+sum kept 2147483647,2147483647 
+sum registers -2147483646 v
+sum immediate -2147483644 
+sum kept 2147483650,-2147483646 v
+sum registers TypeError 
+sum immediate -2147483644 
+sum kept TypeError 
+quotient four 536870911.75 
+quotient minus -715827882.3333334 
+quotient zero Infinity 
+get addShift 0 undefined 
+get shift 0 undefined 
+get add 0 undefined 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 undefined,-1073741824 
+get same 0 undefined,-1073741824 
+get addShift 1 undefined 
+get shift 1 undefined 
+get add 1 undefined 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 undefined,-1073741824 
+get same 1 undefined,-1073741824 
+get addShift 2 undefined 
+get shift 2 undefined 
+get add 2 undefined 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 undefined,-1073741824 
+get same 2 undefined,-1073741824 
+get addShift 3 undefined 
+get shift 3 undefined 
+get add 3 undefined 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 undefined,-1073741824 
+get same 3 undefined,-1073741824 
+get addShift 4 undefined 
+get shift 4 undefined 
+get add 4 undefined 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 undefined,-1073741824 
+get same 4 undefined,-1073741824 
+get addShift 5 undefined 
+get shift 5 undefined 
+get add 5 undefined 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 undefined,-1073741824 
+get same 5 undefined,-1073741824 
+get addShift 6 undefined 
+get shift 6 undefined 
+get add 6 undefined 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 undefined,-1073741824 
+get same 6 undefined,-1073741824 
+get addShift 7 undefined 
+get shift 7 undefined 
+get add 7 undefined 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 undefined,-1073741824 
+get same 7 undefined,-1073741824 
+get addShift 8 undefined 
+get shift 8 undefined 
+get add 8 undefined 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 undefined,-1073741824 
+get same 8 undefined,-1073741824 
+get addShift 9 undefined 
+get shift 9 undefined 
+get add 9 undefined 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 undefined,-1073741824 
+get same 9 undefined,-1073741824 
+get addShift 10 undefined 
+get shift 10 undefined 
+get add 10 undefined 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 undefined,-1073741824 
+get same 10 undefined,-1073741824 
+get addShift 11 undefined 
+get shift 11 undefined 
+get add 11 undefined 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 undefined,-1073741824 
+get same 11 undefined,-1073741824 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,-1073741824 
+get same 13 undefined,-1073741824 
+sum registers -2147483648 
+sum immediate -2147483643 
+sum kept -2147483648,-2147483648 
+sum registers -2147483647 
+sum immediate -2147483643 
+sum kept -2147483647,-2147483647 
+sum registers -2147483643 
+sum immediate -2147483643 
+sum kept -2147483643,-2147483643 
+sum registers 2147483647 
+sum immediate -2147483643 
+sum kept -2147483649,2147483647 
+sum registers 2147483641 
+sum immediate -2147483643 
+sum kept -2147483655,2147483641 
+sum registers -1 
+sum immediate -2147483643 
+sum kept -1,-1 
+sum registers 0 
+sum immediate -2147483643 
+sum kept -4294967296,0 
+sum registers -2147483646 
+sum immediate -2147483643 
+sum kept -2147483646.5,-2147483646 
+sum registers 0 
+sum immediate -2147483643 
+sum kept NaN,0 
+sum registers -3 
+sum immediate -2147483643 
+sum kept -21474836483,-3 
+sum registers -2147483648 
+sum immediate -2147483643 
+sum kept -2147483648,-2147483648 
+sum registers -2147483645 v
+sum immediate -2147483643 
+sum kept -2147483645,-2147483645 v
+sum registers TypeError 
+sum immediate -2147483643 
+sum kept TypeError 
+quotient four -536870912 
+quotient minus 715827882.6666666 
+quotient zero -Infinity 
+get addShift 0 -2 
+get shift 0 1 
+get add 0 undefined 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 -2,1 
+get same 0 1,0 
+get addShift 1 0 
+get shift 1 1 
+get add 1 undefined 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 0,1 
+get same 1 1,0 
+get addShift 2 65534 
+get shift 2 1 
+get add 2 undefined 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 65534,1 
+get same 2 1,0 
+get addShift 3 4294967294 
+get shift 3 1 
+get add 3 undefined 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 4294967294,1 
+get same 3 1,0 
+get addShift 4 -2.5 
+get shift 4 1.5 
+get add 4 undefined 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 -2.5,1 
+get same 4 1.5,0 
+get addShift 5 NaN 
+get shift 5 1.5 
+get add 5 undefined 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 NaN,1 
+get same 5 1.5,0 
+get addShift 6 -2n 
+get shift 6 1n 
+get add 6 undefined 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 -2n,1 
+get same 6 1n,0 
+get addShift 7 0 
+get shift 7 0 
+get add 7 undefined 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 0,1 
+get same 7 0,0 
+get addShift 8 2 
+get shift 8 1 
+get add 8 undefined 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 2,1 
+get same 8 1,0 
+get addShift 9 b 
+get shift 9 a 
+get add 9 undefined 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 b,1 
+get same 9 a,0 
+get addShift 10 e 
+get shift 10 h 
+get add 10 undefined 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 e,1 
+get same 10 h,0 
+get addShift 11 2 
+get shift 11 1 
+get add 11 undefined 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 2,1 
+get same 11 1,0 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,1 
+get same 13 undefined,0 
+sum registers 1 
+sum immediate 6 
+sum kept 1.5,1 
+sum registers 2 
+sum immediate 6 
+sum kept 2.5,2 
+sum registers 6 
+sum immediate 6 
+sum kept 6.5,6 
+sum registers 0 
+sum immediate 6 
+sum kept 0.5,0 
+sum registers -5 
+sum immediate 6 
+sum kept -5.5,-5 
+sum registers -2147483648 
+sum immediate 6 
+sum kept 2147483648.5,-2147483648 
+sum registers -2147483646 
+sum immediate 6 
+sum kept -2147483646.5,-2147483646 
+sum registers 3 
+sum immediate 6 
+sum kept 3,3 
+sum registers 0 
+sum immediate 6 
+sum kept NaN,0 
+sum registers 1 
+sum immediate 6 
+sum kept 1.53,1 
+sum registers 1 
+sum immediate 6 
+sum kept 1.5,1 
+sum registers 4 v
+sum immediate 6 
+sum kept 4.5,4 v
+sum registers TypeError 
+sum immediate 6 
+sum kept TypeError 
+quotient four 0.375 
+quotient minus -0.5 
+quotient zero Infinity 
+get addShift 0 1 
+get shift 0 1 
+get add 0 undefined 
+get subtract 0 1 
+get overflow 0 undefined 
+get kept 0 1,0 
+get same 0 1,0 
+get addShift 1 1 
+get shift 1 1 
+get add 1 undefined 
+get subtract 1 1 
+get overflow 1 undefined 
+get kept 1 1,0 
+get same 1 1,0 
+get addShift 2 1 
+get shift 2 1 
+get add 2 undefined 
+get subtract 2 1 
+get overflow 2 undefined 
+get kept 2 1,0 
+get same 2 1,0 
+get addShift 3 1 
+get shift 3 1 
+get add 3 undefined 
+get subtract 3 1 
+get overflow 3 undefined 
+get kept 3 1,0 
+get same 3 1,0 
+get addShift 4 1.5 
+get shift 4 1.5 
+get add 4 undefined 
+get subtract 4 1.5 
+get overflow 4 undefined 
+get kept 4 1.5,0 
+get same 4 1.5,0 
+get addShift 5 1.5 
+get shift 5 1.5 
+get add 5 undefined 
+get subtract 5 1.5 
+get overflow 5 undefined 
+get kept 5 1.5,0 
+get same 5 1.5,0 
+get addShift 6 1n 
+get shift 6 1n 
+get add 6 undefined 
+get subtract 6 1n 
+get overflow 6 undefined 
+get kept 6 1n,0 
+get same 6 1n,0 
+get addShift 7 0 
+get shift 7 0 
+get add 7 undefined 
+get subtract 7 0 
+get overflow 7 undefined 
+get kept 7 0,0 
+get same 7 0,0 
+get addShift 8 1 
+get shift 8 1 
+get add 8 undefined 
+get subtract 8 1 
+get overflow 8 undefined 
+get kept 8 1,0 
+get same 8 1,0 
+get addShift 9 a 
+get shift 9 a 
+get add 9 undefined 
+get subtract 9 a 
+get overflow 9 undefined 
+get kept 9 a,0 
+get same 9 a,0 
+get addShift 10 h 
+get shift 10 h 
+get add 10 undefined 
+get subtract 10 h 
+get overflow 10 undefined 
+get kept 10 h,0 
+get same 10 h,0 
+get addShift 11 1 
+get shift 11 1 
+get add 11 undefined 
+get subtract 11 1 
+get overflow 11 undefined 
+get kept 11 1,0 
+get same 11 1,0 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,0 
+get same 13 undefined,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN3,0 
+sum registers 0 
+sum immediate 0 
+sum kept NaN,0 
+sum registers 0 v
+sum immediate 0 
+sum kept NaN,0 v
+sum registers TypeError 
+sum immediate 0 
+sum kept TypeError 
+quotient four NaN 
+quotient minus NaN 
+quotient zero NaN 
+get addShift 0 undefined 
+get shift 0 1 
+get add 0 undefined 
+get subtract 0 1 
+get overflow 0 undefined 
+get kept 0 undefined,15 
+get same 0 -2,1 
+get addShift 1 undefined 
+get shift 1 1 
+get add 1 undefined 
+get subtract 1 1 
+get overflow 1 undefined 
+get kept 1 undefined,15 
+get same 1 0,1 
+get addShift 2 undefined 
+get shift 2 1 
+get add 2 undefined 
+get subtract 2 1 
+get overflow 2 undefined 
+get kept 2 undefined,15 
+get same 2 65534,1 
+get addShift 3 undefined 
+get shift 3 1 
+get add 3 undefined 
+get subtract 3 1 
+get overflow 3 undefined 
+get kept 3 undefined,15 
+get same 3 4294967294,1 
+get addShift 4 undefined 
+get shift 4 1.5 
+get add 4 undefined 
+get subtract 4 1.5 
+get overflow 4 undefined 
+get kept 4 undefined,15 
+get same 4 -2.5,1 
+get addShift 5 undefined 
+get shift 5 1.5 
+get add 5 undefined 
+get subtract 5 1.5 
+get overflow 5 undefined 
+get kept 5 undefined,15 
+get same 5 NaN,1 
+get addShift 6 undefined 
+get shift 6 1n 
+get add 6 undefined 
+get subtract 6 1n 
+get overflow 6 undefined 
+get kept 6 undefined,15 
+get same 6 -2n,1 
+get addShift 7 undefined 
+get shift 7 0 
+get add 7 undefined 
+get subtract 7 0 
+get overflow 7 undefined 
+get kept 7 undefined,15 
+get same 7 0,1 
+get addShift 8 undefined 
+get shift 8 1 
+get add 8 undefined 
+get subtract 8 1 
+get overflow 8 undefined 
+get kept 8 undefined,15 
+get same 8 2,1 
+get addShift 9 undefined 
+get shift 9 a 
+get add 9 undefined 
+get subtract 9 a 
+get overflow 9 undefined 
+get kept 9 undefined,15 
+get same 9 b,1 
+get addShift 10 undefined 
+get shift 10 h 
+get add 10 undefined 
+get subtract 10 h 
+get overflow 10 undefined 
+get kept 10 undefined,15 
+get same 10 e,1 
+get addShift 11 undefined 
+get shift 11 1 
+get add 11 undefined 
+get subtract 11 1 
+get overflow 11 undefined 
+get kept 11 undefined,15 
+get same 11 2,1 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,15 
+get same 13 undefined,1 
+sum registers 30 
+sum immediate 35 
+sum kept 30,30 
+sum registers 31 
+sum immediate 35 
+sum kept 31,31 
+sum registers 35 
+sum immediate 35 
+sum kept 35,35 
+sum registers 0 
+sum immediate 35 
+sum kept 3-1,0 
+sum registers 0 
+sum immediate 35 
+sum kept 3-7,0 
+sum registers 2082712575 
+sum immediate 35 
+sum kept 32147483647,2082712575 
+sum registers 0 
+sum immediate 35 
+sum kept 3-2147483648,0 
+sum registers 31 
+sum immediate 35 
+sum kept 31.5,31 
+sum registers 0 
+sum immediate 35 
+sum kept 3NaN,0 
+sum registers 33 
+sum immediate 35 
+sum kept 33,33 
+sum registers 0 
+sum immediate 35 
+sum kept 3null,0 
+sum registers 33 v
+sum immediate 35 
+sum kept 33,33 v
+sum registers 32 
+sum immediate 35 
+sum kept 32,32 
+quotient four 0.75 
+quotient minus -1 
+quotient zero Infinity 
+get addShift 0 1 
+get shift 0 1 
+get add 0 -2 
+get subtract 0 undefined 
+get overflow 0 undefined 
+get kept 0 1,0 
+get same 0 1,0 
+get addShift 1 1 
+get shift 1 1 
+get add 1 0 
+get subtract 1 undefined 
+get overflow 1 undefined 
+get kept 1 1,0 
+get same 1 1,0 
+get addShift 2 1 
+get shift 2 1 
+get add 2 65534 
+get subtract 2 undefined 
+get overflow 2 undefined 
+get kept 2 1,0 
+get same 2 1,0 
+get addShift 3 1 
+get shift 3 1 
+get add 3 4294967294 
+get subtract 3 undefined 
+get overflow 3 undefined 
+get kept 3 1,0 
+get same 3 1,0 
+get addShift 4 1.5 
+get shift 4 1.5 
+get add 4 -2.5 
+get subtract 4 undefined 
+get overflow 4 undefined 
+get kept 4 1.5,0 
+get same 4 1.5,0 
+get addShift 5 1.5 
+get shift 5 1.5 
+get add 5 NaN 
+get subtract 5 undefined 
+get overflow 5 undefined 
+get kept 5 1.5,0 
+get same 5 1.5,0 
+get addShift 6 1n 
+get shift 6 1n 
+get add 6 -2n 
+get subtract 6 undefined 
+get overflow 6 undefined 
+get kept 6 1n,0 
+get same 6 1n,0 
+get addShift 7 0 
+get shift 7 0 
+get add 7 0 
+get subtract 7 undefined 
+get overflow 7 undefined 
+get kept 7 0,0 
+get same 7 0,0 
+get addShift 8 1 
+get shift 8 1 
+get add 8 2 
+get subtract 8 undefined 
+get overflow 8 undefined 
+get kept 8 1,0 
+get same 8 1,0 
+get addShift 9 a 
+get shift 9 a 
+get add 9 b 
+get subtract 9 undefined 
+get overflow 9 undefined 
+get kept 9 a,0 
+get same 9 a,0 
+get addShift 10 h 
+get shift 10 h 
+get add 10 e 
+get subtract 10 undefined 
+get overflow 10 undefined 
+get kept 10 h,0 
+get same 10 h,0 
+get addShift 11 1 
+get shift 11 1 
+get add 11 2 
+get subtract 11 undefined 
+get overflow 11 undefined 
+get kept 11 1,0 
+get same 11 1,0 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 undefined 
+get shift 13 undefined 
+get add 13 undefined 
+get subtract 13 undefined 
+get overflow 13 undefined 
+get kept 13 undefined,0 
+get same 13 undefined,0 
+sum registers 0 
+sum immediate 5 
+sum kept 0,0 
+sum registers 1 
+sum immediate 5 
+sum kept 1,1 
+sum registers 5 
+sum immediate 5 
+sum kept 5,5 
+sum registers -1 
+sum immediate 5 
+sum kept -1,-1 
+sum registers -7 
+sum immediate 5 
+sum kept -7,-7 
+sum registers 2147483647 
+sum immediate 5 
+sum kept 2147483647,2147483647 
+sum registers -2147483648 
+sum immediate 5 
+sum kept -2147483648,-2147483648 
+sum registers 1 
+sum immediate 5 
+sum kept 1.5,1 
+sum registers 0 
+sum immediate 5 
+sum kept NaN,0 
+sum registers 0 
+sum immediate 5 
+sum kept null3,0 
+sum registers 0 
+sum immediate 5 
+sum kept 0,0 
+sum registers 3 v
+sum immediate 5 
+sum kept 3,3 v
+sum registers TypeError 
+sum immediate 5 
+sum kept TypeError 
+quotient four 0 
+quotient minus -0 
+quotient zero NaN 
+get addShift 0 44 v
+get shift 0 1 v
+get add 0 undefined v
+get subtract 0 undefined v
+get overflow 0 undefined v
+get kept 0 44,2 v
+get same 0 -2,1 v
+get addShift 1 255 v
+get shift 1 1 v
+get add 1 undefined v
+get subtract 1 undefined v
+get overflow 1 undefined v
+get kept 1 255,2 v
+get same 1 0,1 v
+get addShift 2 300 v
+get shift 2 1 v
+get add 2 undefined v
+get subtract 2 undefined v
+get overflow 2 undefined v
+get kept 2 300,2 v
+get same 2 65534,1 v
+get addShift 3 300 v
+get shift 3 1 v
+get add 3 undefined v
+get subtract 3 undefined v
+get overflow 3 undefined v
+get kept 3 300,2 v
+get same 3 4294967294,1 v
+get addShift 4 3 v
+get shift 4 1.5 v
+get add 4 undefined v
+get subtract 4 undefined v
+get overflow 4 undefined v
+get kept 4 3,2 v
+get same 4 -2.5,1 v
+get addShift 5 -0 v
+get shift 5 1.5 v
+get add 5 undefined v
+get subtract 5 undefined v
+get overflow 5 undefined v
+get kept 5 -0,2 v
+get same 5 NaN,1 v
+get addShift 6 3n v
+get shift 6 1n v
+get add 6 undefined v
+get subtract 6 undefined v
+get overflow 6 undefined v
+get kept 6 3n,2 v
+get same 6 -2n,1 v
+get addShift 7 undefined v
+get shift 7 0 v
+get add 7 undefined v
+get subtract 7 undefined v
+get overflow 7 undefined v
+get kept 7 undefined,2 v
+get same 7 0,1 v
+get addShift 8 undefined v
+get shift 8 1 v
+get add 8 undefined v
+get subtract 8 undefined v
+get overflow 8 undefined v
+get kept 8 undefined,2 v
+get same 8 2,1 v
+get addShift 9 undefined v
+get shift 9 a v
+get add 9 undefined v
+get subtract 9 undefined v
+get overflow 9 undefined v
+get kept 9 undefined,2 v
+get same 9 b,1 v
+get addShift 10 l v
+get shift 10 h v
+get add 10 o v
+get subtract 10 undefined v
+get overflow 10 undefined v
+get kept 10 l,2 v
+get same 10 e,1 v
+get addShift 11 3 v
+get shift 11 1 v
+get add 11 undefined v
+get subtract 11 undefined v
+get overflow 11 undefined v
+get kept 11 3,2 v
+get same 11 2,1 v
+get addShift 12 TypeError v
+get shift 12 TypeError v
+get add 12 TypeError v
+get subtract 12 TypeError v
+get overflow 12 TypeError v
+get kept 12 TypeError v
+get same 12 TypeError v
+get addShift 13 undefined v
+get shift 13 undefined v
+get add 13 undefined v
+get subtract 13 undefined v
+get overflow 13 undefined v
+get kept 13 undefined,2 v
+get same 13 undefined,1 v
+sum registers 3 v
+sum immediate 8 v
+sum kept 3,3 v
+sum registers 4 v
+sum immediate 8 v
+sum kept 4,4 v
+sum registers 8 v
+sum immediate 8 v
+sum kept 8,8 v
+sum registers 2 v
+sum immediate 8 v
+sum kept 2,2 v
+sum registers -4 v
+sum immediate 8 v
+sum kept -4,-4 v
+sum registers -2147483646 v
+sum immediate 8 v
+sum kept 2147483650,-2147483646 v
+sum registers -2147483645 v
+sum immediate 8 v
+sum kept -2147483645,-2147483645 v
+sum registers 4 v
+sum immediate 8 v
+sum kept 4.5,4 v
+sum registers 0 v
+sum immediate 8 v
+sum kept NaN,0 v
+sum registers 33 v
+sum immediate 8 v
+sum kept 33,33 v
+sum registers 3 v
+sum immediate 8 v
+sum kept 3,3 v
+sum registers 6 vv
+sum immediate 8 v
+sum kept 6,6 vv
+sum registers TypeError v
+sum immediate 8 v
+sum kept TypeError v
+quotient four 0.75 v
+quotient minus -1 v
+quotient zero Infinity v
+get addShift 0 TypeError 
+get shift 0 TypeError 
+get add 0 TypeError 
+get subtract 0 TypeError 
+get overflow 0 TypeError 
+get kept 0 TypeError 
+get same 0 TypeError 
+get addShift 1 TypeError 
+get shift 1 TypeError 
+get add 1 TypeError 
+get subtract 1 TypeError 
+get overflow 1 TypeError 
+get kept 1 TypeError 
+get same 1 TypeError 
+get addShift 2 TypeError 
+get shift 2 TypeError 
+get add 2 TypeError 
+get subtract 2 TypeError 
+get overflow 2 TypeError 
+get kept 2 TypeError 
+get same 2 TypeError 
+get addShift 3 TypeError 
+get shift 3 TypeError 
+get add 3 TypeError 
+get subtract 3 TypeError 
+get overflow 3 TypeError 
+get kept 3 TypeError 
+get same 3 TypeError 
+get addShift 4 TypeError 
+get shift 4 TypeError 
+get add 4 TypeError 
+get subtract 4 TypeError 
+get overflow 4 TypeError 
+get kept 4 TypeError 
+get same 4 TypeError 
+get addShift 5 TypeError 
+get shift 5 TypeError 
+get add 5 TypeError 
+get subtract 5 TypeError 
+get overflow 5 TypeError 
+get kept 5 TypeError 
+get same 5 TypeError 
+get addShift 6 TypeError 
+get shift 6 TypeError 
+get add 6 TypeError 
+get subtract 6 TypeError 
+get overflow 6 TypeError 
+get kept 6 TypeError 
+get same 6 TypeError 
+get addShift 7 TypeError 
+get shift 7 TypeError 
+get add 7 TypeError 
+get subtract 7 TypeError 
+get overflow 7 TypeError 
+get kept 7 TypeError 
+get same 7 TypeError 
+get addShift 8 TypeError 
+get shift 8 TypeError 
+get add 8 TypeError 
+get subtract 8 TypeError 
+get overflow 8 TypeError 
+get kept 8 TypeError 
+get same 8 TypeError 
+get addShift 9 TypeError 
+get shift 9 TypeError 
+get add 9 TypeError 
+get subtract 9 TypeError 
+get overflow 9 TypeError 
+get kept 9 TypeError 
+get same 9 TypeError 
+get addShift 10 TypeError 
+get shift 10 TypeError 
+get add 10 TypeError 
+get subtract 10 TypeError 
+get overflow 10 TypeError 
+get kept 10 TypeError 
+get same 10 TypeError 
+get addShift 11 TypeError 
+get shift 11 TypeError 
+get add 11 TypeError 
+get subtract 11 TypeError 
+get overflow 11 TypeError 
+get kept 11 TypeError 
+get same 11 TypeError 
+get addShift 12 TypeError 
+get shift 12 TypeError 
+get add 12 TypeError 
+get subtract 12 TypeError 
+get overflow 12 TypeError 
+get kept 12 TypeError 
+get same 12 TypeError 
+get addShift 13 TypeError 
+get shift 13 TypeError 
+get add 13 TypeError 
+get subtract 13 TypeError 
+get overflow 13 TypeError 
+get kept 13 TypeError 
+get same 13 TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers 23 
+sum immediate TypeError 
+sum kept 23,23 
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+sum registers TypeError v
+sum immediate TypeError 
+sum kept TypeError v
+sum registers TypeError 
+sum immediate TypeError 
+sum kept TypeError 
+quotient four TypeError 
+quotient minus TypeError 
+quotient zero TypeError 
+set addShift 0 7 
+set shift 0 7 
+set self 0 0 
+set addShift 1 7 
+set shift 1 7 
+set self 1 0 
+set addShift 2 7 
+set shift 2 7 
+set self 2 0 
+set addShift 3 7 
+set shift 3 7 
+set self 3 0 
+set addShift 4 7 
+set shift 4 7 
+set self 4 0 
+set addShift 5 7 
+set shift 5 7 
+set self 5 0 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 7 
+set shift 7 7 
+set self 7 0 
+set addShift 8 7 
+set shift 8 7 
+set self 8 0 
+set addShift 9 7 
+set shift 9 7 
+set self 9 0 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 h 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 1 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 -1 
+set shift 0 -1 
+set self 0 0 
+set addShift 1 0 
+set shift 1 0 
+set self 1 0 
+set addShift 2 65535 
+set shift 2 65535 
+set self 2 0 
+set addShift 3 4294967295 
+set shift 3 4294967295 
+set self 3 0 
+set addShift 4 -1 
+set shift 4 -1 
+set self 4 0 
+set addShift 5 -1 
+set shift 5 -1 
+set self 5 0 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 -1 
+set shift 7 -1 
+set self 7 0 
+set addShift 8 -1 
+set shift 8 -1 
+set self 8 0 
+set addShift 9 -1 
+set shift 9 -1 
+set self 9 0 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 h 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 1 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 112 
+set shift 0 112 
+set self 0 0 
+set addShift 1 255 
+set shift 1 255 
+set self 1 0 
+set addShift 2 4464 
+set shift 2 4464 
+set self 2 0 
+set addShift 3 70000 
+set shift 3 70000 
+set self 3 0 
+set addShift 4 70000 
+set shift 4 70000 
+set self 4 0 
+set addShift 5 70000 
+set shift 5 70000 
+set self 5 0 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 70000 
+set shift 7 70000 
+set self 7 0 
+set addShift 8 70000 
+set shift 8 70000 
+set self 8 0 
+set addShift 9 70000 
+set shift 9 70000 
+set self 9 0 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 h 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 1 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 1 
+set shift 0 1 
+set self 0 0 
+set addShift 1 2 
+set shift 1 2 
+set self 1 0 
+set addShift 2 1 
+set shift 2 1 
+set self 2 0 
+set addShift 3 1 
+set shift 3 1 
+set self 3 0 
+set addShift 4 1.7000000476837158 
+set shift 4 1.7000000476837158 
+set self 4 0 
+set addShift 5 1.7 
+set shift 5 1.7 
+set self 5 0 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 1 
+set shift 7 1 
+set self 7 0 
+set addShift 8 1.7 
+set shift 8 1.7 
+set self 8 0 
+set addShift 9 1.7 
+set shift 9 1.7 
+set self 9 0 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 h 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 1 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 1 
+set shift 0 1 
+set self 0 0 
+set addShift 1 255 
+set shift 1 255 
+set self 1 0 
+set addShift 2 1 
+set shift 2 1 
+set self 2 0 
+set addShift 3 1 
+set shift 3 1 
+set self 3 0 
+set addShift 4 4294967296 
+set shift 4 4294967296 
+set self 4 0 
+set addShift 5 4294967297 
+set shift 5 4294967297 
+set self 5 0 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 1 
+set shift 7 1 
+set self 7 0 
+set addShift 8 4294967297 
+set shift 8 4294967297 
+set self 8 0 
+set addShift 9 4294967297 
+set shift 9 4294967297 
+set self 9 0 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 h 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 1 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 5 
+set shift 0 5 
+set self 0 0 
+set addShift 1 5 
+set shift 1 5 
+set self 1 0 
+set addShift 2 5 
+set shift 2 5 
+set self 2 0 
+set addShift 3 5 
+set shift 3 5 
+set self 3 0 
+set addShift 4 5 
+set shift 4 5 
+set self 4 0 
+set addShift 5 5 
+set shift 5 5 
+set self 5 0 
+set addShift 6 5n 
+set shift 6 5n 
+set self 6 TypeError 
+set addShift 7 5 
+set shift 7 5 
+set self 7 0 
+set addShift 8 5 
+set shift 8 5 
+set self 8 0 
+set addShift 9 5 
+set shift 9 5 
+set self 9 0 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 h 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 1 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 3 v
+set shift 0 3 v
+set self 0 0 
+set addShift 1 3 v
+set shift 1 3 v
+set self 1 0 
+set addShift 2 3 v
+set shift 2 3 v
+set self 2 0 
+set addShift 3 3 v
+set shift 3 3 v
+set self 3 0 
+set addShift 4 3 v
+set shift 4 3 v
+set self 4 0 
+set addShift 5 3 v
+set shift 5 3 v
+set self 5 0 
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError 
+set addShift 7 3 v
+set shift 7 3 v
+set self 7 0 
+set addShift 8 [object Object] 
+set shift 8 [object Object] 
+set self 8 0 
+set addShift 9 [object Object] 
+set shift 9 [object Object] 
+set self 9 0 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 h 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 1 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 TypeError 
+set shift 0 TypeError 
+set self 0 0 
+set addShift 1 TypeError 
+set shift 1 TypeError 
+set self 1 0 
+set addShift 2 TypeError 
+set shift 2 TypeError 
+set self 2 0 
+set addShift 3 TypeError 
+set shift 3 TypeError 
+set self 3 0 
+set addShift 4 TypeError 
+set shift 4 TypeError 
+set self 4 0 
+set addShift 5 TypeError 
+set shift 5 TypeError 
+set self 5 0 
+set addShift 6 3n 
+set shift 6 3n 
+set self 6 TypeError 
+set addShift 7 TypeError 
+set shift 7 TypeError 
+set self 7 0 
+set addShift 8 3n 
+set shift 8 3n 
+set self 8 0 
+set addShift 9 3n 
+set shift 9 3n 
+set self 9 0 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 h 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 1 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 7 
+set shift 0 7 
+set self 0 5 
+set addShift 1 7 
+set shift 1 7 
+set self 1 5 
+set addShift 2 7 
+set shift 2 7 
+set self 2 5 
+set addShift 3 7 
+set shift 3 7 
+set self 3 5 
+set addShift 4 7 
+set shift 4 7 
+set self 4 5 
+set addShift 5 7 
+set shift 5 7 
+set self 5 5 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 7 
+set self 7 undefined 
+set addShift 8 7 
+set shift 8 7 
+set self 8 5 
+set addShift 9 7 
+set shift 9 7 
+set self 9 5 
+set addShift 10 l 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 4 
+set shift 11 TypeError 
+set self 11 3 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 -1 
+set shift 0 -1 
+set self 0 5 
+set addShift 1 0 
+set shift 1 0 
+set self 1 5 
+set addShift 2 65535 
+set shift 2 65535 
+set self 2 5 
+set addShift 3 4294967295 
+set shift 3 4294967295 
+set self 3 5 
+set addShift 4 -1 
+set shift 4 -1 
+set self 4 5 
+set addShift 5 -1 
+set shift 5 -1 
+set self 5 5 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 -1 
+set self 7 undefined 
+set addShift 8 -1 
+set shift 8 -1 
+set self 8 5 
+set addShift 9 -1 
+set shift 9 -1 
+set self 9 5 
+set addShift 10 l 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 4 
+set shift 11 TypeError 
+set self 11 3 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 112 
+set shift 0 112 
+set self 0 5 
+set addShift 1 255 
+set shift 1 255 
+set self 1 5 
+set addShift 2 4464 
+set shift 2 4464 
+set self 2 5 
+set addShift 3 70000 
+set shift 3 70000 
+set self 3 5 
+set addShift 4 70000 
+set shift 4 70000 
+set self 4 5 
+set addShift 5 70000 
+set shift 5 70000 
+set self 5 5 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 70000 
+set self 7 undefined 
+set addShift 8 70000 
+set shift 8 70000 
+set self 8 5 
+set addShift 9 70000 
+set shift 9 70000 
+set self 9 5 
+set addShift 10 l 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 4 
+set shift 11 TypeError 
+set self 11 3 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 1 
+set shift 0 1 
+set self 0 5 
+set addShift 1 2 
+set shift 1 2 
+set self 1 5 
+set addShift 2 1 
+set shift 2 1 
+set self 2 5 
+set addShift 3 1 
+set shift 3 1 
+set self 3 5 
+set addShift 4 1.7000000476837158 
+set shift 4 1.7000000476837158 
+set self 4 5 
+set addShift 5 1.7 
+set shift 5 1.7 
+set self 5 5 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 1 
+set self 7 undefined 
+set addShift 8 1.7 
+set shift 8 1.7 
+set self 8 5 
+set addShift 9 1.7 
+set shift 9 1.7 
+set self 9 5 
+set addShift 10 l 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 4 
+set shift 11 TypeError 
+set self 11 3 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 1 
+set shift 0 1 
+set self 0 5 
+set addShift 1 255 
+set shift 1 255 
+set self 1 5 
+set addShift 2 1 
+set shift 2 1 
+set self 2 5 
+set addShift 3 1 
+set shift 3 1 
+set self 3 5 
+set addShift 4 4294967296 
+set shift 4 4294967296 
+set self 4 5 
+set addShift 5 4294967297 
+set shift 5 4294967297 
+set self 5 5 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 1 
+set self 7 undefined 
+set addShift 8 4294967297 
+set shift 8 4294967297 
+set self 8 5 
+set addShift 9 4294967297 
+set shift 9 4294967297 
+set self 9 5 
+set addShift 10 l 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 4 
+set shift 11 TypeError 
+set self 11 3 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 5 
+set shift 0 5 
+set self 0 5 
+set addShift 1 5 
+set shift 1 5 
+set self 1 5 
+set addShift 2 5 
+set shift 2 5 
+set self 2 5 
+set addShift 3 5 
+set shift 3 5 
+set self 3 5 
+set addShift 4 5 
+set shift 4 5 
+set self 4 5 
+set addShift 5 5 
+set shift 5 5 
+set self 5 5 
+set addShift 6 5n 
+set shift 6 5n 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 5 
+set self 7 undefined 
+set addShift 8 5 
+set shift 8 5 
+set self 8 5 
+set addShift 9 5 
+set shift 9 5 
+set self 9 5 
+set addShift 10 l 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 4 
+set shift 11 TypeError 
+set self 11 3 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 3 v
+set shift 0 3 v
+set self 0 5 
+set addShift 1 3 v
+set shift 1 3 v
+set self 1 5 
+set addShift 2 3 v
+set shift 2 3 v
+set self 2 5 
+set addShift 3 3 v
+set shift 3 3 v
+set self 3 5 
+set addShift 4 3 v
+set shift 4 3 v
+set self 4 5 
+set addShift 5 3 v
+set shift 5 3 v
+set self 5 5 
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError 
+set addShift 7 undefined v
+set shift 7 3 v
+set self 7 undefined 
+set addShift 8 [object Object] 
+set shift 8 [object Object] 
+set self 8 5 
+set addShift 9 [object Object] 
+set shift 9 [object Object] 
+set self 9 5 
+set addShift 10 l 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 4 
+set shift 11 TypeError 
+set self 11 3 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 TypeError 
+set shift 0 TypeError 
+set self 0 5 
+set addShift 1 TypeError 
+set shift 1 TypeError 
+set self 1 5 
+set addShift 2 TypeError 
+set shift 2 TypeError 
+set self 2 5 
+set addShift 3 TypeError 
+set shift 3 TypeError 
+set self 3 5 
+set addShift 4 TypeError 
+set shift 4 TypeError 
+set self 4 5 
+set addShift 5 TypeError 
+set shift 5 TypeError 
+set self 5 5 
+set addShift 6 3n 
+set shift 6 3n 
+set self 6 TypeError 
+set addShift 7 TypeError 
+set shift 7 TypeError 
+set self 7 undefined 
+set addShift 8 3n 
+set shift 8 3n 
+set self 8 5 
+set addShift 9 3n 
+set shift 9 3n 
+set self 9 5 
+set addShift 10 l 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 4 
+set shift 11 TypeError 
+set self 11 3 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 undefined 
+set shift 0 7 
+set self 0 7 
+set addShift 1 undefined 
+set shift 1 7 
+set self 1 7 
+set addShift 2 undefined 
+set shift 2 7 
+set self 2 7 
+set addShift 3 undefined 
+set shift 3 7 
+set self 3 7 
+set addShift 4 undefined 
+set shift 4 7 
+set self 4 7 
+set addShift 5 undefined 
+set shift 5 7 
+set self 5 7 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 7 
+set self 7 undefined 
+set addShift 8 7 
+set shift 8 7 
+set self 8 7 
+set addShift 9 7 
+set shift 9 7 
+set self 9 7 
+set addShift 10 o 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 undefined 
+set shift 11 TypeError 
+set self 11 4 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 undefined 
+set shift 0 -1 
+set self 0 7 
+set addShift 1 undefined 
+set shift 1 0 
+set self 1 7 
+set addShift 2 undefined 
+set shift 2 65535 
+set self 2 7 
+set addShift 3 undefined 
+set shift 3 4294967295 
+set self 3 7 
+set addShift 4 undefined 
+set shift 4 -1 
+set self 4 7 
+set addShift 5 undefined 
+set shift 5 -1 
+set self 5 7 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 -1 
+set self 7 undefined 
+set addShift 8 -1 
+set shift 8 -1 
+set self 8 7 
+set addShift 9 -1 
+set shift 9 -1 
+set self 9 7 
+set addShift 10 o 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 undefined 
+set shift 11 TypeError 
+set self 11 4 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 undefined 
+set shift 0 112 
+set self 0 7 
+set addShift 1 undefined 
+set shift 1 255 
+set self 1 7 
+set addShift 2 undefined 
+set shift 2 4464 
+set self 2 7 
+set addShift 3 undefined 
+set shift 3 70000 
+set self 3 7 
+set addShift 4 undefined 
+set shift 4 70000 
+set self 4 7 
+set addShift 5 undefined 
+set shift 5 70000 
+set self 5 7 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 70000 
+set self 7 undefined 
+set addShift 8 70000 
+set shift 8 70000 
+set self 8 7 
+set addShift 9 70000 
+set shift 9 70000 
+set self 9 7 
+set addShift 10 o 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 undefined 
+set shift 11 TypeError 
+set self 11 4 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 undefined 
+set shift 0 1 
+set self 0 7 
+set addShift 1 undefined 
+set shift 1 2 
+set self 1 7 
+set addShift 2 undefined 
+set shift 2 1 
+set self 2 7 
+set addShift 3 undefined 
+set shift 3 1 
+set self 3 7 
+set addShift 4 undefined 
+set shift 4 1.7000000476837158 
+set self 4 7 
+set addShift 5 undefined 
+set shift 5 1.7 
+set self 5 7 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 1 
+set self 7 undefined 
+set addShift 8 1.7 
+set shift 8 1.7 
+set self 8 7 
+set addShift 9 1.7 
+set shift 9 1.7 
+set self 9 7 
+set addShift 10 o 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 undefined 
+set shift 11 TypeError 
+set self 11 4 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 undefined 
+set shift 0 1 
+set self 0 7 
+set addShift 1 undefined 
+set shift 1 255 
+set self 1 7 
+set addShift 2 undefined 
+set shift 2 1 
+set self 2 7 
+set addShift 3 undefined 
+set shift 3 1 
+set self 3 7 
+set addShift 4 undefined 
+set shift 4 4294967296 
+set self 4 7 
+set addShift 5 undefined 
+set shift 5 4294967297 
+set self 5 7 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 1 
+set self 7 undefined 
+set addShift 8 4294967297 
+set shift 8 4294967297 
+set self 8 7 
+set addShift 9 4294967297 
+set shift 9 4294967297 
+set self 9 7 
+set addShift 10 o 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 undefined 
+set shift 11 TypeError 
+set self 11 4 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 undefined 
+set shift 0 5 
+set self 0 7 
+set addShift 1 undefined 
+set shift 1 5 
+set self 1 7 
+set addShift 2 undefined 
+set shift 2 5 
+set self 2 7 
+set addShift 3 undefined 
+set shift 3 5 
+set self 3 7 
+set addShift 4 undefined 
+set shift 4 5 
+set self 4 7 
+set addShift 5 undefined 
+set shift 5 5 
+set self 5 7 
+set addShift 6 undefined 
+set shift 6 5n 
+set self 6 TypeError 
+set addShift 7 undefined 
+set shift 7 5 
+set self 7 undefined 
+set addShift 8 5 
+set shift 8 5 
+set self 8 7 
+set addShift 9 5 
+set shift 9 5 
+set self 9 7 
+set addShift 10 o 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 undefined 
+set shift 11 TypeError 
+set self 11 4 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 undefined v
+set shift 0 3 v
+set self 0 7 
+set addShift 1 undefined v
+set shift 1 3 v
+set self 1 7 
+set addShift 2 undefined v
+set shift 2 3 v
+set self 2 7 
+set addShift 3 undefined v
+set shift 3 3 v
+set self 3 7 
+set addShift 4 undefined v
+set shift 4 3 v
+set self 4 7 
+set addShift 5 undefined v
+set shift 5 3 v
+set self 5 7 
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError 
+set addShift 7 undefined v
+set shift 7 3 v
+set self 7 undefined 
+set addShift 8 [object Object] 
+set shift 8 [object Object] 
+set self 8 7 
+set addShift 9 [object Object] 
+set shift 9 [object Object] 
+set self 9 7 
+set addShift 10 o 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 undefined 
+set shift 11 TypeError 
+set self 11 4 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 TypeError 
+set shift 0 TypeError 
+set self 0 7 
+set addShift 1 TypeError 
+set shift 1 TypeError 
+set self 1 7 
+set addShift 2 TypeError 
+set shift 2 TypeError 
+set self 2 7 
+set addShift 3 TypeError 
+set shift 3 TypeError 
+set self 3 7 
+set addShift 4 TypeError 
+set shift 4 TypeError 
+set self 4 7 
+set addShift 5 TypeError 
+set shift 5 TypeError 
+set self 5 7 
+set addShift 6 undefined 
+set shift 6 3n 
+set self 6 TypeError 
+set addShift 7 TypeError 
+set shift 7 TypeError 
+set self 7 undefined 
+set addShift 8 3n 
+set shift 8 3n 
+set self 8 7 
+set addShift 9 3n 
+set shift 9 3n 
+set self 9 7 
+set addShift 10 o 
+set shift 10 TypeError 
+set self 10 l 
+set addShift 11 undefined 
+set shift 11 TypeError 
+set self 11 4 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 7 
+set shift 0 undefined 
+set self 0 undefined 
+set addShift 1 7 
+set shift 1 undefined 
+set self 1 undefined 
+set addShift 2 7 
+set shift 2 undefined 
+set self 2 undefined 
+set addShift 3 7 
+set shift 3 undefined 
+set self 3 undefined 
+set addShift 4 7 
+set shift 4 undefined 
+set self 4 undefined 
+set addShift 5 7 
+set shift 5 undefined 
+set self 5 undefined 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 7 
+set shift 7 undefined 
+set self 7 undefined 
+set addShift 8 7 
+set shift 8 7 
+set self 8 -1 
+set addShift 9 7 
+set shift 9 7 
+set self 9 -1 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 undefined 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 undefined 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 -1 
+set shift 0 undefined 
+set self 0 undefined 
+set addShift 1 0 
+set shift 1 undefined 
+set self 1 undefined 
+set addShift 2 65535 
+set shift 2 undefined 
+set self 2 undefined 
+set addShift 3 4294967295 
+set shift 3 undefined 
+set self 3 undefined 
+set addShift 4 -1 
+set shift 4 undefined 
+set self 4 undefined 
+set addShift 5 -1 
+set shift 5 undefined 
+set self 5 undefined 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 -1 
+set shift 7 undefined 
+set self 7 undefined 
+set addShift 8 -1 
+set shift 8 -1 
+set self 8 -1 
+set addShift 9 -1 
+set shift 9 -1 
+set self 9 -1 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 undefined 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 undefined 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 112 
+set shift 0 undefined 
+set self 0 undefined 
+set addShift 1 255 
+set shift 1 undefined 
+set self 1 undefined 
+set addShift 2 4464 
+set shift 2 undefined 
+set self 2 undefined 
+set addShift 3 70000 
+set shift 3 undefined 
+set self 3 undefined 
+set addShift 4 70000 
+set shift 4 undefined 
+set self 4 undefined 
+set addShift 5 70000 
+set shift 5 undefined 
+set self 5 undefined 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 70000 
+set shift 7 undefined 
+set self 7 undefined 
+set addShift 8 70000 
+set shift 8 70000 
+set self 8 -1 
+set addShift 9 70000 
+set shift 9 70000 
+set self 9 -1 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 undefined 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 undefined 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 1 
+set shift 0 undefined 
+set self 0 undefined 
+set addShift 1 2 
+set shift 1 undefined 
+set self 1 undefined 
+set addShift 2 1 
+set shift 2 undefined 
+set self 2 undefined 
+set addShift 3 1 
+set shift 3 undefined 
+set self 3 undefined 
+set addShift 4 1.7000000476837158 
+set shift 4 undefined 
+set self 4 undefined 
+set addShift 5 1.7 
+set shift 5 undefined 
+set self 5 undefined 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 1 
+set shift 7 undefined 
+set self 7 undefined 
+set addShift 8 1.7 
+set shift 8 1.7 
+set self 8 -1 
+set addShift 9 1.7 
+set shift 9 1.7 
+set self 9 -1 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 undefined 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 undefined 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 1 
+set shift 0 undefined 
+set self 0 undefined 
+set addShift 1 255 
+set shift 1 undefined 
+set self 1 undefined 
+set addShift 2 1 
+set shift 2 undefined 
+set self 2 undefined 
+set addShift 3 1 
+set shift 3 undefined 
+set self 3 undefined 
+set addShift 4 4294967296 
+set shift 4 undefined 
+set self 4 undefined 
+set addShift 5 4294967297 
+set shift 5 undefined 
+set self 5 undefined 
+set addShift 6 TypeError 
+set shift 6 TypeError 
+set self 6 TypeError 
+set addShift 7 1 
+set shift 7 undefined 
+set self 7 undefined 
+set addShift 8 4294967297 
+set shift 8 4294967297 
+set self 8 -1 
+set addShift 9 4294967297 
+set shift 9 4294967297 
+set self 9 -1 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 undefined 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 undefined 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 5 
+set shift 0 undefined 
+set self 0 undefined 
+set addShift 1 5 
+set shift 1 undefined 
+set self 1 undefined 
+set addShift 2 5 
+set shift 2 undefined 
+set self 2 undefined 
+set addShift 3 5 
+set shift 3 undefined 
+set self 3 undefined 
+set addShift 4 5 
+set shift 4 undefined 
+set self 4 undefined 
+set addShift 5 5 
+set shift 5 undefined 
+set self 5 undefined 
+set addShift 6 5n 
+set shift 6 undefined 
+set self 6 TypeError 
+set addShift 7 5 
+set shift 7 undefined 
+set self 7 undefined 
+set addShift 8 5 
+set shift 8 5 
+set self 8 -1 
+set addShift 9 5 
+set shift 9 5 
+set self 9 -1 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 undefined 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 undefined 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 3 v
+set shift 0 undefined v
+set self 0 undefined 
+set addShift 1 3 v
+set shift 1 undefined v
+set self 1 undefined 
+set addShift 2 3 v
+set shift 2 undefined v
+set self 2 undefined 
+set addShift 3 3 v
+set shift 3 undefined v
+set self 3 undefined 
+set addShift 4 3 v
+set shift 4 undefined v
+set self 4 undefined 
+set addShift 5 3 v
+set shift 5 undefined v
+set self 5 undefined 
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError 
+set addShift 7 3 v
+set shift 7 undefined v
+set self 7 undefined 
+set addShift 8 [object Object] 
+set shift 8 [object Object] 
+set self 8 -1 
+set addShift 9 [object Object] 
+set shift 9 [object Object] 
+set self 9 -1 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 undefined 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 undefined 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 TypeError 
+set shift 0 TypeError 
+set self 0 undefined 
+set addShift 1 TypeError 
+set shift 1 TypeError 
+set self 1 undefined 
+set addShift 2 TypeError 
+set shift 2 TypeError 
+set self 2 undefined 
+set addShift 3 TypeError 
+set shift 3 TypeError 
+set self 3 undefined 
+set addShift 4 TypeError 
+set shift 4 TypeError 
+set self 4 undefined 
+set addShift 5 TypeError 
+set shift 5 TypeError 
+set self 5 undefined 
+set addShift 6 3n 
+set shift 6 undefined 
+set self 6 TypeError 
+set addShift 7 TypeError 
+set shift 7 TypeError 
+set self 7 undefined 
+set addShift 8 3n 
+set shift 8 3n 
+set self 8 -1 
+set addShift 9 3n 
+set shift 9 3n 
+set self 9 -1 
+set addShift 10 h 
+set shift 10 TypeError 
+set self 10 undefined 
+set addShift 11 1 
+set shift 11 TypeError 
+set self 11 undefined 
+set addShift 12 TypeError 
+set shift 12 TypeError 
+set self 12 TypeError 
+set addShift 13 undefined 
+set shift 13 TypeError 
+set self 13 undefined 
+set addShift 0 7 vv
+set shift 0 7 vv
+set self 0 3 vvv
+set addShift 1 7 vv
+set shift 1 7 vv
+set self 1 3 vvv
+set addShift 2 7 vv
+set shift 2 7 vv
+set self 2 3 vvv
+set addShift 3 7 vv
+set shift 3 7 vv
+set self 3 3 vvv
+set addShift 4 7 vv
+set shift 4 7 vv
+set self 4 3 vvv
+set addShift 5 7 vv
+set shift 5 7 vv
+set self 5 3 vvv
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError vv
+set addShift 7 undefined vv
+set shift 7 7 vv
+set self 7 3 vvv
+set addShift 8 7 vv
+set shift 8 7 vv
+set self 8 [object Object] vv
+set addShift 9 7 vv
+set shift 9 7 vv
+set self 9 [object Object] vv
+set addShift 10 l vv
+set shift 10 TypeError v
+set self 10 e vv
+set addShift 11 3 vv
+set shift 11 TypeError v
+set self 11 2 vv
+set addShift 12 TypeError v
+set shift 12 TypeError v
+set self 12 TypeError v
+set addShift 13 undefined vv
+set shift 13 TypeError v
+set self 13 undefined vv
+set addShift 0 -1 vv
+set shift 0 -1 vv
+set self 0 3 vvv
+set addShift 1 0 vv
+set shift 1 0 vv
+set self 1 3 vvv
+set addShift 2 65535 vv
+set shift 2 65535 vv
+set self 2 3 vvv
+set addShift 3 4294967295 vv
+set shift 3 4294967295 vv
+set self 3 3 vvv
+set addShift 4 -1 vv
+set shift 4 -1 vv
+set self 4 3 vvv
+set addShift 5 -1 vv
+set shift 5 -1 vv
+set self 5 3 vvv
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError vv
+set addShift 7 undefined vv
+set shift 7 -1 vv
+set self 7 3 vvv
+set addShift 8 -1 vv
+set shift 8 -1 vv
+set self 8 [object Object] vv
+set addShift 9 -1 vv
+set shift 9 -1 vv
+set self 9 [object Object] vv
+set addShift 10 l vv
+set shift 10 TypeError v
+set self 10 e vv
+set addShift 11 3 vv
+set shift 11 TypeError v
+set self 11 2 vv
+set addShift 12 TypeError v
+set shift 12 TypeError v
+set self 12 TypeError v
+set addShift 13 undefined vv
+set shift 13 TypeError v
+set self 13 undefined vv
+set addShift 0 112 vv
+set shift 0 112 vv
+set self 0 3 vvv
+set addShift 1 255 vv
+set shift 1 255 vv
+set self 1 3 vvv
+set addShift 2 4464 vv
+set shift 2 4464 vv
+set self 2 3 vvv
+set addShift 3 70000 vv
+set shift 3 70000 vv
+set self 3 3 vvv
+set addShift 4 70000 vv
+set shift 4 70000 vv
+set self 4 3 vvv
+set addShift 5 70000 vv
+set shift 5 70000 vv
+set self 5 3 vvv
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError vv
+set addShift 7 undefined vv
+set shift 7 70000 vv
+set self 7 3 vvv
+set addShift 8 70000 vv
+set shift 8 70000 vv
+set self 8 [object Object] vv
+set addShift 9 70000 vv
+set shift 9 70000 vv
+set self 9 [object Object] vv
+set addShift 10 l vv
+set shift 10 TypeError v
+set self 10 e vv
+set addShift 11 3 vv
+set shift 11 TypeError v
+set self 11 2 vv
+set addShift 12 TypeError v
+set shift 12 TypeError v
+set self 12 TypeError v
+set addShift 13 undefined vv
+set shift 13 TypeError v
+set self 13 undefined vv
+set addShift 0 1 vv
+set shift 0 1 vv
+set self 0 3 vvv
+set addShift 1 2 vv
+set shift 1 2 vv
+set self 1 3 vvv
+set addShift 2 1 vv
+set shift 2 1 vv
+set self 2 3 vvv
+set addShift 3 1 vv
+set shift 3 1 vv
+set self 3 3 vvv
+set addShift 4 1.7000000476837158 vv
+set shift 4 1.7000000476837158 vv
+set self 4 3 vvv
+set addShift 5 1.7 vv
+set shift 5 1.7 vv
+set self 5 3 vvv
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError vv
+set addShift 7 undefined vv
+set shift 7 1 vv
+set self 7 3 vvv
+set addShift 8 1.7 vv
+set shift 8 1.7 vv
+set self 8 [object Object] vv
+set addShift 9 1.7 vv
+set shift 9 1.7 vv
+set self 9 [object Object] vv
+set addShift 10 l vv
+set shift 10 TypeError v
+set self 10 e vv
+set addShift 11 3 vv
+set shift 11 TypeError v
+set self 11 2 vv
+set addShift 12 TypeError v
+set shift 12 TypeError v
+set self 12 TypeError v
+set addShift 13 undefined vv
+set shift 13 TypeError v
+set self 13 undefined vv
+set addShift 0 1 vv
+set shift 0 1 vv
+set self 0 3 vvv
+set addShift 1 255 vv
+set shift 1 255 vv
+set self 1 3 vvv
+set addShift 2 1 vv
+set shift 2 1 vv
+set self 2 3 vvv
+set addShift 3 1 vv
+set shift 3 1 vv
+set self 3 3 vvv
+set addShift 4 4294967296 vv
+set shift 4 4294967296 vv
+set self 4 3 vvv
+set addShift 5 4294967297 vv
+set shift 5 4294967297 vv
+set self 5 3 vvv
+set addShift 6 TypeError v
+set shift 6 TypeError v
+set self 6 TypeError vv
+set addShift 7 undefined vv
+set shift 7 1 vv
+set self 7 3 vvv
+set addShift 8 4294967297 vv
+set shift 8 4294967297 vv
+set self 8 [object Object] vv
+set addShift 9 4294967297 vv
+set shift 9 4294967297 vv
+set self 9 [object Object] vv
+set addShift 10 l vv
+set shift 10 TypeError v
+set self 10 e vv
+set addShift 11 3 vv
+set shift 11 TypeError v
+set self 11 2 vv
+set addShift 12 TypeError v
+set shift 12 TypeError v
+set self 12 TypeError v
+set addShift 13 undefined vv
+set shift 13 TypeError v
+set self 13 undefined vv
+set addShift 0 5 vv
+set shift 0 5 vv
+set self 0 3 vvv
+set addShift 1 5 vv
+set shift 1 5 vv
+set self 1 3 vvv
+set addShift 2 5 vv
+set shift 2 5 vv
+set self 2 3 vvv
+set addShift 3 5 vv
+set shift 3 5 vv
+set self 3 3 vvv
+set addShift 4 5 vv
+set shift 4 5 vv
+set self 4 3 vvv
+set addShift 5 5 vv
+set shift 5 5 vv
+set self 5 3 vvv
+set addShift 6 5n vv
+set shift 6 5n vv
+set self 6 TypeError vv
+set addShift 7 undefined vv
+set shift 7 5 vv
+set self 7 3 vvv
+set addShift 8 5 vv
+set shift 8 5 vv
+set self 8 [object Object] vv
+set addShift 9 5 vv
+set shift 9 5 vv
+set self 9 [object Object] vv
+set addShift 10 l vv
+set shift 10 TypeError v
+set self 10 e vv
+set addShift 11 3 vv
+set shift 11 TypeError v
+set self 11 2 vv
+set addShift 12 TypeError v
+set shift 12 TypeError v
+set self 12 TypeError v
+set addShift 13 undefined vv
+set shift 13 TypeError v
+set self 13 undefined vv
+set addShift 0 3 vvv
+set shift 0 3 vvv
+set self 0 3 vvv
+set addShift 1 3 vvv
+set shift 1 3 vvv
+set self 1 3 vvv
+set addShift 2 3 vvv
+set shift 2 3 vvv
+set self 2 3 vvv
+set addShift 3 3 vvv
+set shift 3 3 vvv
+set self 3 3 vvv
+set addShift 4 3 vvv
+set shift 4 3 vvv
+set self 4 3 vvv
+set addShift 5 3 vvv
+set shift 5 3 vvv
+set self 5 3 vvv
+set addShift 6 TypeError vv
+set shift 6 TypeError vv
+set self 6 TypeError vv
+set addShift 7 undefined vvv
+set shift 7 3 vvv
+set self 7 3 vvv
+set addShift 8 [object Object] vv
+set shift 8 [object Object] vv
+set self 8 [object Object] vv
+set addShift 9 [object Object] vv
+set shift 9 [object Object] vv
+set self 9 [object Object] vv
+set addShift 10 l vv
+set shift 10 TypeError v
+set self 10 e vv
+set addShift 11 3 vv
+set shift 11 TypeError v
+set self 11 2 vv
+set addShift 12 TypeError v
+set shift 12 TypeError v
+set self 12 TypeError v
+set addShift 13 undefined vv
+set shift 13 TypeError v
+set self 13 undefined vv
+set addShift 0 TypeError v
+set shift 0 TypeError v
+set self 0 3 vvv
+set addShift 1 TypeError v
+set shift 1 TypeError v
+set self 1 3 vvv
+set addShift 2 TypeError v
+set shift 2 TypeError v
+set self 2 3 vvv
+set addShift 3 TypeError v
+set shift 3 TypeError v
+set self 3 3 vvv
+set addShift 4 TypeError v
+set shift 4 TypeError v
+set self 4 3 vvv
+set addShift 5 TypeError v
+set shift 5 TypeError v
+set self 5 3 vvv
+set addShift 6 3n vv
+set shift 6 3n vv
+set self 6 TypeError vv
+set addShift 7 TypeError v
+set shift 7 TypeError v
+set self 7 3 vvv
+set addShift 8 3n vv
+set shift 8 3n vv
+set self 8 [object Object] vv
+set addShift 9 3n vv
+set shift 9 3n vv
+set self 9 [object Object] vv
+set addShift 10 l vv
+set shift 10 TypeError v
+set self 10 e vv
+set addShift 11 3 vv
+set shift 11 TypeError v
+set self 11 2 vv
+set addShift 12 TypeError v
+set shift 12 TypeError v
+set self 12 TypeError v
+set addShift 13 undefined vv
+set shift 13 TypeError v
+set self 13 undefined vv
+detached undefined,undefined 

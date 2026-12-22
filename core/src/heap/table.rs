@@ -34,6 +34,9 @@ pub struct Table {
     /// Each entry's hash, live or deleted.
     hashes: Vec<u32>,
     live: usize,
+    /// How many entries at the front are known to be deleted, so that taking
+    /// the first element again and again does not walk them every time.
+    head: usize,
     cursors: Vec<Weak<Cell<u32>>>,
 }
 
@@ -44,6 +47,7 @@ impl Table {
             index: Vec::new(),
             hashes: Vec::new(),
             live: 0,
+            head: 0,
             cursors: Vec::new(),
         }
     }
@@ -264,6 +268,48 @@ impl Heap {
         Ok(())
     }
 
+    /// Makes the empty collection `target` a copy of `source`, entries,
+    /// hashes and index at once. False, with nothing done, when `source` has
+    /// deleted entries, which the copy must not keep.
+    pub(crate) fn table_copy(
+        &mut self,
+        source: ObjectId,
+        target: ObjectId,
+    ) -> Result<bool, HeapError> {
+        debug_assert_eq!(self.table(target).entries(), 0);
+        let table = self.table(source);
+        if table.live != table.entries() {
+            return Ok(false);
+        }
+        let extra = self.internal(source).slots.len() * size_of::<Value>()
+            + (table.index.len() + table.hashes.len()) * size_of::<u32>();
+        self.charge(extra, &[Value::object(source), Value::object(target)])?;
+        fn duplicate<T: Copy>(of: &[T]) -> Result<Vec<T>, HeapError> {
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(of.len())
+                .map_err(|_| HeapError::OutOfMemory)?;
+            copy.extend_from_slice(of);
+            Ok(copy)
+        }
+        let table = self.table(source);
+        let slots = duplicate(&self.internal(source).slots)?;
+        let index = duplicate(&table.index)?;
+        let hashes = duplicate(&table.hashes)?;
+        let live = table.live;
+        let internal = self.internal_mut(target);
+        let before = internal.owned_bytes();
+        internal.slots = slots;
+        let InternalData::Table(table) = &mut internal.data else {
+            unreachable!("a collection");
+        };
+        table.index = index;
+        table.hashes = hashes;
+        table.live = live;
+        let after = internal.owned_bytes();
+        self.payloads.internals.adjust_extra(before, after);
+        Ok(true)
+    }
+
     /// Reserve all three arrays before publishing any part of an entry.
     /// Dead entries can be compacted, so a caller must look up an entry
     /// again after reserving.
@@ -360,6 +406,9 @@ impl Heap {
         for slot in &mut internal.slots[entry * width..entry * width + width] {
             *slot = Value::EMPTY;
         }
+        while table.head < table.hashes.len() && internal.slots[table.head * width].is_empty() {
+            table.head += 1;
+        }
         if table.hashes.len() >= 16 && table.live * 2 < table.hashes.len() {
             self.table_compact(object);
         }
@@ -413,6 +462,7 @@ impl Heap {
             None => false,
         });
         table.live = write;
+        table.head = 0;
         table.rebuild(write, &internal.slots);
         let released = (old - table.cursors.len()) * CURSOR_BYTES;
         self.payloads.internals.adjust_extra(released, 0);
@@ -422,9 +472,20 @@ impl Heap {
     pub(crate) fn table_cursor(&mut self, object: ObjectId) -> Result<Rc<Cell<u32>>, HeapError> {
         let cursors = &mut self.table_mut(object).cursors;
         let old = cursors.len();
-        cursors.retain(|cursor| cursor.strong_count() > 0);
+        // Dead cursors go when the list is full, not at every new one: many
+        // short-lived iterators would otherwise each walk all of them.
+        let full = cursors.len() == cursors.capacity();
+        if full {
+            cursors.retain(|cursor| cursor.strong_count() > 0);
+        }
         let released = (old - cursors.len()) * CURSOR_BYTES;
-        let growth = Growth::for_len(cursors, cursors.len() + 1);
+        // A list still mostly alive doubles, so that the next pruning is far.
+        let wanted = if full && cursors.len() > cursors.capacity() / 2 {
+            cursors.capacity() * 2
+        } else {
+            cursors.len() + 1
+        };
+        let growth = Growth::for_len(cursors, wanted);
         self.payloads.internals.adjust_extra(released, 0);
         let extra = growth.bytes + CURSOR_BYTES;
         self.charge(extra, &[Value::object(object)])?;
@@ -446,7 +507,7 @@ impl Heap {
         let table = self.table(object);
         let slots = &self.internal(object).slots;
         let width = table.width;
-        let mut entry = cursor.get() as usize;
+        let mut entry = (cursor.get() as usize).max(table.head);
         while entry < table.hashes.len() {
             let key = slots[entry * width];
             entry += 1;

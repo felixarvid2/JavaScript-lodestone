@@ -249,6 +249,7 @@ impl Heap {
             gc_workspace_bytes: self.gc.workspace_bytes(),
             vm_stack_bytes: storage(&self.vm.registers)
                 + storage(&self.vm.natives)
+                + storage(&self.vm.walks)
                 + storage(&self.vm.frames)
                 + storage(&self.vm.active)
                 + self

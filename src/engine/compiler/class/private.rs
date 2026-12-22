@@ -356,7 +356,7 @@ mod tests {
             current_function: 0,
             in_mode: InMode::Allow,
             functions: vec![root],
-            names,
+            names: Box::new(names),
             module: None,
             module_declaration_export: ModuleDeclarationExport::None,
             module_declaration_export_target: None,

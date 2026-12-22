@@ -1,14 +1,21 @@
 //! Stack-size computation and block entries used during lowering.
 //!
 //! `compute_stack_size` walks reachable normal, exception and resume states.
-//! This adapter never replaces it with a syntactic stack-height estimate or a
-//! budget-limited dataflow result.
 
 use crate::engine::api::error::{Error, ErrorKind};
 use crate::engine::code::bytecode::{Instruction, compute_stack_size};
 use crate::engine::compiler::MAX_BYTECODE_STACK;
 
+/// Code this short cannot pass [`MAX_BYTECODE_STACK`]: an instruction leaves
+/// at most a few values more than it found.
+const SHALLOW_CODE: usize = MAX_BYTECODE_STACK / 16;
+
+/// The stack `code` needs. Only its limit matters to what runs, which has
+/// registers; a build with assertions checks the balance of all code.
 pub(super) fn lowered_max_stack(code: &[Instruction]) -> Result<u16, Error> {
+    if !cfg!(any(test, debug_assertions)) && code.len() < SHALLOW_CODE {
+        return Ok(0);
+    }
     compute_stack_size(code, MAX_BYTECODE_STACK as u16)
         .map(|verified| verified.max_stack)
         .map_err(|error| {

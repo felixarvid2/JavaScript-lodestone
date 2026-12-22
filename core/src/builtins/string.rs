@@ -9,6 +9,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
 
+use super::text_search::{Search, occurs_at};
 use super::{
     Native, install_constructor, link_constructor, methods, string_repr, string_units, this_string,
     to_string_id,
@@ -259,35 +260,74 @@ impl Text {
     /// Appends `string`; the text is a string at most.
     pub(super) fn append(&mut self, cx: &mut Cx<'_>, string: StringId) -> Result<(), Throw> {
         let length = cx.heap.string_len(string);
+        self.append_range(cx, string, 0, length)
+    }
+
+    /// Room for `length` more units, of two bytes each when `wide`.
+    fn admit(
+        &mut self,
+        cx: &mut Cx<'_>,
+        length: usize,
+        wide: bool,
+        keep: &[Value],
+    ) -> Result<(), Throw> {
         if self.len() + length > MAX_STRING {
             return Err(error::string_too_long(cx));
         }
-        let keep = [Value::string(string)];
+        cx.heap.vm.work(length);
         if let Text::OneByte(bytes) = self
-            && !cx.heap.string_is_one_byte(string)
+            && wide
         {
             let mut units = Vec::new();
-            error::reserve(cx, &mut units, bytes.len() + length, &keep)?;
+            error::reserve(cx, &mut units, bytes.len() + length, keep)?;
             units.extend(bytes.iter().map(|&byte| u16::from(byte)));
             *self = Text::TwoByte(units);
         }
-        cx.heap.vm.work(length);
         match self {
-            Text::OneByte(bytes) => {
-                error::reserve(cx, bytes, length, &keep)?;
-                if let StringRepr::OneByte(more) = cx.heap.string(string).repr() {
-                    bytes.extend_from_slice(more);
-                }
+            Text::OneByte(bytes) => error::reserve(cx, bytes, length, keep),
+            Text::TwoByte(units) => error::reserve(cx, units, length, keep),
+        }
+    }
+
+    /// Appends `string[start..end]`.
+    pub(super) fn append_range(
+        &mut self,
+        cx: &mut Cx<'_>,
+        string: StringId,
+        start: usize,
+        end: usize,
+    ) -> Result<(), Throw> {
+        if start == end {
+            return Ok(());
+        }
+        let wide = match cx.heap.string(string).repr().view() {
+            UnitSlice::OneByte(_) => false,
+            UnitSlice::TwoByte(units) => units[start..end].iter().any(|&unit| unit > 0xFF),
+        };
+        self.admit(cx, end - start, wide, &[Value::string(string)])?;
+        match (self, cx.heap.string(string).repr().view()) {
+            (Text::OneByte(bytes), UnitSlice::OneByte(more)) => {
+                bytes.extend_from_slice(&more[start..end]);
             }
-            Text::TwoByte(units) => {
-                error::reserve(cx, units, length, &keep)?;
-                match cx.heap.string(string).repr().view() {
-                    UnitSlice::OneByte(more) => {
-                        units.extend(more.iter().map(|&byte| u16::from(byte)));
-                    }
-                    UnitSlice::TwoByte(more) => units.extend_from_slice(more),
-                }
+            (Text::OneByte(bytes), UnitSlice::TwoByte(more)) => {
+                bytes.extend(more[start..end].iter().map(|&unit| unit as u8));
             }
+            (Text::TwoByte(units), UnitSlice::OneByte(more)) => {
+                units.extend(more[start..end].iter().map(|&byte| u16::from(byte)));
+            }
+            (Text::TwoByte(units), UnitSlice::TwoByte(more)) => {
+                units.extend_from_slice(&more[start..end]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends units already copied out.
+    pub(super) fn append_units(&mut self, cx: &mut Cx<'_>, more: &[u16]) -> Result<(), Throw> {
+        self.admit(cx, more.len(), more.iter().any(|&unit| unit > 0xFF), &[])?;
+        match self {
+            Text::OneByte(bytes) => bytes.extend(more.iter().map(|&unit| unit as u8)),
+            Text::TwoByte(units) => units.extend_from_slice(more),
         }
         Ok(())
     }
@@ -446,53 +486,14 @@ pub(super) fn code_point_at(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Th
 
 // ---- searching ----
 
-/// The first index from `from` at which `needle` occurs in `haystack`,
-/// polling as it goes: the two lengths are the script's, and the search is
-/// their product at worst.
-pub(crate) fn find(
-    cx: &mut Cx<'_>,
-    haystack: &[u16],
-    needle: &[u16],
-    from: usize,
-) -> Result<Option<usize>, Throw> {
-    /// Starts scanned for the first unit between two polls.
-    const CHUNK: usize = 4096;
-    let Some((&first, _)) = needle.split_first() else {
-        return Ok((from <= haystack.len()).then_some(from));
-    };
-    if needle.len() > haystack.len() {
-        return Ok(None);
-    }
-    let end = haystack.len() - needle.len() + 1;
-    let compare = 1 + needle.len() / 64;
-    let mut at = from;
-    while at < end {
-        let stop = end.min(at + CHUNK);
-        let Some(found) = haystack[at..stop].iter().position(|&unit| unit == first) else {
-            error::tick_n(cx, 1 + (stop - at) / 64)?;
-            at = stop;
-            continue;
-        };
-        at += found;
-        error::tick_n(cx, compare)?;
-        if haystack[at..at + needle.len()] == *needle {
-            return Ok(Some(at));
-        }
-        at += 1;
-    }
-    Ok(None)
-}
-
 pub(super) fn index_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let string = this_string(cx, &site)?;
     let search = site.arg(cx, 0);
     let search = to_string_id(cx, search)?;
     let position = site.arg(cx, 1);
     let position = integer(cx, position)?;
-    let haystack = units(cx, string)?;
-    let from = position.clamp(0.0, haystack.len() as f64) as usize;
-    let needle = units(cx, search)?;
-    let found = find(cx, &haystack, &needle, from)?;
+    let from = position.clamp(0.0, length(cx, string) as f64) as usize;
+    let found = Search::new(cx, string, search)?.first(cx, from)?;
     Ok(Value::int32(found.map_or(-1, |at| at as i32)))
 }
 
@@ -502,31 +503,13 @@ pub(super) fn last_index_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Th
     let search = to_string_id(cx, search)?;
     let position = site.arg(cx, 1);
     let position = ops::to_number(cx, position)?;
-    let haystack = units(cx, string)?;
-    let needle = units(cx, search)?;
     let position = if position.is_nan() {
         f64::INFINITY
     } else {
         crate::float::trunc(position)
     };
-    let start = position.clamp(0.0, haystack.len() as f64) as usize;
-    if needle.len() > haystack.len() {
-        return Ok(Value::int32(-1));
-    }
-    let start = start.min(haystack.len() - needle.len());
-    let compare = 1 + needle.len() / 64;
-    let mut found = None;
-    for at in (0..=start).rev() {
-        if haystack.get(at) == needle.first() {
-            error::tick_n(cx, compare)?;
-        } else if at % 4096 == 0 {
-            error::tick_n(cx, 64)?;
-        }
-        if haystack[at..at + needle.len()] == *needle {
-            found = Some(at);
-            break;
-        }
-    }
+    let from = position.clamp(0.0, length(cx, string) as f64) as usize;
+    let found = Search::new(cx, string, search)?.last(cx, from)?;
     Ok(Value::int32(found.map_or(-1, |at| at as i32)))
 }
 
@@ -554,10 +537,9 @@ pub(super) fn includes(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let search = plain_search(cx, search)?;
     let position = site.arg(cx, 1);
     let position = integer(cx, position)?;
-    let haystack = units(cx, string)?;
-    let from = position.clamp(0.0, haystack.len() as f64) as usize;
-    let needle = units(cx, search)?;
-    Ok(Value::bool(find(cx, &haystack, &needle, from)?.is_some()))
+    let from = position.clamp(0.0, length(cx, string) as f64) as usize;
+    let found = Search::new(cx, string, search)?.first(cx, from)?;
+    Ok(Value::bool(found.is_some()))
 }
 
 pub(super) fn starts_with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
@@ -566,29 +548,24 @@ pub(super) fn starts_with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
     let search = plain_search(cx, search)?;
     let position = site.arg(cx, 1);
     let position = integer(cx, position)?;
-    let haystack = units(cx, string)?;
-    let needle = units(cx, search)?;
-    let start = position.clamp(0.0, haystack.len() as f64) as usize;
-    Ok(Value::bool(
-        start + needle.len() <= haystack.len()
-            && haystack[start..start + needle.len()] == needle[..],
-    ))
+    let start = position.clamp(0.0, length(cx, string) as f64) as usize;
+    Ok(Value::bool(occurs_at(cx, string, search, start)))
 }
 
 pub(super) fn ends_with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let string = this_string(cx, &site)?;
     let search = site.arg(cx, 0);
     let search = plain_search(cx, search)?;
-    let haystack = units(cx, string)?;
+    let length = length(cx, string);
     let end_position = site.arg(cx, 1);
     let end = if end_position.is_undefined() {
-        haystack.len()
+        length
     } else {
-        integer(cx, end_position)?.clamp(0.0, haystack.len() as f64) as usize
+        integer(cx, end_position)?.clamp(0.0, length as f64) as usize
     };
-    let needle = units(cx, search)?;
+    let start = end.checked_sub(cx.heap.string_len(search));
     Ok(Value::bool(
-        needle.len() <= end && haystack[end - needle.len()..end] == needle[..],
+        start.is_some_and(|start| occurs_at(cx, string, search, start)),
     ))
 }
 
@@ -743,19 +720,21 @@ pub(crate) fn is_trimmable(unit: u16) -> bool {
 
 fn trim_impl(cx: &mut Cx<'_>, site: CallSite, start: bool, end: bool) -> Result<Value, Throw> {
     let string = this_string(cx, &site)?;
-    let text = units(cx, string)?;
+    let text = cx.heap.string(string).repr();
     let mut from = 0;
     let mut to = text.len();
     if start {
-        while from < to && is_trimmable(text[from]) {
+        while from < to && is_trimmable(text.unit(from)) {
             from += 1;
         }
     }
     if end {
-        while to > from && is_trimmable(text[to - 1]) {
+        while to > from && is_trimmable(text.unit(to - 1)) {
             to -= 1;
         }
     }
+    let blank = from + length(cx, string) - to;
+    cx.heap.vm.work(blank);
     substring_value(cx, string, from, to)
 }
 
@@ -903,84 +882,23 @@ pub(super) fn split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         for at in 0..length.min(limit as usize) {
             push_part(cx, array, string, at, at + 1)?;
         }
-    } else if let Some(needle) = one_byte(cx, separator)
-        && one_byte(cx, string).is_some()
-    {
-        let needle = needle.to_vec();
+    } else {
+        let search = Search::new(cx, string, separator)?;
+        let width = cx.heap.string_len(separator);
         let mut start = 0;
         let mut count = 0;
         while count < limit
-            && let Some(at) = find_bytes(cx, string, &needle, start)?
+            && let Some(at) = search.first(cx, start)?
         {
             push_part(cx, array, string, start, at)?;
-            start = at + needle.len();
+            start = at + width;
             count += 1;
         }
         if count < limit {
             push_part(cx, array, string, start, length)?;
         }
-    } else {
-        let haystack = units(cx, string)?;
-        let needle = units(cx, separator)?;
-        let mut start = 0;
-        let mut count = 0;
-        while count < limit
-            && let Some(at) = find(cx, &haystack, &needle, start)?
-        {
-            push_part(cx, array, string, start, at)?;
-            start = at + needle.len();
-            count += 1;
-        }
-        if count < limit {
-            push_part(cx, array, string, start, haystack.len())?;
-        }
     }
     Ok(Value::object(array))
-}
-
-/// The bytes of a string that holds one a unit.
-fn one_byte<'a>(cx: &'a Cx<'_>, string: StringId) -> Option<&'a [u8]> {
-    match cx.heap.string(string).repr().view() {
-        UnitSlice::OneByte(bytes) => Some(bytes),
-        UnitSlice::TwoByte(_) => None,
-    }
-}
-
-/// [`find`] in a string of one byte a unit, without a copy of it.
-fn find_bytes(
-    cx: &mut Cx<'_>,
-    string: StringId,
-    needle: &[u8],
-    from: usize,
-) -> Result<Option<usize>, Throw> {
-    /// Starts scanned between two polls.
-    const CHUNK: usize = 4096;
-    let compare = 1 + needle.len() / 64;
-    let mut at = from;
-    loop {
-        let haystack = one_byte(cx, string).unwrap_or_default();
-        let Some(end) = (haystack.len() + 1).checked_sub(needle.len()) else {
-            return Ok(None);
-        };
-        if at >= end {
-            return Ok(None);
-        }
-        let stop = end.min(at + CHUNK);
-        let Some(found) = haystack[at..stop]
-            .iter()
-            .position(|&byte| byte == needle[0])
-        else {
-            error::tick_n(cx, 1 + (stop - at) / 64)?;
-            at = stop;
-            continue;
-        };
-        at += found;
-        if haystack[at..at + needle.len()] == *needle {
-            return Ok(Some(at));
-        }
-        error::tick_n(cx, compare)?;
-        at += 1;
-    }
 }
 
 /// Appends `string[start..end]` to the rooted result of `split`.
@@ -997,6 +915,8 @@ fn push_part(
         .push_element(array, part)
         .map_err(|error| error::heap_error(cx, error))
 }
+
+const DOLLAR: u16 = b'$' as u16;
 
 /// A named group's capture by name for `$<name>`: `None` when the
 /// expression has no named groups (the pattern is literal), `Some(None)` for
@@ -1026,7 +946,7 @@ pub(crate) fn substitution(
         out.extend_from_slice(part);
         Some(())
     };
-    let dollar = u16::from(b'$');
+    let dollar = DOLLAR;
     let mut out = Vec::new();
     let mut at = 0;
     while at < replacement.len() {
@@ -1124,67 +1044,62 @@ fn replace_impl(cx: &mut Cx<'_>, site: CallSite, all: bool) -> Result<Value, Thr
     let replacement = if functional {
         None
     } else {
-        let replacement = to_string_id(cx, replace_value)?;
-        Some(units(cx, replacement)?)
+        Some(to_string_id(cx, replace_value)?)
     };
-    let haystack = units(cx, string)?;
-    let needle = units(cx, search)?;
-    let mut positions = Vec::new();
-    let mut from = 0;
-    while let Some(at) = find(cx, &haystack, &needle, from)? {
-        error::tick(cx)?;
-        error::reserve(cx, &mut positions, 1, &[])?;
-        positions.push(at);
-        if !all {
-            break;
-        }
-        from = at + needle.len().max(1);
-        if from > haystack.len() {
-            break;
-        }
-    }
-    if positions.is_empty() {
+    let width = cx.heap.string_len(search);
+    let occurrences = Search::new(cx, string, search)?;
+    let Some(mut position) = occurrences.first(cx, 0)? else {
         return Ok(Value::string(string));
-    }
-    let mut out = Vec::new();
+    };
+    // A replacement with `$` is a template, expanded from copies of all three texts.
+    let template = match replacement {
+        Some(text)
+            if cx
+                .heap
+                .string(text)
+                .repr()
+                .units()
+                .any(|unit| unit == DOLLAR) =>
+        {
+            Some((units(cx, string)?, units(cx, search)?, units(cx, text)?))
+        }
+        _ => None,
+    };
+    let length = length(cx, string);
+    let mut out = Text::new();
     let mut end_of_last = 0;
-    for position in positions {
+    loop {
         error::tick(cx)?;
-        extend_text(cx, &mut out, &haystack[end_of_last..position])?;
-        let replaced = match &replacement {
-            Some(replacement) => {
-                let room = cx.heap.text_room();
-                substitution(
-                    &haystack,
-                    position,
-                    &needle,
-                    &[],
-                    &|_| None,
-                    replacement,
-                    room,
-                )
-                .ok_or_else(|| error::string_too_long(cx))?
-            }
-            None => {
-                let value = crate::vm::call(
-                    cx,
-                    replace_value,
-                    Value::UNDEFINED,
-                    &[
-                        Value::string(search),
-                        Value::int32(position as i32),
-                        Value::string(string),
-                    ],
-                )?;
-                let value = to_string_id(cx, value)?;
-                units(cx, value)?
-            }
-        };
-        extend_text(cx, &mut out, &replaced)?;
-        end_of_last = position + needle.len();
+        out.append_range(cx, string, end_of_last, position)?;
+        if let Some((text, matched, template)) = &template {
+            let room = cx.heap.text_room();
+            let replaced = substitution(text, position, matched, &[], &|_| None, template, room)
+                .ok_or_else(|| error::string_too_long(cx))?;
+            out.append_units(cx, &replaced)?;
+        } else if let Some(replacement) = replacement {
+            out.append(cx, replacement)?;
+        } else {
+            let arguments = [
+                Value::string(search),
+                Value::int32(position as i32),
+                Value::string(string),
+            ];
+            let value = crate::vm::call(cx, replace_value, Value::UNDEFINED, &arguments)?;
+            let value = to_string_id(cx, value)?;
+            out.append(cx, value)?;
+        }
+        end_of_last = position + width;
+        let next = position + width.max(1);
+        if !all || next > length {
+            break;
+        }
+        match occurrences.first(cx, next)? {
+            Some(at) => position = at,
+            None => break,
+        }
     }
-    extend_text(cx, &mut out, &haystack[end_of_last.min(haystack.len())..])?;
-    string_units(cx, &out)
+    out.append_range(cx, string, end_of_last, length)?;
+    out.finish(cx)
 }
 
 pub(super) fn replace(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {

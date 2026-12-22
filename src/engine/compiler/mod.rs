@@ -17,6 +17,8 @@ mod options;
 pub use options::{CompileOptions, DEFAULT_EVAL_FILENAME, EvalCompileContext};
 mod model;
 mod names;
+use std::rc::Rc;
+
 use model::ir::function::FunctionTree;
 #[cfg(test)]
 use model::ir::function::{FunctionIrOptions, FunctionSourceInfo, SuperCapabilities};
@@ -78,7 +80,9 @@ use crate::source::text::SourceText;
 use lowering::lower_detached_script;
 use lowering::lower_unlinked_tree;
 
+pub(crate) mod ahead;
 mod arrow;
+pub(crate) mod cache;
 mod class;
 mod destructuring;
 mod function;
@@ -237,6 +241,68 @@ pub(crate) fn compile_script_source(
     lower_unlinked_tree(tree, debug_info)
 }
 
+/// The script `source`, from the [`cache`] if it is there.
+pub(crate) fn cached_script(
+    source: &[u8],
+    filename: &str,
+    debug_info: DebugInfoMode,
+    lazy: bool,
+) -> Result<Rc<UnlinkedFunction>, Error> {
+    let kept = lazy && debug_info == DebugInfoMode::Full;
+    if kept && let Some(script) = cache::script(source, filename) {
+        return Ok(script);
+    }
+    validate_source_length(source.len())?;
+    let source = SourceText::try_from_raw_bytes(source)?;
+    let name = JsString::try_from_utf8(filename)?;
+    let context = RootCompileContext::Script;
+    let tree = resolved_tree(&source, name, debug_info, context, lazy)?;
+    let shared = tree.lazy.clone();
+    let script = Rc::new(lower_unlinked_tree(tree, debug_info)?);
+    if kept {
+        let compiled = cache::Compiled::Script(Rc::clone(&script));
+        cache::keep(&source, filename, compiled, shared.as_ref());
+    }
+    Ok(script)
+}
+
+/// The module `source`, from the [`cache`] if it is there, or from the tree
+/// that was parsed [`ahead`].
+pub(crate) fn cached_module(
+    source: &[u8],
+    filename: &str,
+    debug_info: DebugInfoMode,
+    lazy: bool,
+) -> Result<Rc<UnlinkedModule>, Error> {
+    let kept = lazy && debug_info == DebugInfoMode::Full;
+    if kept && let Some(module) = cache::module(source, Some(filename)) {
+        return Ok(module);
+    }
+    let name = JsString::try_from_utf8(filename)?;
+    let parsed = if kept {
+        ahead::take(source, &name)
+    } else {
+        None
+    };
+    let (source, tree) = match parsed {
+        Some(tree) => ((*tree.source).clone(), tree),
+        None => {
+            validate_source_length(source.len())?;
+            let source = SourceText::try_from_raw_bytes(source)?;
+            let context = RootCompileContext::Module;
+            let tree = resolved_tree(&source, name, debug_info, context, lazy)?.into_owned();
+            (source, tree)
+        }
+    };
+    let shared = tree.lazy.clone();
+    let module = Rc::new(finish_unlinked_module_tree(tree, debug_info)?);
+    if kept {
+        let compiled = cache::Compiled::Module(Rc::clone(&module));
+        cache::keep(&source, filename, compiled, shared.as_ref());
+    }
+    Ok(module)
+}
+
 /// Compile one ECMAScript module into its runtime-independent module record.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn compile_unlinked_module_with_filename(
@@ -372,6 +438,21 @@ const DISPOSE_RECORD_LOCAL_NAME: &str = "<using>";
 const DISPOSE_VALUE_LOCAL_NAME: &str = "<using-value>";
 // The thrown value of a `catch` with a pattern parameter.
 const CATCH_VALUE_LOCAL_NAME: &str = "<catch-value>";
+
+thread_local! {
+    /// The programs of the literals compiled last. A literal inside a lazy
+    /// function is checked when it is skipped and again when it is compiled.
+    static REGEXPS: std::cell::RefCell<oxide_regexp::ProgramCache> =
+        const { std::cell::RefCell::new(oxide_regexp::ProgramCache::new()) };
+}
+
+/// Compiles a regular-expression literal.
+fn compile_regexp(
+    pattern: &[u16],
+    flags: &[u16],
+) -> Result<std::rc::Rc<oxide_regexp::CompiledRegExp>, oxide_regexp::CompileError> {
+    REGEXPS.with_borrow_mut(|programs| programs.compile(pattern, flags))
+}
 
 #[cfg(test)]
 mod tests;

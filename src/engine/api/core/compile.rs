@@ -12,7 +12,7 @@ use crate::engine::compiler::register::{
     LowerError, LoweredScript, eval_environment, lower_lazy_into, lower_script_into,
 };
 use crate::engine::compiler::{
-    EvalCompileContext, compile_eval_source, compile_script_source, validate_source_length,
+    EvalCompileContext, cached_module, cached_script, compile_eval_source, compile_script_source,
 };
 use crate::source::SourceText;
 
@@ -80,10 +80,8 @@ pub(crate) fn compile_script(
     debug_info: DebugInfoMode,
     lazy: bool,
 ) -> Result<LoweredScript, ScriptCompileError> {
-    let script = validate_source_length(source.len())
-        .and_then(|()| Ok(SourceText::try_from_raw_bytes(source)?))
-        .and_then(|source| compile_script_source(&source, filename, debug_info, lazy))
-        .map_err(ScriptCompileError::Front)?;
+    let script =
+        cached_script(source, filename, debug_info, lazy).map_err(ScriptCompileError::Front)?;
     lower_script_into(compiler, &script).map_err(ScriptCompileError::Lower)
 }
 
@@ -104,10 +102,10 @@ pub(crate) fn compile_for_core(
             .0
             .downcast_ref::<LazyFunction>()
             .ok_or_else(|| CompileError::new(oxide_core::ErrorKind::Internal, "not a stub"))?;
-        let tree = compile_lazy_function(lazy).map_err(|error| {
+        let function = compile_lazy_function(lazy).map_err(|error| {
             CompileError::new(core_error_kind(&error), error.message().to_owned())
         })?;
-        return lower_lazy_into(compiler, &tree, stub, lazy.initialized())
+        return lower_lazy_into(compiler, &function, stub, lazy.initialized())
             .map_err(|error| lower_compile_error(compiler, error));
     }
     let source = SourceText::try_from_utf16(request.source)
@@ -195,14 +193,8 @@ pub(crate) fn compile_module(
     source: &[u8],
     debug_info: DebugInfoMode,
 ) -> Result<(ModuleSource, oxide_core::CodeUnitId), ModuleCompileError> {
-    let failure = |kind: oxide_core::ErrorKind, message: String| {
-        ModuleCompileError::Core(CompileError::new(kind, message))
-    };
-    let module_name = crate::engine::value::JsString::try_from_utf8(name)
-        .map_err(|error| failure(oxide_core::ErrorKind::Internal, error.to_string()))?;
     let module =
-        crate::engine::compiler::compile_module_bytes(source, module_name, debug_info, true)
-            .map_err(ModuleCompileError::Front)?;
+        cached_module(source, name, debug_info, true).map_err(ModuleCompileError::Front)?;
     crate::engine::compiler::register::lower_module_tree_into(compiler, &module)
         .map_err(|error| ModuleCompileError::Core(lower_compile_error(compiler, error)))
 }

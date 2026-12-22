@@ -6,9 +6,10 @@
 //! a `RegExp` object's payload names its program, a collection marks the
 //! programs of the live objects (and their two atoms), and sweeps the rest.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use oxide_regexp::CompiledRegExp;
+use oxide_regexp::{CompiledRegExp, ProgramCache};
 
 use super::error::{self, ErrorKind};
 use super::{Cx, Throw};
@@ -30,7 +31,10 @@ pub struct RegExpRecord {
     pub flags: StringId,
 }
 
-type Program = Option<(RegExpRecord, CompiledRegExp)>;
+type Program = Option<(RegExpRecord, Rc<CompiledRegExp>)>;
+
+/// A program's own allocation: the program and its two counts.
+const SHARED_PROGRAM: usize = size_of::<CompiledRegExp>() + 2 * size_of::<usize>();
 
 impl Record for Program {
     fn vacant() -> Self {
@@ -39,7 +43,7 @@ impl Record for Program {
 
     fn extra_bytes(&self) -> usize {
         self.as_ref()
-            .map_or(0, |(_, program)| program.owned_bytes())
+            .map_or(0, |(_, program)| SHARED_PROGRAM + program.owned_bytes())
     }
 }
 
@@ -47,15 +51,22 @@ impl Record for Program {
 pub struct RegExpStore {
     programs: Arena<Program>,
     index: FxHashMap<(StringId, StringId), u32>,
+    /// Programs that may outlive their last object; bounded, so not charged.
+    recent: ProgramCache,
 }
 
 impl Heap {
+    /// Saves compiling `(pattern, flags)` again when it first runs.
+    pub fn keep_regexp(&mut self, pattern: &[u16], flags: &[u16], program: Rc<CompiledRegExp>) {
+        self.regexps.recent.insert(pattern, flags, program);
+    }
+
     /// The program's arrays, its arena slot and its key are a single
     /// installation. A collection may release both a slot and a bucket.
     fn insert_program(
         &mut self,
         record: RegExpRecord,
-        program: CompiledRegExp,
+        program: Rc<CompiledRegExp>,
         keep: &[Value],
     ) -> Result<u32, HeapError> {
         let owned = program.owned_bytes();
@@ -92,7 +103,7 @@ impl Heap {
 
 impl RegExpStore {
     #[track_caller]
-    fn entry(&self, index: u32) -> &(RegExpRecord, CompiledRegExp) {
+    fn entry(&self, index: u32) -> &(RegExpRecord, Rc<CompiledRegExp>) {
         self.programs
             .get(index)
             .as_ref()
@@ -234,7 +245,9 @@ pub(crate) fn set_program(
                 .units()
                 .collect()
         };
-        let program = oxide_regexp::compile(&units(source), &units(flags)).map_err(|err| {
+        let (source_units, flag_units) = (units(source), units(flags));
+        let recent = &mut cx.heap.regexps.recent;
+        let program = recent.compile(&source_units, &flag_units).map_err(|err| {
             error::throw(
                 cx,
                 ErrorKind::Syntax,
@@ -285,9 +298,9 @@ pub(crate) fn regexp_object_with(
             .heap
             .lookup_own(object, Names::key(names.last_index))
             .expect("lastIndex");
-        cx.realm
-            .regexp_instance_shape
-            .set(Some((cx.heap.shape_of(object), slot)));
+        let shape = cx.heap.shape_of(object);
+        cx.heap.regexp_shapes.push(shape);
+        cx.realm.regexp_instance_shape.set(Some((shape, slot)));
     }
     Ok(Value::object(object))
 }
@@ -304,7 +317,7 @@ mod tests {
             flags: id,
         };
         store.programs.alloc(
-            Some((record, program)),
+            Some((record, program.into())),
             &mut crate::heap::gc::Room::unbounded(),
         );
         store.bytes()
@@ -314,7 +327,8 @@ mod tests {
         let program =
             oxide_regexp::compile(&pattern.encode_utf16().collect::<Vec<_>>(), &[]).unwrap();
         assert!(program.group_names().is_none());
-        let inline_bytes = size_of::<Option<(super::RegExpRecord, oxide_regexp::CompiledRegExp)>>()
+        let inline_bytes = size_of::<super::Program>()
+            + super::SHARED_PROGRAM
             + core::mem::size_of_val(program.instructions());
         assert_eq!(
             program_bytes(program),
