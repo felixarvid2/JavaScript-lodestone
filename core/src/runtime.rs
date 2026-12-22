@@ -847,6 +847,12 @@ impl Runtime {
         !self.heap.async_waits.pending.is_empty()
     }
 
+    /// Whether a pending `Atomics.waitAsync` wait has a timeout, so that it
+    /// finishes even if nothing notifies it.
+    pub fn has_timed_async_waits(&self) -> bool {
+        self.heap.async_waits.pending.iter().any(|wait| wait.timed)
+    }
+
     /// Blocks until a pending `Atomics.waitAsync` wait is notified or times
     /// out, for `limit` at most, and settles what has finished. With no
     /// pending wait it returns at once.

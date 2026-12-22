@@ -540,6 +540,14 @@ fn drain_pending_jobs(runtime: &Runtime) -> bool {
     loop {
         match runtime.run_pending_job() {
             Ok(outcome) if outcome.executed() => {}
+            // Only a timeout can still happen: the shell has no other agent
+            // that would notify an `Atomics.waitAsync`.
+            Ok(_) if runtime.has_timed_async_waits().unwrap_or(false) => {
+                if let Err(error) = runtime.wait_for_async_waits(None) {
+                    report_runtime_error(&error);
+                    return false;
+                }
+            }
             Ok(_) => return true,
             Err(RuntimeError::Exception(exception)) => report_exception(runtime, &exception),
             Err(error) => {

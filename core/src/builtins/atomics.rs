@@ -346,6 +346,7 @@ pub(super) fn wait_async(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
                 cx.heap.async_waits.pending.push(AsyncWait {
                     id,
                     promise,
+                    timed: wait.timeout.is_some(),
                     _backing: backing,
                 });
                 Value::object(promise)

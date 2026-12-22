@@ -109,6 +109,8 @@ pub(crate) struct AsyncWaits {
 pub(crate) struct AsyncWait {
     pub(crate) id: u64,
     pub(crate) promise: ObjectId,
+    /// Whether it has a timeout.
+    pub(crate) timed: bool,
     /// Keeps the memory, whose address is in the wait's location, alive.
     pub(crate) _backing: Arc<SharedBytes>,
 }
