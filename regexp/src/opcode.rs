@@ -76,13 +76,13 @@ pub enum Instruction {
     /// currently emit one capture; the slice shape also accommodates duplicate
     /// named captures without changing the executor ABI later.
     BackReference {
-        captures: Box<[u8]>,
+        captures: Box<[u16]>,
         ignore_case: bool,
     },
     /// Compare a participating capture from right to left and leave the input
     /// position at the start of the matched text.
     BackwardBackReference {
-        captures: Box<[u8]>,
+        captures: Box<[u16]>,
         ignore_case: bool,
     },
     /// Enter a zero-width lookaround assertion. Body instructions encode their
@@ -107,15 +107,15 @@ pub enum Instruction {
     },
     Match,
     SaveStart {
-        capture: u8,
+        capture: u16,
     },
     SaveEnd {
-        capture: u8,
+        capture: u16,
     },
     /// Reset an inclusive capture range before a quantified subexpression.
     ResetCaptures {
-        from: u8,
-        to: u8,
+        from: u16,
+        to: u16,
     },
     SetRegister {
         register: u8,

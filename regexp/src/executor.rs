@@ -47,8 +47,8 @@ pub enum ProgramError {
     ZeroCaptures,
     ProgramCounter { pc: usize },
     BranchTarget { pc: usize, target: usize },
-    CaptureIndex { pc: usize, capture: u8 },
-    CaptureRange { pc: usize, from: u8, to: u8 },
+    CaptureIndex { pc: usize, capture: u16 },
+    CaptureRange { pc: usize, from: u16, to: u16 },
     EmptyBackReference { pc: usize },
     RegisterIndex { pc: usize, register: u8 },
     CounterRegisterExpected { pc: usize, register: u8 },
@@ -56,7 +56,7 @@ pub enum ProgramError {
     InvalidCharacter { pc: usize, value: u32 },
     InvalidCharacterRange { pc: usize, start: u32, end: u32 },
     AssertionStructure { pc: usize },
-    IncompleteCapture { capture: u8 },
+    IncompleteCapture { capture: u16 },
 }
 
 impl fmt::Display for ProgramError {
@@ -842,7 +842,7 @@ struct Scratch<'a> {
 impl<'a> Scratch<'a> {
     fn acquire(
         cache: &'a ScratchCache,
-        captures: u8,
+        captures: u16,
         registers: u8,
         position: usize,
     ) -> Result<Self, ExecError> {
@@ -872,7 +872,7 @@ impl AttemptState {
     }
 
     #[cfg(test)]
-    fn new(capture_count: u8, register_count: u8, position: usize) -> Result<Self, ExecError> {
+    fn new(capture_count: u16, register_count: u8, position: usize) -> Result<Self, ExecError> {
         let mut state = Self::default();
         state.prepare(capture_count, register_count, position)?;
         Ok(state)
@@ -880,7 +880,7 @@ impl AttemptState {
 
     fn prepare(
         &mut self,
-        capture_count: u8,
+        capture_count: u16,
         register_count: u8,
         position: usize,
     ) -> Result<(), ExecError> {
@@ -1173,7 +1173,7 @@ impl AttemptState {
                 (Some(start), Some(end)) if start <= end => Some(start..end),
                 _ => {
                     return Err(ProgramError::IncompleteCapture {
-                        capture: capture as u8,
+                        capture: capture as u16,
                     }
                     .into());
                 }
@@ -1651,7 +1651,7 @@ mod tests {
 
     fn program(
         flags: RegExpFlags,
-        capture_count: u8,
+        capture_count: u16,
         register_count: u8,
         instructions: Vec<Instruction>,
     ) -> CompiledRegExp {
