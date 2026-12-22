@@ -339,6 +339,7 @@ fn same_type(cx: &mut Cx<'_>, exemplar: ObjectId, length: u64) -> Result<ObjectI
 }
 
 fn get(cx: &mut Cx<'_>, object: ObjectId, index: usize) -> Result<Value, Throw> {
+    error::tick(cx)?;
     Ok(typed::get_element(cx, object, index as f64)?.unwrap_or(Value::UNDEFINED))
 }
 
@@ -385,8 +386,7 @@ fn construct(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
             };
             let mut values = Vec::new();
             while let Some(value) = iter::step(cx, &mut record)? {
-                root(cx, value);
-                values.push(value);
+                gather(cx, &mut values, value)?;
             }
             values
         }
@@ -394,6 +394,7 @@ fn construct(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
             let length = internal::length_of_array_like(cx, source)?;
             let object = allocate(cx, kind, prototype, length)?;
             for index in 0..length {
+                error::tick(cx)?;
                 let key = internal::number_key(cx, index as f64)?;
                 let value = internal::get_property(cx, source, key)?;
                 set(cx, object, index as usize, value)?;
@@ -406,6 +407,15 @@ fn construct(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
         set(cx, object, index, value)?;
     }
     Ok(Value::object(object))
+}
+
+/// Keeps one more value an iterator gave, rooted.
+fn gather(cx: &mut Cx<'_>, values: &mut Vec<Value>, value: Value) -> Result<(), Throw> {
+    error::tick(cx)?;
+    root(cx, value);
+    error::reserve(cx, values, 1, &[])?;
+    values.push(value);
+    Ok(())
 }
 
 /// A copy between BigInt and number content: QuickJS's element store into
@@ -455,6 +465,8 @@ fn copy_elements(
         let size = source_view.kind.size();
         let start = source_view.byte_offset + from * size;
         let dest = target_view.byte_offset + to * size;
+        cx.heap.vm.work(count * size);
+        error::scratch(cx, count * size, &[])?;
         let source = typed::buffer(cx.heap, source_buffer);
         // The original static bytes remain valid even if the destination
         // is another view of this same buffer and the write materializes it.
@@ -464,7 +476,8 @@ fn copy_elements(
         let bytes = source.to_vec(start, count * size);
         return typed::write(cx, target_buffer, dest, &bytes);
     }
-    let mut values = Vec::with_capacity(count);
+    let mut values = Vec::new();
+    error::reserve(cx, &mut values, count, &[])?;
     for index in 0..count {
         let value = get(cx, source, from + index)?;
         root(cx, value);
@@ -582,8 +595,7 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             let mut record = iter::from_method(cx, source, method)?;
             let mut values = Vec::new();
             while let Some(value) = iter::step(cx, &mut record)? {
-                root(cx, value);
-                values.push(value);
+                gather(cx, &mut values, value)?;
             }
             Some(values)
         }
@@ -611,6 +623,7 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let length = internal::length_of_array_like(cx, array_like)?;
     let target = create_from_constructor(cx, constructor, length)?;
     for index in 0..length {
+        error::tick(cx)?;
         let key = internal::number_key(cx, index as f64)?;
         let value = internal::get_property(cx, array_like, key)?;
         let value = map(cx, value, index as usize)?;
@@ -868,9 +881,14 @@ pub(super) fn fill(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if first >= last {
         return Ok(Value::object(object));
     }
-    let store = typed::writable(cx, buffer)?;
-    for index in first..last {
-        store.write(view.byte_offset + index * size, &bytes[..size]);
+    /// Elements written between two polls.
+    const CHUNK: usize = 1 << 16;
+    for start in (first..last).step_by(CHUNK) {
+        error::tick_n(cx, CHUNK >> 6)?;
+        let store = typed::writable(cx, buffer)?;
+        for index in start..last.min(start + CHUNK) {
+            store.write(view.byte_offset + index * size, &bytes[..size]);
+        }
     }
     Ok(Value::object(object))
 }
@@ -890,6 +908,7 @@ pub(super) fn filter(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             &[value, Value::number(index as f64), Value::object(object)],
         )?;
         if ops::to_boolean(cx.heap, selected) {
+            error::reserve(cx, &mut kept, 1, &[])?;
             kept.push(value);
         }
     }
@@ -929,6 +948,7 @@ fn search(cx: &mut Cx<'_>, site: CallSite, mode: u8) -> Result<Value, Throw> {
         };
         let mut index = start;
         while index >= 0.0 {
+            error::tick(cx)?;
             if let Some(value) = typed::get_element(cx, object, index)?
                 && ops::strict_eq(cx.heap, value, target)
             {
@@ -948,6 +968,7 @@ fn search(cx: &mut Cx<'_>, site: CallSite, mode: u8) -> Result<Value, Throw> {
         (length as f64 + relative).max(0.0)
     };
     while index < length as f64 {
+        error::tick(cx)?;
         let value = typed::get_element(cx, object, index)?;
         let found = match value {
             Some(value) if mode == 0 => internal::same_value_zero(cx, value, target),
@@ -985,7 +1006,7 @@ pub(super) fn join(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         vec![u16::from(b',')]
     } else {
         let separator = super::to_string_id(cx, separator)?;
-        ops::units(cx.heap, separator)
+        ops::try_units(cx, separator)?
     };
     super::array::join_with(cx, object, length as u64, &separator)
 }
@@ -1061,6 +1082,8 @@ pub(super) fn reverse(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if length < 2 {
         return Ok(Value::object(object));
     }
+    // Not polled: half a reversal is not a state to leave behind.
+    cx.heap.vm.work(length);
     let store = typed::writable(cx, buffer)?;
     let (mut low, mut high) = (0, length);
     let mut a = [0u8; 8];
@@ -1118,6 +1141,7 @@ pub(super) fn set_method(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
         return Err(error::range_error(cx, "invalid array length"));
     }
     for index in 0..source_length {
+        error::tick(cx)?;
         let key = internal::number_key(cx, index as f64)?;
         let value = internal::get_property(cx, source, key)?;
         typed::set_element(cx, target, offset + index as f64, value)?;
@@ -1168,13 +1192,17 @@ fn sorted(
     length: usize,
     comparator: Value,
 ) -> Result<Vec<Value>, Throw> {
-    let mut values = Vec::with_capacity(length);
+    let mut values = Vec::new();
+    // The sort keeps a second copy to merge into.
+    error::scratch(cx, length.saturating_mul(3 * size_of::<Value>()), &[])?;
+    error::reserve(cx, &mut values, length, &[])?;
     for index in 0..length {
         let value = get(cx, object, index)?;
         root(cx, value);
         values.push(value);
     }
     super::array::merge_sort_by(cx, &mut values, |cx, x, y| {
+        error::tick(cx)?;
         if comparator.is_undefined() {
             return Ok(default_compare(cx, x, y));
         }
@@ -1292,6 +1320,7 @@ pub(super) fn to_locale_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
         .property_key_pinned("toLocaleString")
         .map_err(|error| error::heap_error(cx, error))?;
     for index in 0..length {
+        error::reserve(cx, &mut joined, 1, &[])?;
         if index > 0 {
             joined.push(u16::from(b','));
         }
@@ -1301,7 +1330,8 @@ pub(super) fn to_locale_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
         }
         let text = internal::invoke(cx, value, key, &[])?;
         let text = ops::to_string(cx, text)?;
-        joined.extend(ops::units(cx.heap, text.as_string().unwrap()));
+        let text = text.as_string().unwrap();
+        super::string::append(cx, &mut joined, text)?;
     }
     super::string_units(cx, &joined)
 }
@@ -1323,9 +1353,13 @@ fn this_uint8(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
     }
 }
 
-fn bytes_of(cx: &Cx<'_>, object: ObjectId, length: usize) -> Vec<u8> {
+/// A copy of a view's bytes, to be turned into a text of up to twice as
+/// many units.
+fn bytes_of(cx: &mut Cx<'_>, object: ObjectId, length: usize) -> Result<Vec<u8>, Throw> {
+    error::scratch(cx, length.saturating_mul(4), &[Value::object(object)])?;
+    cx.heap.vm.work(length.saturating_mul(4));
     let (view, buffer) = typed::view(cx.heap, object);
-    typed::buffer(cx.heap, buffer).to_vec(view.byte_offset, length)
+    Ok(typed::buffer(cx.heap, buffer).to_vec(view.byte_offset, length))
 }
 
 /// A string option of `options` (`alphabet`, `lastChunkHandling`).
@@ -1378,7 +1412,7 @@ fn last_chunk(cx: &mut Cx<'_>, options: Value) -> Result<super::base64::LastChun
 
 fn string_argument(cx: &mut Cx<'_>, value: Value) -> Result<Vec<u16>, Throw> {
     match value.as_string() {
-        Some(string) => Ok(ops::units(cx.heap, string)),
+        Some(string) => ops::try_units(cx, string),
         None => Err(error::type_error(cx, "expected string")),
     }
 }
@@ -1485,7 +1519,7 @@ pub(super) fn to_base64(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     let Some(length) = typed::length(cx.heap, object) else {
         return Err(error::type_error(cx, OUT_OF_BOUNDS));
     };
-    let bytes = bytes_of(cx, object, length);
+    let bytes = bytes_of(cx, object, length)?;
     let text = super::base64::encode_base64(&bytes, url, omit);
     super::string_text(cx, &text)
 }
@@ -1495,10 +1529,12 @@ pub(super) fn to_hex(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let Some(length) = typed::length(cx.heap, object) else {
         return Err(error::type_error(cx, OUT_OF_BOUNDS));
     };
-    let bytes = bytes_of(cx, object, length);
+    let bytes = bytes_of(cx, object, length)?;
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        text.push_str(&format!("{byte:02x}"));
+        for digit in [byte >> 4, byte & 15] {
+            text.push(char::from(b"0123456789abcdef"[usize::from(digit)]));
+        }
     }
     super::string_text(cx, &text)
 }
