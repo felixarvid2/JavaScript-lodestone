@@ -1376,7 +1376,14 @@ impl Heap {
     /// a copy per use. `None` for a two-byte string.
     pub fn share_latin1(&mut self, id: StringId) -> Option<Rc<[u8]>> {
         self.string(id);
-        self.strings.get_mut(id.0).share_latin1()
+        let record = self.strings.get_mut(id.0);
+        let (own, rope) = (record.arena_bytes(), record.flattened_rope_bytes());
+        let shared = record.share_latin1();
+        let (own_after, rope_after) = (record.arena_bytes(), record.flattened_rope_bytes());
+        self.strings.adjust_extra(own, own_after);
+        self.rope_bytes
+            .set(self.rope_bytes.get() - rope + rope_after);
+        shared
     }
 
     /// The length of `id` without flattening it.
@@ -1413,7 +1420,8 @@ impl Heap {
                     (None, None) => unreachable!("a string with neither units nor halves"),
                 }
             }
-            StringRepr::OneByte(bytes.into())
+            // As many bytes as the text has, so that the count kept for ropes stays right.
+            StringRepr::OneByte(string::Latin1::Owned(bytes.into()))
         } else {
             let mut units = Vec::with_capacity(record.len());
             while let Some(id) = stack.pop() {
@@ -1630,8 +1638,29 @@ impl Heap {
             self.retain_atom(string);
             return Ok(string);
         }
-        let repr = record.repr().clone();
-        self.intern_repr(repr)
+        let hash = record.hash();
+        let known = match record.repr() {
+            StringRepr::OneByte(bytes) => self.atoms.find_one_byte(&self.strings, bytes, hash),
+            repr => self.atoms.find(&self.strings, repr, hash),
+        };
+        if let Some(id) = known {
+            self.retain_atom(id);
+            return Ok(id);
+        }
+        // The string becomes the atom itself, where nothing has to be admitted for it first. A
+        // flattened rope is counted apart and stays what it is.
+        if self.gc.limits.max_bytes == usize::MAX && !record.born_rope {
+            let array_index = record.repr().array_index().unwrap_or(NONE);
+            if self.atoms.adopt(hash, string).is_ok() {
+                let record = self.strings.get_mut(string.0);
+                record.is_atom = true;
+                record.array_index = array_index;
+                self.retain_atom(string);
+                return Ok(string);
+            }
+        }
+        let repr = self.string(string).repr().clone();
+        self.insert_atom(repr, hash)
     }
 
     fn key_for_repr(&mut self, repr: StringRepr) -> Result<PropertyKey, HeapError> {
@@ -1639,6 +1668,20 @@ impl Heap {
             return Ok(key);
         }
         Ok(PropertyKey::atom(self.intern_repr(repr)?))
+    }
+
+    /// The property key `string` spells.
+    pub fn property_key_string(&mut self, string: StringId) -> Result<PropertyKey, HeapError> {
+        let record = self.string(string);
+        let index = if record.is_atom {
+            (record.array_index != NONE).then_some(record.array_index)
+        } else {
+            record.repr().array_index()
+        };
+        if let Some(key) = index.and_then(PropertyKey::index) {
+            return Ok(key);
+        }
+        Ok(PropertyKey::atom(self.intern_string(string)?))
     }
 
     /// The property key spelled by `text`: an immediate index for a canonical

@@ -44,6 +44,7 @@ mod species;
 mod string;
 mod symbol;
 pub(crate) mod test262;
+mod text_search;
 mod typed_array;
 mod uri;
 
