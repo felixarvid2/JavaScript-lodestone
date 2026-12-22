@@ -20,6 +20,8 @@ pub(in crate::engine::compiler) struct FunctionParseContext {
     /// an outer operation. Parentheses deliberately preserve this marker.
     pub(in crate::engine::compiler) last_optional_chain: Option<FinalizedOptionalChain>,
     pub(in crate::engine::compiler) break_controls: Vec<BreakControlContext>,
+    /// Labels of a chain such as `a: b:` that wait for their statement.
+    pub(in crate::engine::compiler) pending_labels: Vec<String>,
     pub(in crate::engine::compiler) stack_depth: usize,
     pub(in crate::engine::compiler) current_scope: ScopeId,
     /// YieldExpression is disabled while generator formal initializers parse
@@ -34,6 +36,7 @@ impl FunctionParseContext {
             last_identifier_reference: None,
             last_optional_chain: None,
             break_controls: Vec::new(),
+            pending_labels: Vec::new(),
             stack_depth: 0,
             current_scope: body_scope,
             in_function_body: false,
@@ -223,7 +226,8 @@ pub(in crate::engine::compiler) enum BreakControlKind {
 #[derive(Debug)]
 pub(in crate::engine::compiler) struct BreakControlContext {
     pub(in crate::engine::compiler) kind: BreakControlKind,
-    pub(in crate::engine::compiler) label_name: Option<String>,
+    /// Every label of the statement's label set (`a: b: for`).
+    pub(in crate::engine::compiler) labels: Vec<String>,
     /// Parser scope active when QuickJS pushes this `BlockEnv`. Abrupt jumps
     /// leave descendant lexical scopes, but keep the matched control's own
     /// scope active until its shared tail runs.
