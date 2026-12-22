@@ -1065,7 +1065,12 @@ pub(super) fn call_from_rust(
                 return Err(error::stack_overflow(cx));
             }
             let result = match enter(cx, &unit, frame) {
-                Ok(()) => run(cx),
+                Ok(()) => {
+                    // A stub replaces itself on its first instruction:
+                    // only the loop may hold the unit it runs.
+                    drop(unit);
+                    run(cx)
+                }
                 Err(throw) => entry_failed(cx, &unit, throw, false),
             };
             cx.heap.vm.leave_native();
@@ -1240,6 +1245,8 @@ pub(super) fn construct_from_rust(
             }
             let result = enter(cx, &unit, frame).and_then(|()| {
                 write_new_target(cx, base, &unit, new_target);
+                // As in `call_from_rust`.
+                drop(unit);
                 run(cx)
             });
             cx.heap.vm.leave_native();
@@ -3953,6 +3960,26 @@ enum Returned {
 #[cold]
 #[inline(never)]
 fn enter_compiled(cx: &mut Cx<'_>, frame: &Frame, stub: &CodeUnit) -> Result<Returned, Throw> {
+    // Nothing names a dynamic stub once its function's record and the frame
+    // have switched, but the loop still runs it until this returns, and
+    // entering the compiled unit can allocate (an interrupt's error).
+    let pins = cx.heap.code.pin_mark();
+    if frame.unit.is_dynamic() {
+        cx.heap
+            .code
+            .pin(frame.unit)
+            .map_err(|err| error::heap_error(cx, err))?;
+    }
+    let result = enter_compiled_pinned(cx, frame, stub);
+    cx.heap.code.unpin(pins);
+    result
+}
+
+fn enter_compiled_pinned(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    stub: &CodeUnit,
+) -> Result<Returned, Throw> {
     let (base, argc) = (frame.base as usize, frame.argc as usize);
     super::compile::compile_stub(cx, frame.bytecode, stub, frame.unit.is_dynamic())?;
     let id = cx.heap.bytecode_unit(frame.bytecode);

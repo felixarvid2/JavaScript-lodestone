@@ -119,6 +119,13 @@ impl DynamicUnits {
         self.slots.used_bytes() + self.len() * COUNTERS
     }
 
+    /// Pins the live unit `id` until [`Self::unpin`] of an earlier mark.
+    pub(crate) fn pin(&mut self, id: CodeUnitId) -> Result<(), HeapError> {
+        self.reserve_pin()?;
+        self.pinned.push(id.0 & !DYNAMIC);
+        Ok(())
+    }
+
     /// The position a compilation's pins start at.
     pub(crate) fn pin_mark(&self) -> usize {
         self.pinned.len()

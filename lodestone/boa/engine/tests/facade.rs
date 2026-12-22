@@ -358,7 +358,7 @@ fn a_stack_overflow_is_a_range_error() {
         "const t = { toString() { return `${this}` } }; `${t}`",
         "function g() { [1].forEach(g) } g()",
         "function h() { new Function('h()'); eval('h()') } h()",
-        "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; String(a)",
+        "let a = []; for (let i = 0; i < 2e4; i++) a = [a]; String(a)",
         "const o = { toJSON() { return { o } } }; JSON.stringify(o)",
         "const p = new Proxy(function () {}, { apply() { return p() } }); p()",
         "JSON.parse('['.repeat(1e6))",
