@@ -11,6 +11,7 @@ pub mod atom;
 pub mod bigint;
 pub mod buffer;
 pub mod code;
+pub(crate) mod compiled;
 pub mod gc;
 pub(crate) mod growth;
 pub mod handle;
@@ -175,6 +176,8 @@ pub struct Heap {
     held_atoms: Vec<StringId>,
     /// The code units compiled at run time.
     pub(crate) code: code::DynamicUnits,
+    /// Recent `eval` and `Function` code, to run again. Roots.
+    pub(crate) compiled: compiled::Compiled,
     /// The regular-expression programs, by `RegExp` object payload.
     pub(crate) regexps: crate::vm::regexp::RegExpStore,
     /// Transition-tree roots by `(prototype index or NONE, kind)`. Weak.
@@ -283,6 +286,7 @@ impl Heap {
             pinned_atoms: Vec::new(),
             held_atoms: Vec::new(),
             code: code::DynamicUnits::default(),
+            compiled: Default::default(),
             regexps: Default::default(),
             shape_roots: FxHashMap::default(),
             last_root: None,

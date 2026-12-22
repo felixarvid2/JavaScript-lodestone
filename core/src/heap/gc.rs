@@ -419,6 +419,7 @@ impl Heap {
     pub fn collect(&mut self) {
         let start = crate::clock::Stopwatch::start(self.gc.clock);
         let before = self.used_bytes();
+        self.compiled.age();
         self.mark_from_roots();
         self.process_weak();
         self.prune_caches();
@@ -568,6 +569,7 @@ impl Heap {
                 .map(|rejection| rejection.promise),
         );
         stack.extend_from_slice(&self.modules);
+        stack.extend(self.compiled.roots());
         self.drain::<false>(&mut stack);
         // Ephemerons: a weak map's value is live once its key is. Each weak
         // map is scanned once: a live key's value is pushed, an unmarked

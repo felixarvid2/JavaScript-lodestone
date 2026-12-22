@@ -1486,6 +1486,21 @@ fn closure_function(
     Ok(function)
 }
 
+/// Another closure, over nothing, of the bytecode `function` is one of. It
+/// is the caller's to root.
+pub(crate) fn closure_again(cx: &mut Cx<'_>, function: ObjectId) -> Result<ObjectId, Throw> {
+    let bytecode = cx
+        .heap
+        .function_bytecode(function)
+        .expect("a bytecode function");
+    let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(Value::object(function));
+    let closure = closure_function(cx, bytecode, &unit, None);
+    cx.heap.roots().truncate(mark);
+    closure
+}
+
 /// Gives a pending closure the values of its `length`, `name` and
 /// `prototype` (a new object, unless `prototype` supplies the value a write
 /// stores) and the closure shape of its kind. No JavaScript runs, so the
