@@ -5,10 +5,11 @@
 //! arena. Collection happens only at an allocation safepoint
 //! ([`Heap::safepoint`]) or on an explicit [`Heap::collect`].
 
-use alloc::{vec, vec::Vec};
+use alloc::{rc::Rc, vec, vec::Vec};
 use core::mem;
 use core::time::Duration;
 
+use super::handle::HandleTable;
 use super::hash::FxHashMap;
 use super::object::{InternalTag, NONE, ObjectKind};
 use super::{Heap, HeapError, Need};
@@ -77,92 +78,27 @@ impl RootStack {
     }
 }
 
-/// An embedder-held value, released explicitly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Handle(u32);
-
-#[derive(Default)]
-pub struct Handles {
-    slots: Vec<Value>,
-    free: Vec<u32>,
-}
-
-impl Handles {
-    pub fn create(&mut self, value: Value) -> Handle {
-        debug_assert!(!value.is_empty(), "EMPTY marks a released handle");
-        if let Some(index) = self.free.pop() {
-            self.slots[index as usize] = value;
-            return Handle(index);
-        }
-        self.slots.push(value);
-        Handle(self.slots.len() as u32 - 1)
-    }
-
-    #[track_caller]
-    pub fn get(&self, handle: Handle) -> Value {
-        let value = self.slots[handle.0 as usize];
-        debug_assert!(!value.is_empty(), "released handle");
-        value
-    }
-
-    pub fn set(&mut self, handle: Handle, value: Value) {
-        debug_assert!(!self.slots[handle.0 as usize].is_empty(), "released handle");
-        self.slots[handle.0 as usize] = value;
-    }
-
-    pub fn release(&mut self, handle: Handle) {
-        let slot = &mut self.slots[handle.0 as usize];
-        assert!(!slot.is_empty(), "handle released twice");
-        *slot = Value::EMPTY;
-        self.free.push(handle.0);
-    }
-
-    pub fn live_count(&self) -> usize {
-        self.slots.len() - self.free.len()
-    }
-
-    pub fn values(&self) -> impl Iterator<Item = Value> + '_ {
-        self.slots.iter().copied().filter(|value| !value.is_empty())
-    }
-
-    /// Every slot; a released one is `EMPTY`.
-    pub(super) fn slots(&self) -> &[Value] {
-        &self.slots
-    }
-
-    pub(super) fn slot_count(&self) -> usize {
-        self.slots.len()
-    }
-
-    pub(super) fn clear_slot(&mut self, slot: usize) {
-        self.slots[slot] = Value::UNDEFINED;
-    }
-}
-
-impl Handle {
-    pub(super) const fn slot(self) -> usize {
-        self.0 as usize
-    }
-}
-
 /// The root set owned by the heap, so that a safepoint inside `Heap::alloc_*`
 /// sees every root without extra parameters.
 #[derive(Default)]
 pub struct Roots {
     pub stack: RootStack,
-    pub handles: Handles,
+    pub handles: Rc<HandleTable>,
     /// Runtime roots: the realm's global object and intrinsics, and from later
     /// phases the job queue and module registry.
     pub fixed: Vec<Value>,
 }
 
+impl Drop for Roots {
+    fn drop(&mut self) {
+        self.handles.close();
+    }
+}
+
 impl Roots {
     pub(super) fn storage_bytes(&self) -> usize {
         use super::report::storage;
-        storage(&self.stack.values)
-            + storage(&self.handles.slots)
-            + storage(&self.handles.free)
-            + storage(&self.fixed)
+        storage(&self.stack.values) + self.handles.storage_bytes() + storage(&self.fixed)
     }
 }
 

@@ -179,10 +179,10 @@ impl Context {
         {
             let view = entry.view();
             for (_, value) in &exports {
-                if let Value::Object(ObjectRef { slot })
-                | Value::Symbol(super::value::SymbolRef { slot }) = value
+                if let Value::Object(ObjectRef { root })
+                | Value::Symbol(super::value::SymbolRef { root }) = value
                 {
-                    view.own(slot)?;
+                    view.own(root)?;
                 }
             }
         }

@@ -759,7 +759,7 @@ fn handles_a_host_function_drops_are_released_after_each_call() {
     context
         .define_function(&global, "touch", 1, move |scope: &mut Scope<'_>| {
             let argument = scope.arg(0);
-            let live = scope.core.heap().handles_ref().live_count();
+            let live = scope.core.heap().handles().live_count();
             seen.set(seen.get().max(live));
             drop(argument);
             Ok(Value::Undefined)

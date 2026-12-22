@@ -11,7 +11,7 @@ use super::compile::{
     ModuleCompileError, compile_module, front_compile_error, normalize_module_name,
 };
 use super::function::{FunctionOptions, HostFunction, host_body};
-use super::runtime::{Preloaded, Shared, current, slot};
+use super::runtime::{Preloaded, Shared, current};
 use super::value::{CallableRef, ObjectRef, SymbolRef, Value};
 use crate::engine::api::error::NativeErrorKind;
 use crate::engine::code::module::{ModuleImportAttribute, ModuleImportAttributes};
@@ -94,10 +94,10 @@ impl ModuleScope<'_> {
         use oxide_core::value::Kind;
         match value.kind() {
             Kind::Object => Value::Object(ObjectRef {
-                slot: slot(self.shared, self.compiler.hold(value), value),
+                root: self.compiler.root(value),
             }),
             Kind::Symbol => Value::Symbol(SymbolRef {
-                slot: slot(self.shared, self.compiler.hold(value), value),
+                root: self.compiler.root(value),
             }),
             Kind::String => {
                 let units: Vec<u16> = self
@@ -241,10 +241,10 @@ impl ModuleScope<'_> {
             Value::Symbol(symbol) => symbol.core_value(),
             Value::Object(object) => object.core_value(),
         };
-        // A temporary handle, released by the next entry.
+        // Held until the next entry.
         if lowered.is_heap() {
-            let handle = self.compiler.hold(lowered);
-            self.shared.release(handle);
+            let root = self.compiler.root(lowered);
+            self.shared.temporaries.borrow_mut().push(root);
         }
         lowered
     }

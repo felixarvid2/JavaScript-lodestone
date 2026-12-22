@@ -121,10 +121,9 @@ impl<'a> Compiler<'a> {
         crate::embed::host_object(self.heap, prototype, data)
     }
 
-    /// Holds `value` for the embedder until released (the heap's handle
-    /// table).
-    pub fn hold(&mut self, value: Value) -> crate::Handle {
-        self.heap.handles().create(value)
+    /// Holds `value` as long as the result lives.
+    pub fn root(&self, value: Value) -> crate::Rooted {
+        self.heap.handles().root(value)
     }
 
     /// A new error object of `kind` with `message` and an empty `stack`: an

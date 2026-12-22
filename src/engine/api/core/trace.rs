@@ -6,11 +6,10 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Deref;
 use std::rc::{Rc, Weak};
 
-use oxide_core::ObjectId;
 use oxide_core::heap::host::HostTracer;
+use oxide_core::{HandleTable, ObjectId};
 
-use super::runtime::Shared;
-use super::value::{CallableRef, ObjectRef, Slot, SymbolRef, Value};
+use super::value::{CallableRef, ObjectRef, SymbolRef, Value};
 
 /// A Rust value that names the JavaScript values it owns.
 ///
@@ -41,21 +40,6 @@ impl Tracer<'_, '_> {
     pub fn visit(&mut self, owned: &(impl Trace + ?Sized)) {
         owned.trace(self);
     }
-
-    fn slot(&mut self, slot: &Rc<Slot>) {
-        if self.is_own(&slot.shared) {
-            self.0.handle(slot.handle, Rc::strong_count(slot));
-        }
-    }
-
-    fn is_own(&self, shared: &Weak<Shared>) -> bool {
-        embedder(shared.as_ptr()) == self.0.embedder()
-    }
-}
-
-/// The number the core knows a runtime by.
-pub(crate) fn embedder(shared: *const Shared) -> usize {
-    shared.addr()
 }
 
 pub(crate) fn trace_datum<T: Trace + 'static>(
@@ -73,7 +57,7 @@ pub struct Traced<T> {
     pub(crate) data: Rc<T>,
     /// The object that holds the datum in the heap.
     pub(crate) object: ObjectId,
-    pub(crate) shared: Weak<Shared>,
+    pub(crate) handles: Rc<HandleTable>,
 }
 
 impl<T> Traced<T> {
@@ -85,7 +69,7 @@ impl<T> Traced<T> {
         WeakTraced {
             data: Rc::downgrade(&self.data),
             object: self.object,
-            shared: self.shared.clone(),
+            handles: Rc::clone(&self.handles),
         }
     }
 }
@@ -95,7 +79,7 @@ impl<T> Clone for Traced<T> {
         Traced {
             data: Rc::clone(&self.data),
             object: self.object,
-            shared: self.shared.clone(),
+            handles: Rc::clone(&self.handles),
         }
     }
 }
@@ -118,7 +102,7 @@ impl<T: std::fmt::Debug> std::fmt::Debug for Traced<T> {
 pub struct WeakTraced<T> {
     data: Weak<T>,
     object: ObjectId,
-    shared: Weak<Shared>,
+    handles: Rc<HandleTable>,
 }
 
 impl<T> WeakTraced<T> {
@@ -127,7 +111,7 @@ impl<T> WeakTraced<T> {
         Some(Traced {
             data: self.data.upgrade()?,
             object: self.object,
-            shared: self.shared.clone(),
+            handles: Rc::clone(&self.handles),
         })
     }
 }
@@ -137,14 +121,14 @@ impl<T> Clone for WeakTraced<T> {
         WeakTraced {
             data: self.data.clone(),
             object: self.object,
-            shared: self.shared.clone(),
+            handles: Rc::clone(&self.handles),
         }
     }
 }
 
 impl<T> Trace for Traced<T> {
     fn trace(&self, tracer: &mut Tracer<'_, '_>) {
-        if tracer.is_own(&self.shared) {
+        if Rc::ptr_eq(&self.handles, tracer.0.handles()) {
             tracer.0.datum(self.object);
         }
     }
@@ -152,13 +136,13 @@ impl<T> Trace for Traced<T> {
 
 impl Trace for ObjectRef {
     fn trace(&self, tracer: &mut Tracer<'_, '_>) {
-        tracer.slot(&self.slot);
+        tracer.0.rooted(&self.root);
     }
 }
 
 impl Trace for SymbolRef {
     fn trace(&self, tracer: &mut Tracer<'_, '_>) {
-        tracer.slot(&self.slot);
+        tracer.0.rooted(&self.root);
     }
 }
 

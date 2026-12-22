@@ -6,7 +6,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use oxide_core::heap::string::StringRepr;
-use oxide_core::{Intrinsic, NativeCx, RootMark};
+use oxide_core::{Intrinsic, NativeCx, RootMark, Rooted};
 
 use super::RuntimeError;
 use super::buffer::{TypedArrayKind, TypedArrayView};
@@ -18,9 +18,9 @@ use super::property::{
     AccessorValue, CompleteOrdinaryPropertyDescriptor, DescriptorField, Key,
     OrdinaryPropertyDescriptor, PropertyKey, WellKnownSymbol,
 };
-use super::runtime::{Preloaded, PromiseSnapshot, PromiseState, Shared, slot};
+use super::runtime::{Preloaded, PromiseSnapshot, PromiseState, Shared};
 use super::trace::{Trace, Traced, trace_datum};
-use super::value::{CallableRef, ObjectRef, Slot, SymbolRef, Value};
+use super::value::{CallableRef, ObjectRef, SymbolRef, Value};
 use crate::engine::api::error::{Error, NativeErrorKind};
 use crate::engine::compiler::CompileOptions;
 use crate::engine::value::JsString;
@@ -77,10 +77,10 @@ impl View<'_> {
                 )
             }
             Kind::Symbol => Value::Symbol(SymbolRef {
-                slot: slot(self.shared, self.core.hold(value), value),
+                root: self.core.root(value),
             }),
             Kind::Object => Value::Object(ObjectRef {
-                slot: slot(self.shared, self.core.hold(value), value),
+                root: self.core.root(value),
             }),
             _ => Value::Undefined,
         })
@@ -89,7 +89,7 @@ impl View<'_> {
     pub(crate) fn lift_object(&mut self, object: oxide_core::ObjectId) -> ObjectRef {
         let value = oxide_core::Value::object(object);
         ObjectRef {
-            slot: slot(self.shared, self.core.hold(value), value),
+            root: self.core.root(value),
         }
     }
 
@@ -125,8 +125,8 @@ impl View<'_> {
                 self.temp(value);
                 value
             }
-            Value::Symbol(symbol) => self.own(symbol.slot.as_ref())?,
-            Value::Object(object) => self.own(object.slot.as_ref())?,
+            Value::Symbol(symbol) => self.own(&symbol.root)?,
+            Value::Object(object) => self.own(&object.root)?,
         };
         Ok(lowered)
     }
@@ -136,10 +136,10 @@ impl View<'_> {
     }
 
     /// The value a handle of this runtime holds.
-    pub(crate) fn own(&self, slot: &Slot) -> JsResult<oxide_core::Value> {
-        if slot.of(self.shared) {
-            Ok(slot.value)
-        } else if slot.shared.strong_count() == 0 {
+    pub(crate) fn own(&self, root: &Rooted) -> JsResult<oxide_core::Value> {
+        if root.belongs_to(self.core.heap().handles()) {
+            Ok(root.value())
+        } else if root.is_orphan() {
             Err(RuntimeError::Invariant("a value of a dropped runtime"))
         } else {
             Err(RuntimeError::Invariant("a value of another runtime"))
@@ -147,7 +147,7 @@ impl View<'_> {
     }
 
     pub(crate) fn object(&self, object: &ObjectRef) -> JsResult<oxide_core::ObjectId> {
-        self.own(&object.slot)?
+        self.own(&object.root)?
             .as_object()
             .ok_or(RuntimeError::Invariant("an object reference"))
     }
@@ -178,7 +178,7 @@ impl View<'_> {
             }
             // The symbol's handle roots it.
             Key::Symbol(symbol) => {
-                let value = self.own(&symbol.slot)?;
+                let value = self.own(&symbol.root)?;
                 return self
                     .core
                     .key_from_symbol(value)
@@ -253,7 +253,7 @@ impl View<'_> {
                 Ok(Some(oxide_core::Value::UNDEFINED))
             }
             DescriptorField::Present(AccessorValue::Callable(function)) => {
-                view.own(&function.0.slot).map(Some)
+                view.own(&function.0.root).map(Some)
             }
         };
         Ok(oxide_core::PropertyDescriptor {
@@ -743,7 +743,7 @@ impl View<'_> {
     }
 
     pub(crate) fn as_callable(&mut self, object: &ObjectRef) -> JsResult<Option<CallableRef>> {
-        let value = self.own(&object.slot)?;
+        let value = self.own(&object.root)?;
         Ok(self
             .core
             .is_callable(value)
@@ -751,18 +751,18 @@ impl View<'_> {
     }
 
     pub(crate) fn is_constructor(&mut self, object: &ObjectRef) -> JsResult<bool> {
-        let value = self.own(&object.slot)?;
+        let value = self.own(&object.root)?;
         Ok(self.core.is_constructor(value))
     }
 
     pub(crate) fn is_array_object(&mut self, object: &ObjectRef) -> JsResult<bool> {
-        let value = self.own(&object.slot)?;
+        let value = self.own(&object.root)?;
         let result = self.core.is_array(value);
         self.complete_with(result)
     }
 
     pub(crate) fn is_error_object(&mut self, object: &ObjectRef) -> JsResult<bool> {
-        let value = self.own(&object.slot)?;
+        let value = self.own(&object.root)?;
         Ok(self.core.is_error(value))
     }
 
@@ -818,7 +818,7 @@ impl View<'_> {
     }
 
     pub(crate) fn symbol_description(&mut self, symbol: &SymbolRef) -> JsResult<Option<JsString>> {
-        let value = self.own(&symbol.slot)?;
+        let value = self.own(&symbol.root)?;
         self.core
             .symbol_description(value)
             .map(JsString::try_from_utf16)
@@ -1154,7 +1154,7 @@ impl View<'_> {
         Ok(Traced {
             data,
             object,
-            shared: Rc::downgrade(self.shared),
+            handles: Rc::clone(self.core.heap().handles()),
         })
     }
 
@@ -1170,7 +1170,7 @@ impl View<'_> {
             .map(|data| Traced {
                 data,
                 object: id,
-                shared: Rc::downgrade(self.shared),
+                handles: Rc::clone(self.core.heap().handles()),
             }))
     }
 }

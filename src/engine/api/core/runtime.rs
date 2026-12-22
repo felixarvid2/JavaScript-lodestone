@@ -10,9 +10,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oxide_core::Handle;
+use oxide_core::HandleTable;
 use oxide_core::vm::module::ModuleTables;
-use oxide_core::{MemoryReport, NativeCx, RuntimeConfig, RuntimeOptions};
+use oxide_core::{MemoryReport, Rooted, RuntimeConfig, RuntimeOptions};
 
 use super::RuntimeError;
 use super::context::Context;
@@ -22,7 +22,7 @@ use super::ops::View;
 use super::property::{
     CompleteOrdinaryPropertyDescriptor, OrdinaryPropertyDescriptor, PropertyKey, WellKnownSymbol,
 };
-use super::value::{CallableRef, ObjectRef, Slot, SymbolRef, Value};
+use super::value::{CallableRef, ObjectRef, SymbolRef, Value};
 use crate::engine::code::debug::DebugInfoMode;
 use crate::engine::value::JsString;
 
@@ -70,9 +70,10 @@ pub(crate) enum Preloaded {
 
 pub(crate) struct Shared {
     pub(crate) inner: RefCell<Inner>,
-    /// Handles whose last reference dropped while the runtime was borrowed;
-    /// released by the next entry or when the host function running ends.
-    released: RefCell<Vec<Handle>>,
+    /// The core's table of the values the embedder holds.
+    pub(crate) handles: Rc<HandleTable>,
+    /// What the module callbacks handed to the core, which roots it later.
+    pub(crate) temporaries: RefCell<Vec<Rooted>>,
     /// A host function panicked: every later entry fails.
     pub(crate) poisoned: Cell<bool>,
     /// The core's interrupt flag, which `InterruptHandle`s share.
@@ -82,25 +83,6 @@ pub(crate) struct Shared {
     pub(crate) debug_info: Cell<DebugInfoMode>,
     /// Execution turns in progress (`with_execution_turn`).
     turns: Cell<u32>,
-}
-
-impl Shared {
-    /// Releases `handle` now, or at the next entry when the runtime is
-    /// borrowed (a value dropped inside a host callback). Never fails.
-    pub(crate) fn release(&self, handle: Handle) {
-        match self.inner.try_borrow_mut() {
-            Ok(mut inner) => inner.core.release(handle),
-            Err(_) => self.released.borrow_mut().push(handle),
-        }
-    }
-
-    /// Releases the handles dropped while the runtime was borrowed.
-    pub(crate) fn drain_released(&self, core: &mut NativeCx<'_>) {
-        let released = std::mem::take(&mut *self.released.borrow_mut());
-        for handle in released {
-            core.release(handle);
-        }
-    }
 }
 
 pub(crate) struct Inner {
@@ -143,8 +125,6 @@ impl Drop for Entry<'_> {
             && !modules.is_empty()
         {
             modules.retain(|name, _| !self.inner.core.has_module(name));
-            drop(modules);
-            self.shared.drain_released(&mut self.inner.core.native_cx());
         }
         CURRENT.with(|current| current.borrow_mut().pop());
     }
@@ -169,15 +149,6 @@ impl std::ops::DerefMut for Entry<'_> {
     fn deref_mut(&mut self) -> &mut Inner {
         &mut self.inner
     }
-}
-
-/// Makes a handle-owning reference from a held handle.
-pub(crate) fn slot(shared: &Rc<Shared>, handle: Handle, value: oxide_core::Value) -> Rc<Slot> {
-    Rc::new(Slot {
-        shared: Rc::downgrade(shared),
-        handle,
-        value,
-    })
 }
 
 /// What `run_pending_job` did.
@@ -286,23 +257,20 @@ impl Runtime {
             load: super::module::load_shim,
         });
         let interrupt = core.native_cx().interrupt_flag();
-        let runtime = Runtime {
+        let handles = Rc::clone(core.native_cx().heap().handles());
+        Ok(Runtime {
             shared: Rc::new(Shared {
                 interrupt,
                 inner: RefCell::new(Inner { core }),
-                released: RefCell::new(Vec::new()),
+                handles,
+                temporaries: RefCell::default(),
                 poisoned: Cell::new(false),
                 loader: RefCell::new(None),
                 modules: RefCell::new(HashMap::new()),
                 debug_info: Cell::new(DebugInfoMode::Full),
                 turns: Cell::new(0),
             }),
-        };
-        let embedder = super::trace::embedder(Rc::as_ptr(&runtime.shared));
-        let mut inner = runtime.shared.inner.borrow_mut();
-        inner.core.native_cx().heap_mut().set_embedder(embedder);
-        drop(inner);
-        Ok(runtime)
+        })
     }
 
     /// [`Runtime::with_host`] with the default options (the current API's
@@ -321,7 +289,7 @@ impl Runtime {
             .inner
             .try_borrow_mut()
             .map_err(|_| RuntimeError::Reentered)?;
-        self.shared.drain_released(&mut inner.core.native_cx());
+        self.shared.temporaries.borrow_mut().clear();
         if CURRENT.with(|current| current.borrow().is_empty()) {
             inner.core.native_cx().clear_interrupted();
             // The loop's re-entries may use the thread's stack past what this

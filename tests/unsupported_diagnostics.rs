@@ -47,7 +47,7 @@ fn assert_dynamic_import_jobs(source: &str, install_test262_host: bool) {
             loads: loads.clone(),
         })
         .unwrap();
-    let mut context = runtime.new_context().expect("create context");
+    let context = runtime.new_context().expect("create context");
     if install_test262_host {
         #[cfg(feature = "test262-host")]
         context.install_test262_host().unwrap();

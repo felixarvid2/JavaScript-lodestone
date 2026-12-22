@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use oxide_core::heap::gc::Handle;
+use oxide_core::Handle;
 use oxide_core::vm::compile::{CompileError, Compiler};
 use oxide_core::vm::module::{ModuleHost, ModulePhase, ModuleSource};
 use oxide_core::{Runtime, RuntimeOptions};

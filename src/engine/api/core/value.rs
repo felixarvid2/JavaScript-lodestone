@@ -2,12 +2,10 @@
 //! core, objects and symbols as handles in the core's handle table.
 
 use std::fmt;
-use std::rc::{Rc, Weak};
 
-use oxide_core::Handle;
+use oxide_core::Rooted;
 
 use super::RuntimeError;
-use super::runtime::Shared;
 use crate::engine::value::JsString;
 use crate::engine::value::bigint::JsBigInt;
 
@@ -196,42 +194,16 @@ impl From<CallableRef> for Value {
     }
 }
 
-/// One handle in the core's handle table, released when the last reference
-/// drops (deferred when the runtime is borrowed). The runtime is held weakly:
-/// a handle a host function captures lives inside the runtime it names, and
-/// a handle that outlives its runtime releases nothing.
-pub(crate) struct Slot {
-    pub(crate) shared: Weak<Shared>,
-    pub(crate) handle: Handle,
-    /// The held value; it never changes, and objects do not move.
-    pub(crate) value: oxide_core::Value,
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        if let Some(shared) = self.shared.upgrade() {
-            shared.release(self.handle);
-        }
-    }
-}
-
-impl Slot {
-    /// Whether the slot is a handle of `shared`.
-    pub(crate) fn of(&self, shared: &Rc<Shared>) -> bool {
-        std::ptr::eq(self.shared.as_ptr(), Rc::as_ptr(shared))
-    }
-}
-
 /// A reference to an object of a runtime.
 #[derive(Clone)]
 pub struct ObjectRef {
-    pub(crate) slot: Rc<Slot>,
+    pub(crate) root: Rooted,
 }
 
 /// A reference to a symbol of a runtime.
 #[derive(Clone)]
 pub struct SymbolRef {
-    pub(crate) slot: Rc<Slot>,
+    pub(crate) root: Rooted,
 }
 
 /// An object reference known to be callable.
@@ -247,18 +219,17 @@ macro_rules! reference {
 
             /// Whether this reference belongs to `runtime`.
             pub fn belongs_to(&self, runtime: &super::Runtime) -> bool {
-                self.slot.of(&runtime.shared)
+                self.root.belongs_to(&runtime.shared.handles)
             }
 
             pub(crate) fn core_value(&self) -> oxide_core::Value {
-                self.slot.value
+                self.root.value()
             }
         }
 
         impl PartialEq for $name {
             fn eq(&self, other: &Self) -> bool {
-                Weak::ptr_eq(&self.slot.shared, &other.slot.shared)
-                    && self.slot.value == other.slot.value
+                self.root.same_heap(&other.root) && self.root.value() == other.root.value()
             }
         }
 
@@ -266,7 +237,7 @@ macro_rules! reference {
 
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}({:?})", stringify!($name), self.slot.value)
+                write!(f, "{}({:?})", stringify!($name), self.root.value())
             }
         }
     };

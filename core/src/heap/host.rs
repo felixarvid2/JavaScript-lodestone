@@ -20,7 +20,7 @@ use core::any::Any;
 use core::cell::Cell;
 use core::mem;
 
-use super::gc::Handle;
+use super::handle::{HandleTable, Rooted};
 use super::object::{Internal, InternalData, InternalTag, ObjectKind};
 use super::{Heap, HeapError};
 use crate::value::{ObjectId, Value};
@@ -67,38 +67,41 @@ enum Pass<'a> {
 }
 
 impl HostTracer<'_> {
-    /// Whose heap this is ([`Heap::set_embedder`]). A handle of another
-    /// runtime must not be reported here.
-    pub fn embedder(&self) -> usize {
-        self.heap.embedder
-    }
-
     /// Whether the datum is to drop what it owns instead of naming it: it is
     /// dead, but in a ring of `Rc`s, which none of them leaves on its own.
     pub fn unlinks(&self) -> bool {
         matches!(self.pass, Pass::Unlink)
     }
 
-    /// The datum owns one of the `owners` references to `handle`.
-    pub fn handle(&mut self, handle: Handle, owners: usize) {
+    /// The datum owns `rooted`. A value of another heap is not followed:
+    /// it stays a root there.
+    pub fn rooted(&mut self, rooted: &Rooted) {
+        let handles = self.heap.handles();
+        if !rooted.belongs_to(handles) {
+            return;
+        }
         match &mut self.pass {
             Pass::Count(visits) => {
-                let slot = &mut visits[handle.slot()];
+                let slot = &mut visits[rooted.slot() as usize];
                 if *slot != EDGE {
                     *slot += 1;
-                    if *slot as usize >= owners {
+                    if *slot >= handles.owners(rooted.slot()) {
                         *slot = EDGE;
                     }
                 }
             }
             Pass::Mark(stack) => {
-                let value = self.heap.roots.handles.get(handle);
-                if value.is_heap() {
-                    stack.push(value);
+                if rooted.value().is_heap() {
+                    stack.push(rooted.value());
                 }
             }
             Pass::Unlink => {}
         }
+    }
+
+    /// The table that names the heap ([`Rooted::belongs_to`]).
+    pub fn handles(&self) -> &Rc<HandleTable> {
+        self.heap.handles()
     }
 
     /// The datum owns a reference (an `Rc`) to the traced datum of `object`.
@@ -119,12 +122,6 @@ impl HostTracer<'_> {
 const EDGE: u32 = u32::MAX;
 
 impl Heap {
-    /// A number that names the embedder's runtime to
-    /// [`HostTracer::embedder`].
-    pub fn set_embedder(&mut self, embedder: usize) {
-        self.embedder = embedder;
-    }
-
     /// An object of `prototype` that holds `data`, traced by `trace`.
     pub fn alloc_traced(
         &mut self,
@@ -156,12 +153,12 @@ impl Heap {
     pub(super) fn push_host_roots(&mut self, stack: &mut Vec<Value>) {
         if self.traced_hosts.is_empty() {
             self.gc.handle_visits.clear();
-            stack.extend(self.roots.handles.values());
+            self.handles().each(|_, value| stack.push(value));
             return;
         }
         let mut visits = mem::take(&mut self.gc.handle_visits);
         visits.clear();
-        visits.resize(self.roots.handles.slot_count(), 0);
+        visits.resize(self.handles().slot_count(), 0);
         for &object in &self.traced_hosts {
             if let InternalData::Traced(datum) = &self.internal(object).data {
                 datum.visits.set(0);
@@ -176,15 +173,11 @@ impl Heap {
                 (datum.trace)(&*datum.data, &mut tracer);
             }
         }
-        stack.extend(
-            self.roots
-                .handles
-                .slots()
-                .iter()
-                .zip(&visits)
-                .filter(|&(value, &visits)| !value.is_empty() && visits != EDGE)
-                .map(|(&value, _)| value),
-        );
+        self.handles().each(|slot, value| {
+            if visits[slot] != EDGE {
+                stack.push(value);
+            }
+        });
         stack.extend(self.traced_hosts.iter().filter_map(
             |&object| match &self.internal(object).data {
                 InternalData::Traced(datum) if datum.owned_elsewhere() => {
@@ -211,14 +204,11 @@ impl Heap {
     /// among their data, and clears the handles to dead values. Those belong to data about to drop, whose
     /// handles are released only when the running entry ends.
     pub(super) fn clear_dead_hosts(&mut self) {
-        let visits = mem::take(&mut self.gc.handle_visits);
-        for (slot, _) in visits.iter().enumerate().filter(|&(_, &v)| v == EDGE) {
-            let value = self.roots.handles.slots()[slot];
-            if !value.is_empty() && !self.value_marked(value) {
-                self.roots.handles.clear_slot(slot);
-            }
+        let visits = &self.gc.handle_visits;
+        if !visits.is_empty() {
+            self.handles()
+                .clear(|slot, value| visits[slot] == EDGE && !self.value_marked(value));
         }
-        self.gc.handle_visits = visits;
         for &object in &self.traced_hosts {
             if !self.objects.is_marked(object.0)
                 && let InternalData::Traced(datum) = &self.internal(object).data

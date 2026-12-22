@@ -499,9 +499,8 @@ impl Heap {
         for (position, &v) in self.roots.stack.values().iter().enumerate() {
             value(self, v, format_args!("root {position}"));
         }
-        for v in self.roots.handles.values() {
-            value(self, v, format_args!("a handle"));
-        }
+        self.handles()
+            .each(|slot, v| value(self, v, format_args!("handle {slot}")));
         for (slot, &v) in self.roots.fixed.iter().enumerate() {
             value(self, v, format_args!("fixed root {slot}"));
         }

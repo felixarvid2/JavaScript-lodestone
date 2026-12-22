@@ -6,7 +6,8 @@ use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use crate::PropertyKey;
 use crate::bytecode::{self, CodeStore, CodeUnit, CodeUnitId, ValidateError};
 use crate::heap::atom::KeyKind;
-use crate::heap::gc::{Handle, HeapLimits};
+use crate::heap::gc::HeapLimits;
+use crate::heap::handle::Handle;
 use crate::heap::object::ObjectKind;
 use crate::heap::{Heap, HeapError};
 use crate::value::{ObjectId, ScopeId, StringId, SymbolId, Value};
@@ -1075,7 +1076,7 @@ impl Runtime {
     }
 
     pub fn held(&self, handle: Handle) -> Value {
-        self.heap.handles_ref().get(handle)
+        self.heap.handles().get(handle)
     }
 
     pub fn release(&mut self, handle: Handle) {

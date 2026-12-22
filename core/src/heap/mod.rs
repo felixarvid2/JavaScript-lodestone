@@ -13,6 +13,7 @@ pub mod buffer;
 pub mod code;
 pub mod gc;
 pub(crate) mod growth;
+pub mod handle;
 pub(crate) mod hash;
 pub mod host;
 pub mod object;
@@ -23,14 +24,15 @@ pub mod table;
 pub mod values;
 mod verify;
 
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, string::String, vec, vec::Vec};
 use core::fmt;
 
 use self::arena::Arena;
 use self::atom::{AtomTable, KEY_INDEX_LIMIT, PropertyKey};
 use self::bigint::BigIntRecord;
-use self::gc::{GcState, Handles, HeapLimits, RootStack, Roots};
+use self::gc::{GcState, HeapLimits, RootStack, Roots};
 use self::growth::{Growth, MapGrowth};
+use self::handle::HandleTable;
 use self::hash::FxHashMap;
 use self::object::{
     FunctionBytecode, FunctionRecord, Internal, InternalData, InternalTag, NONE, ObjectHeader,
@@ -132,8 +134,6 @@ pub struct Heap {
     pub(crate) modules: Vec<Value>,
     /// The host objects whose data the collector follows ([`host`]). Weak.
     traced_hosts: Vec<ObjectId>,
-    /// See [`host::HostTracer::embedder`].
-    embedder: usize,
     /// Bytes of flattened ropes (the arena counts a rope as empty).
     pub(crate) rope_bytes: core::cell::Cell<usize>,
     /// Future flattening costs. A shared subtree can represent many more
@@ -243,7 +243,6 @@ impl Heap {
             holey: Default::default(),
             modules: Vec::new(),
             traced_hosts: Vec::new(),
-            embedder: 0,
             rope_bytes: core::cell::Cell::new(0),
             deferred_ropes: core::cell::Cell::new(0),
             ropes: FxHashMap::default(),
@@ -288,11 +287,8 @@ impl Heap {
         &mut self.roots.stack
     }
 
-    pub fn handles(&mut self) -> &mut Handles {
-        &mut self.roots.handles
-    }
-
-    pub fn handles_ref(&self) -> &Handles {
+    /// The values the embedder holds.
+    pub fn handles(&self) -> &Rc<HandleTable> {
         &self.roots.handles
     }
 

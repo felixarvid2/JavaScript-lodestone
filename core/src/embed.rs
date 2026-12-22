@@ -15,6 +15,7 @@ use core::any::Any;
 
 use crate::bytecode::CodeStore;
 use crate::heap::atom::{KeyKind, PropertyKey};
+use crate::heap::handle::Rooted;
 use crate::heap::host::TraceFn;
 use crate::heap::object::{InternalData, InternalTag, flags};
 use crate::heap::string::StringRepr;
@@ -312,8 +313,13 @@ impl NativeCx<'_> {
         self.heap.handles().create(value)
     }
 
+    /// Holds `value` as long as the result lives.
+    pub fn root(&self, value: Value) -> Rooted {
+        self.heap.handles().root(value)
+    }
+
     pub fn held(&self, handle: crate::Handle) -> Value {
-        self.heap.handles_ref().get(handle)
+        self.heap.handles().get(handle)
     }
 
     pub fn release(&mut self, handle: crate::Handle) {
