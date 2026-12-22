@@ -41,9 +41,9 @@ impl<'source> Parser<'source> {
                     matches!(
                         control.kind,
                         BreakControlKind::Loop | BreakControlKind::ForIn | BreakControlKind::ForOf
-                    ) && control.label_name.as_deref() == Some(label_name)
+                    ) && control.labels.iter().any(|label| label == label_name)
                 }
-                Some(label_name) => control.label_name.as_deref() == Some(label_name),
+                Some(label_name) => control.labels.iter().any(|label| label == label_name),
                 None if is_continue => {
                     matches!(
                         control.kind,
@@ -196,12 +196,13 @@ impl<'source> Parser<'source> {
         let record_depth = entry_depth
             .checked_add(1)
             .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
+        let labels = self.take_label_set(label_name);
         self.current_ir_mut()
             .context
             .break_controls
             .push(BreakControlContext {
                 kind: BreakControlKind::ForIn,
-                label_name,
+                labels,
                 scope: outer_scope,
                 entry_depth: record_depth,
                 drop_count: 1,
@@ -225,12 +226,13 @@ impl<'source> Parser<'source> {
         let record_depth = entry_depth
             .checked_add(3)
             .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
+        let labels = self.take_label_set(label_name);
         self.current_ir_mut()
             .context
             .break_controls
             .push(BreakControlContext {
                 kind: BreakControlKind::ForOf,
-                label_name,
+                labels,
                 scope: outer_scope,
                 entry_depth: record_depth,
                 drop_count: 3,
@@ -290,7 +292,7 @@ impl<'source> Parser<'source> {
             .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
         let control = self.pop_break_control()?;
         if control.kind != BreakControlKind::ForOfAssignmentFragment
-            || control.label_name.is_some()
+            || !control.labels.is_empty()
             || control.entry_depth != record_depth
             || control.drop_count != 3
             || !control.break_jumps.is_empty()
@@ -309,7 +311,7 @@ impl<'source> Parser<'source> {
     ) -> Result<(), Error> {
         let control = self.pop_break_control()?;
         if control.kind != BreakControlKind::DestructuringIterator
-            || control.label_name.is_some()
+            || !control.labels.is_empty()
             || control.entry_depth
                 != self
                     .current_ir()
@@ -329,6 +331,16 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
+    /// The label set of the statement whose last label is `label_name`: the
+    /// labels pending before it in the chain, then that one.
+    fn take_label_set(&mut self, label_name: Option<String>) -> Vec<String> {
+        label_name.map_or_else(Vec::new, |label_name| {
+            let mut labels = std::mem::take(&mut self.current_ir_mut().context.pending_labels);
+            labels.push(label_name);
+            labels
+        })
+    }
+
     pub(in crate::engine::compiler) fn push_break_control(
         &mut self,
         kind: BreakControlKind,
@@ -337,12 +349,13 @@ impl<'source> Parser<'source> {
         drop_count: usize,
     ) {
         let scope = self.current_ir().context.current_scope;
+        let labels = self.take_label_set(label_name);
         self.current_ir_mut()
             .context
             .break_controls
             .push(BreakControlContext {
                 kind,
-                label_name,
+                labels,
                 scope,
                 entry_depth,
                 drop_count,

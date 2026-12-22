@@ -368,12 +368,16 @@ fn create_helper(cx: &mut Cx<'_>, site: CallSite, kind: Kind) -> Result<Value, T
                 Ok(limit) => limit,
                 Err(throw) => return Err(close_unread(cx, iterator, throw)),
             };
-            // ToIntegerOrInfinity (27.1.4.13, 27.1.4.4): a count past 2^53 - 1
-            // never runs out, as +Infinity does not.
-            count = if limit.is_nan() || crate::float::trunc(limit) < 0.0 {
+            // 27.1.2.1.2 and .12: NaN, a negative count and a finite one past
+            // 2^53 - 1 are errors; +Infinity never runs out.
+            let max = ((1u64 << 53) - 1) as f64;
+            count = if limit.is_nan()
+                || crate::float::trunc(limit) < 0.0
+                || (limit.is_finite() && limit > max)
+            {
                 -1
             } else {
-                crate::float::trunc(limit).min(((1u64 << 53) - 1) as f64) as i64
+                crate::float::trunc(limit).min(max) as i64
             };
             if count < 0 {
                 let throw = error::range_error(cx, "must be positive");

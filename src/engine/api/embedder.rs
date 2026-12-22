@@ -8,6 +8,11 @@ use oxide_core::{NativeCx, ObjectId, Runtime};
 use super::core::compile::{self, ModuleCompileError, ScriptCompileError};
 use crate::engine::code::debug::DebugInfoMode;
 
+/// The bytes of source from which a script's code is kept as long as the
+/// runtime. Kept code is called faster; a shorter script (a timer's string,
+/// a `javascript:` link) may come again and again, and is let go of.
+const KEPT: usize = 1024;
+
 /// Gives `runtime` the compiler that `eval` and the `Function` constructors
 /// use.
 pub fn install(runtime: &mut Runtime) {
@@ -27,7 +32,7 @@ pub fn compile_script(
     source: &[u8],
     filename: &str,
 ) -> Result<ObjectId, CompileError> {
-    let mut compiler = cx.compiler(true);
+    let mut compiler = cx.compiler(source.len() < KEPT);
     match compile::compile_script(&mut compiler, source, filename, DebugInfoMode::Full) {
         Ok(lowered) => Ok(lowered.function),
         Err(ScriptCompileError::Front(error)) => {
@@ -46,7 +51,7 @@ pub fn compile_module(
     source: &[u8],
     filename: &str,
 ) -> Result<ModuleSource, CompileError> {
-    let mut compiler = cx.compiler(true);
+    let mut compiler = cx.compiler(source.len() < KEPT);
     match compile::compile_module(&mut compiler, filename, source, DebugInfoMode::Full) {
         Ok((module, _)) => Ok(module),
         Err(ModuleCompileError::Front(error)) => {

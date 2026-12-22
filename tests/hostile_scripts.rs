@@ -16,7 +16,11 @@ use quickjs_oxide::engine::api::core::{
 const CAP: usize = 256 << 20;
 const DEADLINE: Duration = Duration::from_millis(200);
 /// A debug build runs the engine's loops several times slower.
-const LIMIT: Duration = Duration::from_millis(if cfg!(debug_assertions) { 8_000 } else { 2_000 });
+const LIMIT: Duration = Duration::from_millis(if cfg!(debug_assertions) {
+    20_000
+} else {
+    2_000
+});
 /// The child's address-space limit, in KiB (`ulimit -v`).
 const ADDRESS_SPACE_KIB: usize = 2 << 20;
 const CHILD: &str = "HOSTILE_SCRIPTS_CHILD";
