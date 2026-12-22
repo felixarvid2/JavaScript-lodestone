@@ -119,9 +119,12 @@ med vilka annonser och animationer sajterna visar.
 
 | Brist | Betydelse |
 |---|---|
-| `JSON.parse` med slut på stack ger `SyntaxError` i stället för `RangeError` | Syns bara vid oändlig rekursion |
-| Fasadens gräns för rekursion i inbyggda funktioner (`native_recursion_limit`) sparas men används inte | Motorns egen stackgräns gäller |
-| Två tester i fasaden föll i en frivillig körning med skräpsamling vid varje allokering | Inte utrett, och inte kontrollerat om felet fanns före ändringarna |
-| Långsammare än QuickJS: `eval` 8x, `new Function` 4,5x, `BigInt` 4x, `replace` med text 4x, `with` 3x | Ovanligt på sidor |
+| Långsammare än QuickJS vid grindens mätning: `eval` 8x, `new Function` 4,5x, `BigInt` 4x, `replace` med text 4x, `with` 3x | Ovanligt på sidor. Sedan dess kör samma `eval` och `new Function` igen med ungefär en tiondel av instruktionerna, och `BigInt` räknar med 30 % färre |
+| Kvar i Test262: `Temporal` (cirka 13 400 körningar), `Intl` (2 600), `ShadowRealm` (124), dekoratorer | Ovanligt på sidor |
+
+Rättat sedan grinden: `JSON.parse` med slut på stack ger `RangeError`, och skräpsamling under
+anropet kan inte längre ta en funktion som kompileras vid första anropet (det var därför två
+tester i fasaden föll med samling vid varje allokering). Fasadens `native_recursion_limit` sparas
+fortfarande bara, vilket nu står i dess README: motorns egen stackgräns gäller.
 
 Listan i PHASE0.md gäller i övrigt fortfarande.
