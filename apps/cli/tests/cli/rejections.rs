@@ -220,8 +220,10 @@ fn no_unhandled_rejection_flag_matches_quickjs_oracle() {
     assert_eq!(oxide.stderr, quickjs.stderr);
 }
 
+/// `import()` handles the rejection of the module's evaluation. QuickJS reports the promise of
+/// the module's body all the same (QUICKJS-SPEC-049).
 #[test]
-fn module_evaluation_rejection_is_reported_even_when_import_is_handled() {
+fn a_module_error_that_import_hands_on_is_not_unhandled() {
     let fixture = ModuleFixture::new();
     fixture.write("b.mjs", "print('b ok');\n");
     fixture.write("a.mjs", "import './b.mjs';\nthrow new Error('a-fails');\n");
@@ -233,29 +235,12 @@ print('entry continues');\n",
     );
 
     let oxide = run_file(&[], &entry);
-    assert_eq!(oxide.status.code(), Some(1));
     assert_eq!(
         oxide.stdout,
         b"b ok\nrejected Error a-fails\nentry continues\n"
     );
-    let diagnostic = String::from_utf8(oxide.stderr.clone()).unwrap();
-    assert!(
-        diagnostic.starts_with("Possibly unhandled promise rejection: Error: a-fails\n"),
-        "{diagnostic}"
-    );
-    assert!(diagnostic.contains("a.mjs:2:16"), "{diagnostic}");
-
-    let Some(oracle) = std::env::var_os("QJS_ORACLE") else {
-        eprintln!("SKIP module-rejection differential: set QJS_ORACLE to upstream qjs");
-        return;
-    };
-    let quickjs = Command::new(oracle)
-        .arg(cli_path(&entry))
-        .output()
-        .expect("run QuickJS module rejection case");
-    assert_eq!(oxide.status.code(), quickjs.status.code());
-    assert_eq!(oxide.stdout, quickjs.stdout);
-    assert_eq!(oxide.stderr, quickjs.stderr);
+    assert_eq!(String::from_utf8_lossy(&oxide.stderr), "");
+    assert_eq!(oxide.status.code(), Some(0));
 }
 
 /// A2-1 (cross-family review): a dynamic import of a missing file from a

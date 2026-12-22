@@ -12,6 +12,7 @@ use crate::context::{Cx, State, Watch};
 use crate::job::{JobCallback, PromiseJob};
 use crate::module::ModuleRequest;
 use crate::realm::Realm;
+use crate::script::UNNAMED;
 use crate::{Context, JsString, JsValue};
 
 /// The machine's clock and entropy, and the watch on the running script.
@@ -107,6 +108,9 @@ pub(crate) fn announce(context: &mut Context<'_>) {
     }
 }
 
+/// The engine's file name for the code of `eval` and `Function`.
+const DYNAMIC: &str = "<input>";
+
 impl Embedder for Hooks {
     fn register_callback(&self, cx: &mut NativeCx<'_>, callback: Value) -> Option<Rc<dyn Any>> {
         let mut context = self.context(cx);
@@ -169,6 +173,12 @@ impl Embedder for Hooks {
     }
 
     fn shown_file(&self, file: &str) -> Option<ShownFile> {
+        if file == DYNAMIC {
+            return Some(ShownFile {
+                name: UNNAMED.to_owned(),
+                position: true,
+            });
+        }
         let (name, position) = self.0.hooks.shown_path(file)?;
         Some(ShownFile { name, position })
     }
