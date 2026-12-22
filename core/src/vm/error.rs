@@ -284,14 +284,8 @@ pub(crate) fn stack_header(cx: &Cx<'_>, object: ObjectId) -> Vec<u16> {
                 }
                 let names = &cx.realm.names;
                 let units = cx.units();
-                let value = super::property::peek_data(
-                    cx.heap,
-                    units,
-                    names,
-                    holder,
-                    key,
-                    (slot, flags),
-                );
+                let value =
+                    super::property::peek_data(cx.heap, units, names, holder, key, (slot, flags));
                 return value.as_string();
             }
             current = cx.heap.prototype_of(holder);

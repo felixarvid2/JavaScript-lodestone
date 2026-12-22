@@ -24,8 +24,11 @@ function isConstructor(value) {
         return false;
     }
 }
+// The frame lines alone: the "Name: message" line above them is not in QuickJS.
 function firstTwoFrames(stack) {
-    return String(stack).split("\n").slice(0, 2).join("|");
+    return String(stack).split("\n").filter(function (line) {
+        return /^    at /.test(line);
+    }).slice(0, 2).join("|");
 }
 var fp = Function.prototype;
 var objectPrototype = Object.prototype;

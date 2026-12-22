@@ -7,8 +7,8 @@ specification leaves a behavior to the implementation or the host. A
 departure is therefore one of two kinds:
 
 - an **approved target deviation** below: a behavior that differs from both
-  QuickJS and, for the `TARGET-*` entries, the specification, by the
-  maintainer's decision, or that follows the specification where pinned
+  QuickJS by the maintainer's decision, or that follows the specification
+  where pinned
   QuickJS fails a Test262 variant;
 - a **specification departure of QuickJS**, registered in
   [`quickjs-spec-departures.tsv`](../dev-support/quickjs-spec-departures.tsv)
@@ -21,15 +21,12 @@ open, and any mismatch with the specification, is a defect.
 
 ## Approved target deviations
 
-The `TARGET-*` entries record features upstream decided on 2026-10-16 the
-engine does not implement. This fork has since implemented `with`, direct
-`eval`, `Symbol.unscopables`, `Symbol.species` and realms; the variants named after them in the
-evidence below pass here. Their Test262 evidence is
-[`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv):
-the 1,369 variants (D) that pass with the four features and fail without
-them, each with its reason. Of these, 27 pass anyway (negative `with` tests
-whose expected early error the front end gives either way) and are not
-deviations; the other 1,342 fail by decision.
+Upstream decided on 2026-10-16 to leave out `with`, direct `eval`,
+`Symbol.unscopables` and realms (its `TARGET-*` entries). This fork implements
+all four and `Symbol.species`, so those entries are gone.
+[`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv) keeps
+upstream's list of the Test262 variants that need the features; they are
+expected to pass here.
 
 ### EVAL-ASSIGNMENT-ORDER-001
 
@@ -41,6 +38,18 @@ deviations; the other 1,342 fail by decision.
   Assignments inside an authored `with` do resolve first.
 - Evidence: Test262 `language/expressions/{assignment,compound-assignment}`,
   the 13 files `S11.13.*_A6*`.
+
+### POW-ROUNDING-001
+
+- Status: approved target; `**` and `Math.pow` use the pinned `libm` on every
+  platform, where QuickJS uses the platform's `pow`.
+- Behavior: in 20 of the oracle's 1,421 power cases the two give neighbouring
+  doubles, never more. Neither is always the correctly rounded one:
+  with x = 1 - 2^-53, `x ** -1` (`1.0000000000000002`, glibc `1`) and
+  `x ** 0.5` are correct here, `x ** 1.5` and `2 ** 1.5`
+  (`2.82842712474619`, glibc `2.8284271247461903`) are not. ECMA-262 leaves the
+  precision of Number::exponentiate to the implementation.
+- Evidence: `number_power_matrix_matches_pinned_quickjs`.
 
 ### ECMASCRIPT-WEAKREF-LIFETIME-001
 
@@ -120,13 +129,19 @@ cargo run --quiet --locked --bin qjs -- -e 'try{Function("for (x => 0 in 1;;) br
 
 Pinned QuickJS prints `accepted`; Rust prints `SyntaxError`.
 
+## Extensions
+
+Explicit resource management (`using`, `Symbol.dispose`,
+`Symbol.asyncDispose`, `DisposableStack`) is beyond QuickJS 2026-06-04. The
+oracle probe of `Symbol` leaves the two symbols out of the keys it compares.
+
 ## QuickJS specification departures
 
 Where pinned QuickJS departs from a clause of ECMA-262, quickjs-oxide follows
 the clause. Each such behavior is registered in
 [`quickjs-spec-departures.tsv`](../dev-support/quickjs-spec-departures.tsv)
 with an identifier `QUICKJS-SPEC-NNN`, the clause, a summary and, where one
-exists, the Test262 test that reaches it. The 52 entries cover, among others,
+exists, the Test262 test that reaches it. The entries cover, among others,
 BigInt decrement outside `int64`, a bound function's prototype and
 `toString`, the order of `Object.defineProperties`, the Proxy invariants and
 traps, the Promise combinators, the Atomics, `ArrayBuffer`, `DataView` and
@@ -143,7 +158,7 @@ reasons is attributed to its entry, in
 [`quickjs-fixture-gates.tsv`](../dev-support/quickjs-fixture-gates.tsv), and
 the oracle runner requires such a case to still differ from QuickJS.
 `check-oracle-registry.py` requires every registry entry to be attributed and
-every attribution to name a registry entry or a `TARGET-*` ledger entry.
+every attribution to name a registry entry or a ledger entry.
 
 What the specification leaves open follows QuickJS and is not a departure:
 error message text and `stack`, the printer, the creation order of the

@@ -32,8 +32,9 @@ oracle.
 <!-- current-test262-metrics:end -->
 
 Of the 1,913 failing variants in the frozen receipts, 528 failed for want of
-`Symbol.species`, which the engine now implements, and 1,342 fail by decision:
-they are in the dropped-variant list of the four `TARGET-*` ledger entries. The
+`Symbol.species` and 1,342 for want of `with`, direct `eval`,
+`Symbol.unscopables` or realms (upstream's dropped-variant list). The engine
+implements all of these now. The
 other 43 are variants that QuickJS 2026-06-04 also fails, as listed in the release's
 `test262_errors.txt`. The variants not yet run are Module tests whose import
 graphs are not yet admitted and negative tests outside the diagnostic audit.
