@@ -471,6 +471,9 @@ pub(crate) fn compile(
     compile_named(cx, source, kind, "<input>")
 }
 
+/// What compiling may take per unit of source.
+const SOURCE_BYTES: usize = 32;
+
 /// [`compile`] with the filename the code's positions name.
 pub(crate) fn compile_named(
     cx: &mut Cx<'_>,
@@ -481,6 +484,11 @@ pub(crate) fn compile_named(
     let Some(compile) = cx.host.compile else {
         return Err(super::object::unsupported(cx, "eval"));
     };
+    // The front end's trees are not charged while they are built: a source
+    // the cap could not hold is refused before it starts.
+    let bytes = source.len().saturating_mul(SOURCE_BYTES);
+    error::scratch(cx, bytes, &[])?;
+    cx.heap.vm.work(bytes);
     let request = CompileRequest {
         source,
         kind,
@@ -534,7 +542,7 @@ pub(crate) fn eval(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         return Ok(source);
     };
     may_compile(cx, &[], source, false)?;
-    let units = ops::units(cx.heap, string);
+    let units = ops::try_units(cx, string)?;
     run(cx, &units, CompileKind::IndirectEval)
 }
 

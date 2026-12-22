@@ -206,6 +206,17 @@ impl Default for VmStack {
 }
 
 impl VmStack {
+    /// Brings the next interrupt poll forward after a native did `units` of
+    /// bulk work (bytes copied, limb products), so that a loop of expensive
+    /// calls polls about as often as a loop of cheap ones.
+    #[inline]
+    pub(crate) fn work(&mut self, units: usize) {
+        if units >= 256 {
+            let steps = u32::try_from(units >> 8).unwrap_or(u32::MAX);
+            self.poll = self.poll.saturating_sub(steps).max(1);
+        }
+    }
+
     /// Makes `registers[..end]` addressable, plus [`SPAN`] values of
     /// padding so a window can be taken at any base below `end`; `false`
     /// when `end` passes the limit. Growth doubles, and indices stay valid,

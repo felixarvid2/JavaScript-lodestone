@@ -1066,7 +1066,8 @@ pub(crate) fn own_property_keys(
                 .as_string()
                 .expect("a string");
             let length = cx.heap.string_len(string) as u32;
-            let mut keys: Vec<PropertyKey> = (0..length).filter_map(PropertyKey::index).collect();
+            let mut keys = index_keys_room(cx, object, length)?;
+            keys.extend((0..length).filter_map(PropertyKey::index));
             keys.extend(ordinary_own_keys(cx, object));
             keys
         }
@@ -1077,8 +1078,9 @@ pub(crate) fn own_property_keys(
         }
         ObjectKind::TypedArray => {
             let length = typed::length(cx.heap, object).unwrap_or(0) as u32;
-            let mut keys = Vec::with_capacity(length as usize);
+            let mut keys = index_keys_room(cx, object, length)?;
             for index in 0..length {
+                error::tick(cx)?;
                 keys.push(index_key(cx, index)?);
             }
             keys.extend(ordinary_own_keys(cx, object));
@@ -1087,6 +1089,18 @@ pub(crate) fn own_property_keys(
         _ => ordinary_own_keys(cx, object),
     };
     root_keys(cx, &keys);
+    Ok(keys)
+}
+
+/// Room for the `length` index keys of an exotic object, whose count its
+/// own storage does not bound the list by.
+fn index_keys_room(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    length: u32,
+) -> Result<Vec<PropertyKey>, Throw> {
+    let mut keys = Vec::new();
+    error::reserve(cx, &mut keys, length as usize, &[Value::object(object)])?;
     Ok(keys)
 }
 
@@ -1923,6 +1937,7 @@ pub(crate) fn enumerable_own_keys(
 ) -> Result<Vec<PropertyKey>, Throw> {
     let mut keys = Vec::new();
     for key in own_property_keys(cx, object)? {
+        error::tick(cx)?;
         if matches!(key.kind(), KeyKind::Symbol(_)) {
             continue;
         }
@@ -1949,6 +1964,7 @@ pub(crate) fn copy_own_enumerable(
     mut store: impl FnMut(&mut Cx<'_>, PropertyKey, Value) -> Result<(), Throw>,
 ) -> Result<(), Throw> {
     for key in own_property_keys(cx, from)? {
+        error::tick(cx)?;
         if excluded.contains(&key) {
             continue;
         }

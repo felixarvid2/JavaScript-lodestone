@@ -603,6 +603,79 @@ pub(crate) fn poll_interrupts(cx: &mut Cx<'_>) -> Result<(), Throw> {
     Err(throw(cx, ErrorKind::Internal, "interrupted"))
 }
 
+/// Steps of a native's loop counted against the same countdown as the loop's
+/// back-edges and calls, so a long native stops at the embedder's interrupt.
+#[inline]
+pub(crate) fn tick(cx: &mut Cx<'_>) -> Result<(), Throw> {
+    let poll = &mut cx.heap.vm.poll;
+    *poll -= 1;
+    if *poll == 0 {
+        poll_interrupts(cx)?;
+    }
+    Ok(())
+}
+
+/// [`tick`] for `steps` at once, for a bulk operation done in chunks.
+#[inline]
+pub(crate) fn tick_n(cx: &mut Cx<'_>, steps: usize) -> Result<(), Throw> {
+    let steps = u32::try_from(steps).unwrap_or(u32::MAX);
+    if cx.heap.vm.poll > steps {
+        cx.heap.vm.poll -= steps;
+        return Ok(());
+    }
+    poll_interrupts(cx)
+}
+
+/// An interrupt a matcher saw through [`interrupt_requested`].
+#[cold]
+#[inline(never)]
+pub(crate) fn interrupted(cx: &mut Cx<'_>) -> Throw {
+    cx.heap.vm.interrupted = true;
+    cx.heap.vm.poll = 1;
+    throw(cx, ErrorKind::Internal, "interrupted")
+}
+
+/// The longest temporary a script may make a native hold without asking the
+/// heap cap.
+const SCRATCH_FREE: usize = 64 << 10;
+
+/// Admits `bytes` of a native's temporary storage against the heap cap (it
+/// is not charged while held). `keep` survives the collection this may run.
+pub(crate) fn scratch(cx: &mut Cx<'_>, bytes: usize, keep: &[Value]) -> Result<(), Throw> {
+    if bytes <= SCRATCH_FREE {
+        return Ok(());
+    }
+    cx.heap
+        .charge(bytes, keep)
+        .map_err(|error| heap_error(cx, error))
+}
+
+/// Room for `more` entries of a temporary vector a script sizes, admitted by
+/// [`scratch`]; an allocator refusal is the same out-of-memory error.
+#[inline]
+pub(crate) fn reserve<T>(
+    cx: &mut Cx<'_>,
+    vector: &mut Vec<T>,
+    more: usize,
+    keep: &[Value],
+) -> Result<(), Throw> {
+    if vector.capacity() - vector.len() >= more {
+        return Ok(());
+    }
+    grow(cx, vector, more, keep)
+}
+
+#[cold]
+#[inline(never)]
+fn grow<T>(cx: &mut Cx<'_>, vector: &mut Vec<T>, more: usize, keep: &[Value]) -> Result<(), Throw> {
+    let needed = vector.len().saturating_add(more);
+    let target = needed.max(vector.capacity().saturating_mul(2)).max(8);
+    scratch(cx, target.saturating_mul(size_of::<T>()), keep)?;
+    vector
+        .try_reserve_exact(target - vector.len())
+        .map_err(|_| out_of_memory(cx))
+}
+
 /// Whether a throw may be caught or turned into a completion (a rejection,
 /// a reported job result): not while an interrupt unwinds.
 #[inline]
