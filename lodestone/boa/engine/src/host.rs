@@ -77,9 +77,9 @@ pub(crate) fn announce(context: &mut Context<'_>) {
     let (jobs, rejections) = context.cx().announce();
     let rejections: Vec<_> = rejections
         .into_iter()
-        .filter_map(|(event, promise)| {
-            let promise = context.lift_object(promise.as_object()?).downcast().ok()?;
-            Some((event, promise))
+        .filter_map(|rejection| {
+            let promise = context.lift_object(rejection.promise.as_object()?);
+            Some((rejection.event, promise.downcast().ok()?, rejection.files))
         })
         .collect();
     for job in jobs {
@@ -93,12 +93,17 @@ pub(crate) fn announce(context: &mut Context<'_>) {
         executor.enqueue_job(job.into(), context);
     }
     let hooks = Rc::clone(&context.state.hooks);
-    for (event, promise) in rejections {
+    for (event, promise, files) in rejections {
         let operation = match event {
             RejectionEvent::Rejected => OperationType::Reject,
             RejectionEvent::Handled => OperationType::Handle,
         };
+        // The hook hears of it later than Boa's; what it asks about the stack
+        // is answered as of then.
+        let state = Rc::clone(&context.state);
+        let previous = state.past_stack.replace(Some(files));
         hooks.promise_rejection_tracker(&promise, operation, context);
+        state.past_stack.replace(previous);
     }
 }
 

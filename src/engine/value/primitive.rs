@@ -626,8 +626,7 @@ impl JsString {
     /// constant pool would make QuickJS's representation identity observable.
     #[must_use]
     pub fn from_fresh_decimal_u32(value: u32) -> Self {
-        let mut buffer = fmt::NumBuffer::new();
-        let digits = value.format_into(&mut buffer).as_bytes().to_vec();
+        let digits = value.to_string().into_bytes();
         Self(StringRepr::allocate(StringData::Latin1(digits)))
     }
 

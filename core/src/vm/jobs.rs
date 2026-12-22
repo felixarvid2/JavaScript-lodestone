@@ -323,7 +323,11 @@ fn settle(cx: &mut Cx<'_>, promise: ObjectId, state: i32, value: Value) {
 /// `HostPromiseRejectionTracker`: tells the host and, while the embedder
 /// tracks rejections, keeps the unhandled ones.
 #[cold]
-fn track_rejection(cx: &mut Cx<'_>, promise: ObjectId, event: crate::host::RejectionEvent) {
+pub(crate) fn track_rejection(
+    cx: &mut Cx<'_>,
+    promise: ObjectId,
+    event: crate::host::RejectionEvent,
+) {
     let value = Value::object(promise);
     if cx.host.track_rejections {
         match event {
@@ -332,7 +336,19 @@ fn track_rejection(cx: &mut Cx<'_>, promise: ObjectId, event: crate::host::Rejec
         }
     }
     if cx.host.embedder.is_some() {
-        cx.heap.rejection_events.push((event, value));
+        let mut files: Vec<Option<alloc::string::String>> = Vec::new();
+        for frame in cx.heap.vm.frames.iter().rev() {
+            let unit = cx.unit(frame.unit);
+            let file = unit.filename();
+            if files.last().is_none_or(|last| last.as_deref() != file) {
+                files.push(file.map(Into::into));
+            }
+        }
+        cx.heap.rejection_events.push(super::embedder::Rejection {
+            event,
+            promise: value,
+            files,
+        });
     }
     cx.host.hooks.promise_rejection(event, value);
 }

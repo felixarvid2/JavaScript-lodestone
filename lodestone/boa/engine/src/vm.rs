@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use oxide_core::FrameSite;
+
 use crate::script::UNNAMED;
 use crate::{Context, JsObject};
 
@@ -60,7 +62,10 @@ impl CallFrame {
 }
 
 impl Context<'_> {
-    /// The running script frames, innermost first.
+    /// The running script frames, innermost first. In
+    /// [`HostHooks::promise_rejection_tracker`](crate::context::HostHooks::promise_rejection_tracker)
+    /// those of the rejection, without positions and with one for neighbours
+    /// of the same file.
     pub fn stack_trace(&mut self) -> StackTrace<'_> {
         StackTrace {
             left: self.frame_count(),
@@ -70,6 +75,9 @@ impl Context<'_> {
     }
 
     pub fn frame_count(&mut self) -> usize {
+        if let Some(past) = &*self.state.past_stack.borrow() {
+            return past.len();
+        }
         self.cx().frame_count()
     }
 }
@@ -85,7 +93,17 @@ impl Iterator for StackTrace<'_> {
     type Item = CallFrame;
 
     fn next(&mut self) -> Option<CallFrame> {
-        let site = self.context.cx().frame_site(self.index)?;
+        let past = match &*self.context.state.past_stack.borrow() {
+            Some(past) => Some(past.get(self.index)?.clone()),
+            None => None,
+        };
+        let site = match past {
+            Some(file) => FrameSite {
+                file,
+                position: None,
+            },
+            None => self.context.cx().frame_site(self.index)?,
+        };
         self.index += 1;
         self.left -= 1;
         Some(CallFrame(CallFrameLocation {

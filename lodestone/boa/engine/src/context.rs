@@ -59,6 +59,8 @@ pub(crate) struct State {
     pub loader: Rc<dyn ModuleLoader>,
     pub(crate) objects: OnceCell<Originals>,
     watch: Rc<Watch>,
+    /// The files of the frames that ran when what a hook hears of happened.
+    pub past_stack: RefCell<Option<Vec<Option<String>>>>,
     /// The modules by path, for `import()`.
     pub modules: RefCell<HashMap<PathBuf, Module>>,
 }
@@ -209,6 +211,7 @@ impl ContextBuilder {
             loader: self.loader.unwrap_or_else(|| Rc::new(IdleModuleLoader)),
             objects: OnceCell::new(),
             modules: RefCell::default(),
+            past_stack: RefCell::default(),
             watch,
         });
         crate::host::install(&mut runtime, &state);

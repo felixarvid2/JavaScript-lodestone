@@ -84,6 +84,16 @@ pub struct ShownFile {
     pub position: bool,
 }
 
+/// A promise rejected without a handler, or handled after that.
+#[derive(Clone, Debug)]
+pub struct Rejection {
+    pub event: RejectionEvent,
+    pub promise: Value,
+    /// The files of the script frames that ran, innermost first, one name for
+    /// neighbours of the same file; `None` for code without one.
+    pub files: Vec<Option<String>>,
+}
+
 /// A pending job, for [`NativeCx::run_job`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct JobId(u64);
@@ -199,7 +209,7 @@ impl Heap {
 impl NativeCx<'_> {
     /// Every job made and every rejection tracked since the last call. The
     /// promises are unrooted.
-    pub fn announce(&mut self) -> (Vec<JobId>, Vec<(RejectionEvent, Value)>) {
+    pub fn announce(&mut self) -> (Vec<JobId>, Vec<Rejection>) {
         let jobs = &mut self.heap.jobs;
         let made = (jobs.unannounced..jobs.next()).map(JobId).collect();
         jobs.unannounced = jobs.next();

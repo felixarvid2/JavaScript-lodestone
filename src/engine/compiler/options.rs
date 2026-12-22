@@ -56,6 +56,9 @@ pub struct EvalCompileContext {
     pub super_call_allowed: bool,
     pub super_allowed: bool,
     pub arguments_forbidden: bool,
+    /// Whether the source is the function expression a `Function`
+    /// constructor makes, whose name is not a binding.
+    pub function_constructor: bool,
 }
 
 impl EvalCompileContext {
@@ -132,6 +135,7 @@ impl EvalCompileContext {
             super_call_allowed,
             super_allowed,
             arguments_forbidden: false,
+            function_constructor: false,
         }
     }
 
@@ -147,6 +151,15 @@ impl EvalCompileContext {
             super_call_allowed: false,
             super_allowed: false,
             arguments_forbidden: false,
+            function_constructor: false,
+        }
+    }
+
+    /// The source a `Function` constructor puts together.
+    pub fn function_constructor() -> Self {
+        Self {
+            function_constructor: true,
+            ..Self::indirect()
         }
     }
 }

@@ -552,7 +552,11 @@ impl Heap {
         self.cells.mark(STATIC_CELL.0);
         stack.extend_from_slice(&self.kept);
         stack.extend_from_slice(&self.rejections);
-        stack.extend(self.rejection_events.iter().map(|&(_, promise)| promise));
+        stack.extend(
+            self.rejection_events
+                .iter()
+                .map(|rejection| rejection.promise),
+        );
         stack.extend_from_slice(&self.modules);
         self.drain::<false>(&mut stack);
         // Ephemerons: a weak map's value is live once its key is. Each weak

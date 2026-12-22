@@ -205,7 +205,7 @@ pub struct Heap {
     pub(crate) jobs: crate::vm::jobs::JobQueue,
     /// What `HostPromiseRejectionTracker` has to tell the embedder, in
     /// order; roots until it has heard.
-    pub(crate) rejection_events: Vec<(crate::host::RejectionEvent, Value)>,
+    pub(crate) rejection_events: Vec<crate::vm::embedder::Rejection>,
 }
 
 /// How long an atom [`Heap::intern`] returns is kept. Atoms are otherwise

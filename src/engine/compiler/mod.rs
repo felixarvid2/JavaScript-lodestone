@@ -260,7 +260,11 @@ pub fn compile_unlinked_eval_source_with_filename(
     debug_info: DebugInfoMode,
     context: EvalCompileContext,
 ) -> Result<UnlinkedFunction, Error> {
+    let function_constructor = context.function_constructor;
     let mut tree = Parser::parse_eval_source(source, JsString::try_from_utf8(filename)?, context)?;
+    if function_constructor && let Some(function) = tree.functions.get_mut(1) {
+        function.private_name_binding = false;
+    }
     resolve_identifiers(&mut tree)?;
     if let Some(error) = tree.pending_unsupported.take() {
         return Err(error);

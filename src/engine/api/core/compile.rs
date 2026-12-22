@@ -107,6 +107,12 @@ pub(crate) fn compile_for_core(
             debug_info,
             EvalCompileContext::indirect(),
         ),
+        CompileKind::Function => compile_unlinked_eval_source_with_filename(
+            &source,
+            request.filename,
+            debug_info,
+            EvalCompileContext::function_constructor(),
+        ),
         CompileKind::DirectEval(descriptor) => {
             let context = eval_environment::decode(descriptor).ok_or_else(|| {
                 CompileError::new(oxide_core::ErrorKind::Internal, "malformed eval scope")

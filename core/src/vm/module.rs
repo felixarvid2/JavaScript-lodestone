@@ -1128,6 +1128,8 @@ fn execute(cx: &mut Cx<'_>, module: ObjectId) -> Result<Value, Throw> {
     {
         cx.heap
             .set_internal_slot(promise, super::jobs::HANDLED, Value::TRUE);
+        // The host heard of the rejection of a promise no script sees.
+        super::jobs::track_rejection(cx, promise, crate::host::RejectionEvent::Handled);
         return Err(Throw(super::jobs::result(cx, promise)));
     }
     Ok(result)

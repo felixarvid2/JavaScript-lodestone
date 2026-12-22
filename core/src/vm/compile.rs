@@ -388,9 +388,12 @@ impl Compiler<'_> {
 pub enum CompileKind<'s> {
     /// A script (`$262.evalScript`): its declarations are global.
     Script,
-    /// Indirect eval code (`eval`, and the `Function` constructors' source):
-    /// the root returns the completion value.
+    /// Indirect eval code: the root returns the completion value.
     IndirectEval,
+    /// A `Function` constructor's source, a function expression in
+    /// parentheses: as indirect eval code, but the function's name is not a
+    /// binding of its own.
+    Function,
     /// Direct eval code, with the calling scope's
     /// [`descriptor`](crate::bytecode::EvalEnvironment): the root's first
     /// captures are that environment's.
@@ -558,7 +561,7 @@ pub(crate) enum FunctionKind {
 /// Compiles `source`, a function expression in parentheses put together from
 /// strings: a string that ends the expression early is an error.
 fn compile_whole_function(cx: &mut Cx<'_>, source: &[u16]) -> Result<ObjectId, Throw> {
-    let function = compile(cx, source, CompileKind::IndirectEval)?;
+    let function = compile(cx, source, CompileKind::Function)?;
     let whole = inner_source(cx, function)
         .is_none_or(|inner| inner.as_slice() == &source[1..source.len() - 1]);
     if whole {
