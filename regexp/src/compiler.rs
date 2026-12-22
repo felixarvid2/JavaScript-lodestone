@@ -363,6 +363,13 @@ enum Atom {
     Dot,
     LineStart,
     LineEnd,
+    /// `\A` and `\z` (and `\Z`, `before_terminator`): the ends of the input
+    /// whatever the `m` flag says. Unicode-mode patterns only, where these
+    /// escapes were syntax errors before.
+    BufferStart,
+    BufferEnd {
+        before_terminator: bool,
+    },
     WordBoundary {
         inverted: bool,
     },
@@ -407,7 +414,11 @@ impl Atom {
 
     fn can_match_empty(&self) -> bool {
         match self {
-            Self::LineStart | Self::LineEnd | Self::WordBoundary { .. } => true,
+            Self::LineStart
+            | Self::LineEnd
+            | Self::BufferStart
+            | Self::BufferEnd { .. }
+            | Self::WordBoundary { .. } => true,
             Self::BackReference { .. } => true,
             Self::LookAround { .. } => true,
             Self::Group { expression, .. } => expression.can_match_empty(),
@@ -432,6 +443,8 @@ impl Atom {
             | Self::Dot
             | Self::LineStart
             | Self::LineEnd
+            | Self::BufferStart
+            | Self::BufferEnd { .. }
             | Self::WordBoundary { .. }
             | Self::Space { .. }
             | Self::Class(_)
@@ -823,6 +836,13 @@ impl<'a> Parser<'a> {
         match unit {
             0x62 if !in_class => Ok(Atom::WordBoundary { inverted: false }),
             0x42 if !in_class => Ok(Atom::WordBoundary { inverted: true }),
+            0x41 if !in_class && self.flags.is_unicode() => Ok(Atom::BufferStart),
+            0x7a if !in_class && self.flags.is_unicode() => Ok(Atom::BufferEnd {
+                before_terminator: false,
+            }),
+            0x5a if !in_class && self.flags.is_unicode() => Ok(Atom::BufferEnd {
+                before_terminator: true,
+            }),
             0x64 => Ok(Atom::Class(
                 self.make_character_class(digit_ranges(), false),
             )),
@@ -1963,6 +1983,16 @@ impl CodeBuilder {
             Atom::LineEnd => {
                 self.emit(Instruction::LineEnd {
                     multiline: self.multiline,
+                });
+            }
+            Atom::BufferStart => {
+                self.emit(Instruction::LineStart { multiline: false });
+            }
+            Atom::BufferEnd { before_terminator } => {
+                self.emit(if *before_terminator {
+                    Instruction::BufferEndBeforeTerminator
+                } else {
+                    Instruction::LineEnd { multiline: false }
                 });
             }
             Atom::WordBoundary { inverted } => {
