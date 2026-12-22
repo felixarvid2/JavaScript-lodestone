@@ -341,14 +341,33 @@ fn classic_for_lexicals_close_captured_cells_at_quickjs_boundaries() {
         evaluate_in_context(
             "(function(){var first,second,third;for(let value=0;value<3;value++){if(value===0)first=function(){return value};else if(value===1)second=function(){return value};else third=function(){return value};continue;}return first()*100+second()*10+third();})()"
         ),
-        Value::Int(333)
+        Value::Int(12)
     );
     assert_eq!(
         evaluate_in_context(
             "(function(){var first,second,third;for(let value=0;value<3;value++){if(value===0)first=function(){return value};else if(value===1)second=function(){return value};else third=function(){return value};if(value===0)continue;}return first()*100+second()*10+third();})()"
         ),
-        Value::Int(112)
+        Value::Int(12)
     );
+    // `continue` from nested blocks, switch, try/finally and inner loops keeps
+    // one cell per iteration too.
+    for body in [
+        "{ let inner=value; { continue; } }",
+        "switch(0){case 0: continue;}",
+        "try { continue; } finally {}",
+        "try {} finally { continue; }",
+        "for(;;) continue outer;",
+        "for(let x of [1]) { read.push(()=>x); continue outer; }",
+    ] {
+        let source = format!(
+            "(function(){{var read=[],head=[];outer:for(let value=0;value<3;value++){{head.push(()=>value);{body}}}return head.map(f=>f()).join();}})()"
+        );
+        assert_eq!(
+            evaluate_in_context(&source),
+            Value::String(JsString::from_static("0,1,2")),
+            "{body}"
+        );
+    }
     assert_eq!(
         evaluate_in_context(
             "(function(){var initial,body;for(let value=(initial=function(){return value},0);value<1;value++){body=function(){return value};value=5;}return initial()*10+body();})()"

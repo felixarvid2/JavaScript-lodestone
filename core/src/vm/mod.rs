@@ -15,6 +15,7 @@ pub(crate) mod bigint;
 pub(crate) mod class;
 pub mod compile;
 pub(crate) mod dispose;
+pub mod embedder;
 mod environment;
 pub(crate) mod error;
 pub mod ic;
@@ -206,6 +207,17 @@ impl Default for VmStack {
 }
 
 impl VmStack {
+    /// Brings the next interrupt poll forward after a native did `units` of
+    /// bulk work (bytes copied, limb products), so that a loop of expensive
+    /// calls polls about as often as a loop of cheap ones.
+    #[inline]
+    pub(crate) fn work(&mut self, units: usize) {
+        if units >= 256 {
+            let steps = u32::try_from(units >> 8).unwrap_or(u32::MAX);
+            self.poll = self.poll.saturating_sub(steps).max(1);
+        }
+    }
+
     /// Makes `registers[..end]` addressable, plus [`SPAN`] values of
     /// padding so a window can be taken at any base below `end`; `false`
     /// when `end` passes the limit. Growth doubles, and indices stay valid,
@@ -287,6 +299,8 @@ pub struct Services {
     pub output: Output,
     /// The embedder's hooks.
     pub(crate) hooks: Box<dyn crate::host::Host>,
+    /// The embedder's part in the language, when it takes one.
+    pub(crate) embedder: Option<alloc::rc::Rc<dyn embedder::Embedder>>,
     /// `Math.random`'s xorshift64* state; never zero.
     random_state: u64,
     /// `Symbol.for`'s registry: content to symbol. Registered symbols are
@@ -335,6 +349,7 @@ impl Default for Services {
         Services {
             output: Output::default(),
             hooks: Box::new(crate::host::NoHost),
+            embedder: None,
             random_state: 1,
             symbol_registry: Default::default(),
             can_block: false,

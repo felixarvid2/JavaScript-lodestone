@@ -245,6 +245,7 @@ impl Parser<'_> {
     }
 
     fn value(&mut self, cx: &mut Cx<'_>, depth: usize) -> Parsed<(Value, Option<Record>)> {
+        error::tick(cx)?;
         self.skip_space()?;
         let Some(unit) = self.peek() else {
             return self.syntax("Unexpected end of JSON input");
@@ -274,6 +275,7 @@ impl Parser<'_> {
             }
             0x22 | 0x27 if unit == 0x22 || self.extended => {
                 let units = self.string()?;
+                error::tick_n(cx, units.len() >> 6)?;
                 ops::alloc_units(cx, &units)?
             }
             _ if self.starts_number(unit) => self.number()?,
@@ -357,7 +359,10 @@ impl Parser<'_> {
                 let (value, record) = self.value(cx, depth + 1)?;
                 internal::create_data_property(cx, object, key, value)?;
                 match record {
-                    Some(record) => entries.push((key, record)),
+                    Some(record) => {
+                        error::reserve(cx, &mut entries, 1, &[])?;
+                        entries.push((key, record));
+                    }
                     None => cx.heap.roots().truncate(mark),
                 }
                 self.skip_space()?;
@@ -393,7 +398,10 @@ impl Parser<'_> {
                     .push_element(array, value)
                     .map_err(|error| heap_failure(cx, error))?;
                 match record {
-                    Some(record) => elements.push(record),
+                    Some(record) => {
+                        error::reserve(cx, &mut elements, 1, &[])?;
+                        elements.push(record);
+                    }
                     None => cx.heap.roots().truncate(mark),
                 }
                 self.skip_space()?;
@@ -690,7 +698,7 @@ fn position_skipping(units: &[u16], at: usize, no_column: &[u32]) -> (u32, u32) 
 pub(super) fn parse(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let text = site.arg(cx, 0);
     let text = ops::to_string(cx, text)?;
-    let units = ops::units(cx.heap, text.as_string().unwrap());
+    let units = ops::try_units(cx, text.as_string().unwrap())?;
     let reviver = site.arg(cx, 1);
     let revive = ops::is_callable(cx.heap, reviver);
     let (value, record) = parse_text(cx, &units, revive, None, false, &[])?;
@@ -779,6 +787,7 @@ impl Reviving<'_> {
                 let length = internal::length_of_array_like(cx, object)?;
                 let mut index = 0u64;
                 while index < length {
+                    error::tick(cx)?;
                     let key = internal::number_key(cx, index as f64)?;
                     let child = match record {
                         Some(Record::Array { elements, .. }) => elements.get(index as usize),
@@ -832,7 +841,7 @@ pub(super) fn raw_json(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let text = site.arg(cx, 0);
     let text = ops::to_string(cx, text)?;
     cx.heap.roots().push(text);
-    let units = ops::units(cx.heap, text.as_string().unwrap());
+    let units = ops::try_units(cx, text.as_string().unwrap())?;
     let boundary = |unit: u16| matches!(unit, 0x61..=0x7a | 0x30..=0x39 | 0x2d | 0x22);
     let valid = units.first().is_some_and(|&unit| boundary(unit))
         && units.last().is_some_and(|&unit| boundary(unit))
@@ -889,6 +898,8 @@ struct Serializer {
     /// The containers being serialized, for the cycle check.
     stack: crate::heap::hash::FxHashSet<ObjectId>,
     out: Vec<u16>,
+    /// The output capacity the cap has been asked about.
+    admitted: usize,
 }
 
 /// What `SerializeJSONProperty` found before serializing a value.
@@ -925,6 +936,7 @@ pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
         indent: Vec::new(),
         stack: Default::default(),
         out: Vec::new(),
+        admitted: 0,
     };
     if ops::is_callable(cx.heap, replacer) {
         serializer.replacer = Some(replacer);
@@ -944,6 +956,7 @@ pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     if !serializer.property(cx, wrapper, empty)? {
         return Ok(Value::UNDEFINED);
     }
+    serializer.room(cx, 0)?;
     ops::alloc_units(cx, &serializer.out)
 }
 
@@ -1008,6 +1021,43 @@ fn gap(cx: &mut Cx<'_>, space: Value) -> Result<Vec<u16>, Throw> {
 }
 
 impl Serializer {
+    /// Admits `more` units of output: the text is a string at most, and its
+    /// buffer is the cap's business.
+    fn room(&mut self, cx: &mut Cx<'_>, more: usize) -> Result<(), Throw> {
+        if self.out.len() + more > ops::MAX_STRING_LEN {
+            return Err(error::string_too_long(cx));
+        }
+        error::reserve(cx, &mut self.out, more, &[])?;
+        // What the pushes since the last check grew past the admitted size.
+        if self.out.capacity() > self.admitted {
+            self.admitted = self.out.capacity().saturating_mul(2);
+            error::scratch(cx, self.admitted.saturating_mul(2), &[])?;
+        }
+        Ok(())
+    }
+
+    /// Writes `units` quoted, a chunk at a time: escaping grows a text up to
+    /// sixfold.
+    fn quote(&mut self, cx: &mut Cx<'_>, units: &[u16]) -> Result<(), Throw> {
+        const CHUNK: usize = 1 << 14;
+        self.out.push(0x22);
+        let mut rest = units;
+        while !rest.is_empty() {
+            let mut take = rest.len().min(CHUNK);
+            // A surrogate pair stays in one chunk.
+            if take < rest.len() && (0xd800..=0xdbff).contains(&rest[take - 1]) {
+                take += 1;
+            }
+            let (chunk, tail) = rest.split_at(take);
+            self.room(cx, chunk.len().saturating_mul(2))?;
+            error::tick_n(cx, chunk.len() >> 6)?;
+            quote_chunk(&mut self.out, chunk);
+            rest = tail;
+        }
+        self.out.push(0x22);
+        Ok(())
+    }
+
     fn text(&mut self, text: &str) {
         self.out.extend(text.encode_utf16());
     }
@@ -1042,7 +1092,12 @@ impl Serializer {
                 levels.push(self.open(cx, object, is_array, mark)?);
             }
         }
-        while let Some(level) = levels.last_mut() {
+        loop {
+            error::tick(cx)?;
+            self.room(cx, 0)?;
+            let Some(level) = levels.last_mut() else {
+                break;
+            };
             let object = level.object;
             let member = match &level.keys {
                 Some(keys) => keys.get(level.next as usize).copied(),
@@ -1070,8 +1125,8 @@ impl Serializer {
             self.separator();
             if is_object {
                 let name = super::object::key_string(cx, member)?;
-                let units = ops::units(cx.heap, name.as_string().unwrap());
-                quote(&mut self.out, &units);
+                let units = ops::try_units(cx, name.as_string().unwrap())?;
+                self.quote(cx, &units)?;
                 self.out.push(0x3a);
                 if !self.gap.is_empty() {
                     self.out.push(0x20);
@@ -1095,6 +1150,7 @@ impl Serializer {
                 Prepared::Container(child, is_array) => {
                     levels.last_mut().expect("a level").any = true;
                     let level = self.open(cx, child, is_array, child_mark)?;
+                    error::reserve(cx, &mut levels, 1, &[])?;
                     levels.push(level);
                 }
             }
@@ -1142,7 +1198,8 @@ impl Serializer {
                         .map_err(|error| error::heap_error(cx, error))?;
                     let raw = internal::get(cx, object, key, value)?;
                     let raw = ops::to_string(cx, raw)?;
-                    let units = ops::units(cx.heap, raw.as_string().unwrap());
+                    let units = ops::try_units(cx, raw.as_string().unwrap())?;
+                    self.room(cx, units.len())?;
                     self.out.extend(units);
                     return Ok(Prepared::Done(true));
                 }
@@ -1158,8 +1215,8 @@ impl Serializer {
                 "false"
             }),
             Kind::String => {
-                let units = ops::units(cx.heap, value.as_string().unwrap());
-                quote(&mut self.out, &units);
+                let units = ops::try_units(cx, value.as_string().unwrap())?;
+                self.quote(cx, &units)?;
             }
             Kind::Int32 | Kind::Number => {
                 let number = value.as_f64().unwrap();
@@ -1243,8 +1300,7 @@ impl Serializer {
 }
 
 /// `QuoteJSONString`: lone surrogates and control characters escaped.
-fn quote(out: &mut Vec<u16>, units: &[u16]) {
-    out.push(0x22);
+fn quote_chunk(out: &mut Vec<u16>, units: &[u16]) {
     let mut index = 0;
     while index < units.len() {
         let unit = units[index];
@@ -1278,5 +1334,4 @@ fn quote(out: &mut Vec<u16>, units: &[u16]) {
         };
         out.extend(escape.encode_utf16());
     }
-    out.push(0x22);
 }

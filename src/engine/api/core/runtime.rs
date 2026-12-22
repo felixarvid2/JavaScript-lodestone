@@ -297,17 +297,7 @@ impl Runtime {
             // its frames reach at the depths its nesting tests pin, takes
             // larger debug frames here.
             // An undeclared thread keeps the default as a ceiling.
-            let (available, declared) = crate::engine::compiler::stack_guard::available_stack();
-            let budget = available
-                .saturating_sub(available / 8)
-                .saturating_sub(NATIVE_RESERVE)
-                .max(available / 2);
-            let budget = if declared {
-                budget
-            } else {
-                budget.min(oxide_core::vm::NATIVE_STACK_BUDGET)
-            };
-            inner.core.set_native_stack_budget(budget);
+            inner.core.set_native_stack_budget(native_stack_budget());
         }
         CURRENT.with(|current| current.borrow_mut().push(Rc::clone(&self.shared)));
         Ok(Entry {
@@ -722,5 +712,18 @@ impl Runtime {
     /// (WTF-8) instead of U+FFFD.
     pub fn qjs_print_value_bytes(&self, value: &Value) -> Result<Vec<u8>, RuntimeError> {
         self.enter()?.view().qjs_print_value_bytes(value)
+    }
+}
+/// What the loop's re-entries may use of the calling thread's stack.
+pub(crate) fn native_stack_budget() -> usize {
+    let (available, declared) = crate::engine::compiler::stack_guard::available_stack();
+    let budget = available
+        .saturating_sub(available / 8)
+        .saturating_sub(NATIVE_RESERVE)
+        .max(available / 2);
+    if declared {
+        budget
+    } else {
+        budget.min(oxide_core::vm::NATIVE_STACK_BUDGET)
     }
 }

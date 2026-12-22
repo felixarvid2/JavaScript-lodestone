@@ -78,3 +78,5 @@ Function('a=40','b=a+2','return b')()
             }
             return f();
         })()
+// case: a slash after a template literal divides in an arrow parameter default
+eval('((a=`8`/2,b=`${`9`/3}`/1)=>a+b)()')

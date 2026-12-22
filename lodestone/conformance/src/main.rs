@@ -136,6 +136,9 @@ impl Case {
             DeadlineHost(Rc::clone(&deadline)),
             RuntimeOptions::default(),
         );
+        // `Atomics.wait` throws here, as on Lodestone's main thread (and Boa's
+        // default, which the reference host uses).
+        let _ = runtime.set_can_block(false);
         let context = runtime.context();
         Case {
             runtime,

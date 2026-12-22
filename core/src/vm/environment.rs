@@ -135,7 +135,7 @@ pub(super) fn direct_eval(
         pc: pc as u32,
         callee: Value::UNDEFINED,
     });
-    let result = evaluate(cx, frame, unit, environment, &units);
+    let result = evaluate(cx, frame, unit, environment, source, &units);
     cx.heap.vm.natives.pop();
     cx.heap.roots().truncate(mark);
     set_reg(cx, frame, insn.a, result?);
@@ -147,8 +147,10 @@ fn evaluate(
     frame: &Frame,
     unit: &CodeUnit,
     environment: &crate::bytecode::EvalEnvironment,
+    text: Value,
     source: &[u16],
 ) -> Result<Value, Throw> {
+    super::compile::may_compile(cx, &[], text, true)?;
     let function =
         super::compile::compile(cx, source, CompileKind::DirectEval(&environment.descriptor))?;
     cx.heap.roots().push(Value::object(function));

@@ -7,6 +7,7 @@ use super::{Native, methods, string_units, to_string_id};
 use crate::heap::HeapError;
 use crate::value::Value;
 use crate::vm::native::CallSite;
+use crate::vm::ops;
 use crate::vm::{Cx, Throw, error};
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -51,7 +52,7 @@ impl UriCodecError {
 fn argument_units(cx: &mut Cx<'_>, site: &CallSite) -> Result<Vec<u16>, Throw> {
     let value = site.arg(cx, 0);
     let string = to_string_id(cx, value)?;
-    Ok(cx.heap.string(string).repr().units().collect())
+    ops::try_units(cx, string)
 }
 
 fn finish(cx: &mut Cx<'_>, result: Result<Vec<u16>, UriCodecError>) -> Result<Value, Throw> {
@@ -71,18 +72,34 @@ pub(super) fn decode_uri_component(cx: &mut Cx<'_>, site: CallSite) -> Result<Va
     finish(cx, decode(&units, true))
 }
 
+/// Admits the output of an encoder, which writes up to `factor` units for
+/// each of `units`.
+fn admit_output(cx: &mut Cx<'_>, units: &[u16], factor: usize) -> Result<(), Throw> {
+    let plain = units.iter().filter(|&&unit| unit < 0x80).count();
+    let bytes = (units.len() - plain)
+        .saturating_mul(factor)
+        .saturating_add(plain.saturating_mul(3))
+        .saturating_mul(2);
+    error::scratch(cx, bytes, &[])?;
+    cx.heap.vm.work(bytes);
+    Ok(())
+}
+
 pub(super) fn encode_uri(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let units = argument_units(cx, &site)?;
+    admit_output(cx, &units, 9)?;
     finish(cx, encode(&units, false))
 }
 
 pub(super) fn encode_uri_component(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let units = argument_units(cx, &site)?;
+    admit_output(cx, &units, 9)?;
     finish(cx, encode(&units, true))
 }
 
 pub(super) fn escape(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let units = argument_units(cx, &site)?;
+    admit_output(cx, &units, 6)?;
     let mut output = Vec::with_capacity(units.len());
     for unit in units {
         if is_legacy_unescaped(unit) {

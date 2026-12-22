@@ -171,6 +171,27 @@ fn lower_script_with(
     result
 }
 
+/// What `module` imports, in order.
+pub(crate) fn module_requests(
+    module: &crate::engine::code::module::UnlinkedModule,
+) -> Vec<oxide_core::vm::module::ModuleRequest> {
+    let text = |string: &JsString| String::from_utf16_lossy(&string_units(string));
+    module
+        .requested_modules()
+        .iter()
+        .map(|request| oxide_core::vm::module::ModuleRequest {
+            specifier: text(&request.specifier),
+            attributes: request
+                .attributes
+                .effective()
+                .unwrap_or(&[])
+                .iter()
+                .map(|attribute| (text(&attribute.key), text(&attribute.value)))
+                .collect(),
+        })
+        .collect()
+}
+
 /// Lowers a compiled module's function tree into `runtime` and describes
 /// its bindings, requests, imports and exports for the core's module
 /// records; also returns the root unit.
@@ -202,20 +223,7 @@ pub(crate) fn lower_module_tree_into(
             },
         })
         .collect();
-    let requests = module
-        .requested_modules()
-        .iter()
-        .map(|request| core::ModuleRequest {
-            specifier: text(&request.specifier),
-            attributes: request
-                .attributes
-                .effective()
-                .unwrap_or(&[])
-                .iter()
-                .map(|attribute| (text(&attribute.key), text(&attribute.value)))
-                .collect(),
-        })
-        .collect();
+    let requests = module_requests(module);
     let imports = module
         .imports()
         .iter()

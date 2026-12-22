@@ -16,21 +16,21 @@
 ((function(){let initialRead,initialWrite,bodyRead;for(let value=(initialRead=function(){return value},initialWrite=function(next){value=next},0);value<1;value++){bodyRead=function(){return value};}initialWrite(9);return initialRead()+'|'+bodyRead();})())
 // case: update and following body capture the same cell
 ((function(){let updateWrite,bodyRead;for(let value=0;value<2;(updateWrite=updateWrite||function(next){value=next},value++)){if(value===1)bodyRead=function(){return value};}updateWrite(7);return bodyRead();})())
-// case: unconditional continue preserves the pinned shared-head-cell quirk
+// case: unconditional continue copies the head cell per iteration
 ((function(){let first,second,third;for(let value=0;value<3;value++){if(value===0)first=function(){return value};else if(value===1)second=function(){return value};else third=function(){return value};continue;}return first()+'|'+second()+'|'+third();})())
-// case: one continue shares only the crossed head cell
+// case: one continue keeps every head cell distinct
 ((function(){let first,second,third;for(let value=0;value<3;value++){if(value===0)first=function(){return value};else if(value===1)second=function(){return value};else third=function(){return value};if(value===0)continue;}return first()+'|'+second()+'|'+third();})())
 // case: normal fallthrough closes a head cell when update is absent
 ((function(){let first,second;for(let value=0;value<2;){if(value===0)first=function(){return value};else second=function(){return value};value++;}return first()+'|'+second();})())
-// case: continue shares the head cell when update is absent
+// case: continue closes the head cell when update is absent
 ((function(){let first,second;for(let value=0;value<2;){if(value===0)first=function(){return value};else second=function(){return value};value++;continue;}return first()+'|'+second();})())
 // case: an absent test keeps the unmoved update cell boundary
 ((function(){let first,second;for(let value=0;;value++){if(value===0)first=function(){return value};else {second=function(){return value};break;}}return first()+'|'+second();})())
-// case: labeled continue closes switch cells but not the head cell
+// case: labeled continue closes switch cells and the head cell
 ((function(){let first,second;outer:for(let value=0;value<2;value++){switch(0){case 0:const inner=value;const read=function(){return inner+'|'+value};if(value===0){first=read;continue outer;}second=read;break;}}return first()+';'+second();})())
 // case: labeled break preserves escaped switch and head values
 ((function(){let read;outer:for(let value=0;value<3;value++){switch(0){case 0:const inner=value;read=function(){return inner+'|'+value};break outer;}}return read();})())
-// case: labeled continue exits an inner lexical for
+// case: labeled continue exits an inner lexical for with a fresh outer cell
 ((function(){let outerFirst,outerSecond,innerRead;outer:for(let outer=0;outer<2;outer++){for(let inner=0;inner<1;inner++){innerRead=function(){return inner};if(outer===0){outerFirst=function(){return outer};continue outer;}outerSecond=function(){return outer};}}return outerFirst()+'|'+outerSecond()+'|'+innerRead();})())
 // case: Function constructor lexical for cells
 (Function('let first,second;for(let value=0;value<2;value++){if(value===0)first=function(){return value};else second=function(){return value};}return first()+"|"+second();')())

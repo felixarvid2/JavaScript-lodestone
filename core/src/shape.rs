@@ -1565,6 +1565,21 @@ impl Heap {
             .collect()
     }
 
+    /// The first `limit` indices of `object`'s elements.
+    pub(crate) fn element_indices(&self, object: ObjectId, limit: usize) -> Vec<u32> {
+        let header = self.objects.get(object.0);
+        let mut elements = header.elements();
+        if header.kind == ObjectKind::Array {
+            elements.len = elements.len.min(header.payload);
+        }
+        let values = self.values.slice(elements).iter().zip(0..);
+        values
+            .filter(|(value, _)| !value.is_empty())
+            .map(|(_, index)| index)
+            .take(limit)
+            .collect()
+    }
+
     /// Whether `object` has an element or a named property with an index
     /// key.
     fn has_index_property(&self, object: ObjectId) -> bool {

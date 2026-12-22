@@ -121,6 +121,9 @@ pub(crate) fn direct(cx: &mut Cx<'_>, iterator: Value) -> Result<Iter, Throw> {
 /// `IteratorStepValue`: the next value, or `None` when done. The value is
 /// unrooted.
 pub(crate) fn step(cx: &mut Cx<'_>, iter: &mut Iter) -> Result<Option<Value>, Throw> {
+    // Every native that drains an iterator steps through here, and a native
+    // `next` runs no back-edge or call that would poll.
+    error::tick(cx)?;
     match iter {
         Iter::Array { array, index } => {
             let length = cx.heap.array_length(*array);

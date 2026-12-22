@@ -51,7 +51,7 @@ pub(crate) fn front_compile_error(error: &Error, source: &[u8], filename: &str) 
 }
 
 /// A lowering failure as the error the core throws.
-fn lower_compile_error(compiler: &Compiler<'_>, error: LowerError) -> CompileError {
+pub(crate) fn lower_compile_error(compiler: &Compiler<'_>, error: LowerError) -> CompileError {
     match error {
         LowerError::Heap(oxide_core::HeapError::OutOfMemory) => {
             let oom = compiler.intrinsic(oxide_core::Intrinsic::OutOfMemoryError);
