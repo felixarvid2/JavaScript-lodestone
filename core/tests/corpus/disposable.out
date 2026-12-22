@@ -1,0 +1,17 @@
+true false
+defer
+adopt a
+use 1
+boom y
+boom x
+SuppressedError true x y
+m
+async adopt 2
+sync end true
+boom z
+sync fallback
+tick 1
+async use
+tick 2
+tick 3
+rejected z

@@ -185,20 +185,9 @@ fn complete(cx: &mut Cx<'_>, record: ObjectId) -> Result<(), Throw> {
 
 /// `Await(value)`: the closure continues in `state`.
 fn wait(cx: &mut Cx<'_>, record: ObjectId, value: Value, state: i32) -> Result<(), Throw> {
-    root(cx, value);
     set(cx, record, STATE, Value::int32(state));
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
-    let promise = jobs::promise_resolve(cx, constructor, value)?;
-    root(cx, promise);
     let (fulfilled, rejected) = (get(cx, record, ON_FULFILLED), get(cx, record, ON_REJECTED));
-    jobs::perform_then(
-        cx,
-        promise.as_object().expect("a promise"),
-        fulfilled,
-        rejected,
-        None,
-        Value::UNDEFINED,
-    )
+    jobs::await_then(cx, value, fulfilled, rejected)
 }
 
 /// An awaited value arrived.

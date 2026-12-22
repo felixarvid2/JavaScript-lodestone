@@ -349,6 +349,8 @@ impl Printer<'_, '_> {
                 InternalTag::ArrayBuffer => "ArrayBuffer",
                 InternalTag::SharedArrayBuffer => "SharedArrayBuffer",
                 InternalTag::DataView => "DataView",
+                InternalTag::DisposableStack => "DisposableStack",
+                InternalTag::AsyncDisposableStack => "AsyncDisposableStack",
                 _ => "Object",
             },
             _ if heap.header(object).has(flags::ERROR) => "Error",

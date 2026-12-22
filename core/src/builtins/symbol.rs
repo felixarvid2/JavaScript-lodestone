@@ -39,6 +39,8 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
         "species",
         "unscopables",
         "asyncIterator",
+        "asyncDispose",
+        "dispose",
     ] {
         let id = all
             .iter()
