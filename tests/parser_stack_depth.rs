@@ -22,6 +22,18 @@ const TEST_STACK_SIZE: usize = 256 * 1024 * 1024;
 #[cfg(not(debug_assertions))]
 const TEST_STACK_SIZE: usize = 32 * 1024 * 1024;
 
+/// How much deeper than the parser's own limit functions may nest: the check
+/// that lets a function wait for its first call reads the innermost levels.
+const WAITING: usize = 260;
+
+/// The depth at which `name`, whose reference depth is `depth`, throws.
+fn throwing_depth(name: &str, depth: usize) -> usize {
+    match name {
+        "function-body" | "block-bodied arrow" => depth + WAITING,
+        _ => depth,
+    }
+}
+
 /// One nested form and the depth at which the parser first throws.
 struct Form {
     name: &'static str,
@@ -205,6 +217,7 @@ fn assert_eval_source_boundary(
         ),
     );
     assert_eq!(accepted, "OK", "{name} at depth {}", depth - 1);
+    let depth = throwing_depth(name, depth);
     let thrown = eval_string(
         context,
         &format!(
@@ -246,6 +259,7 @@ fn assert_direct_source_boundary(
     context
         .compile(&build(depth - 1))
         .unwrap_or_else(|error| panic!("{name} rejected direct depth {}: {error}", depth - 1));
+    let depth = throwing_depth(name, depth);
     assert_eq!(
         take_compile_exception_label(context, &build(depth)),
         "SyntaxError:stack overflow",
@@ -291,7 +305,10 @@ fn depth_boundaries_throw_a_catchable_syntax_error() {
             );
             // At the reference depth the throw is catchable and carries
             // QuickJS's name and message.
-            let thrown = eval_string(&mut context, &guarded_program(form, form.depth));
+            let thrown = eval_string(
+                &mut context,
+                &guarded_program(form, throwing_depth(form.name, form.depth)),
+            );
             assert_eq!(
                 thrown, "SyntaxError:stack overflow",
                 "{} at reference depth {}",
@@ -377,7 +394,10 @@ fn the_runtime_recovers_after_a_caught_parser_stack_overflow() {
         let runtime = Runtime::new_with_host_services(SystemHost::default());
         let mut context = runtime.new_context().expect("create context");
         for form in FORMS {
-            let thrown = eval_string(&mut context, &guarded_program(form, form.depth));
+            let thrown = eval_string(
+                &mut context,
+                &guarded_program(form, throwing_depth(form.name, form.depth)),
+            );
             assert_eq!(thrown, "SyntaxError:stack overflow");
             // The next, shallow evaluation on the same context still works.
             assert_eq!(eval_string(&mut context, "String(6*7)"), "42");

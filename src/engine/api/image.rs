@@ -43,6 +43,7 @@ fn publish_script(
         source,
         filename,
         debug,
+        false,
     )
     .map(|script| script.function)
     .map_err(|error| match error {

@@ -95,6 +95,14 @@ A source passes four stages:
 
 Debug positions follow the same path: the front end's pc-to-source table becomes the unit's sparse position table, from which errors take `stack`. `DebugInfoMode` (`Runtime::set_debug_info_mode`) chooses what a newly compiled function keeps: `Full`, `StripSource` (positions without source text) or `StripDebug` (neither). `Runtime::disassemble` (`qjs --disassemble`) prints the register code of a source.
 
+### Functions compiled when they are called
+
+Scripts, modules, `eval` code and the `Function` constructors compile a function when it is first called (`compiler/lazy.rs`). The parser asks `compiler/preparse.rs` for each function of 128 bytes or more that is not called where it is written. That walk checks the function without building anything and answers where it ends and which names it takes from outside; when it meets anything unusual it gives up, and the parser reads the function as before, errors included.
+
+A function the walk accepts becomes a *stub*. Its code reads each of the names, so name resolution gives it, and every function around it, the captures; then the reads are taken out. The stub's unit starts with `CompileLazy` and keeps what the compiler needs (`UnitMetadata::lazy`). On the first call the loop asks the compiler (`CompileKind::Lazy`), which parses the function alone under a root whose bindings are the captures, exchanges the contents of the stub's bytecode record with the new one, and enters the code in the same window. Every closure made from the record, before or after, runs the new code.
+
+A name that `with` or a sloppy direct `eval` may hold has no plain capture: a source where a stub reads one is compiled again without stubs. Script images and disassembly have none. The feature `lazy-stress` makes a stub of every function that can be one; run Test262 with it after changing the parser, the walk or name resolution.
+
 ## The loop
 
 `oxide_core::vm` runs register code. A frame owns a window of one register file; a call's window starts on the callee's operands inside the caller's, so no argument is copied. Calls, returns and `new` on bytecode functions stay in one loop (`vm::interp::run_at`), which matches on the typed opcode of 8-byte `Insn`s, keeps `Int32` and double fast paths inline and moves slow paths out of line (`ops`, `property`, `rare_op`). Named property access, globals and constructor sites go through inline caches stored beside the register file. A throw unwinds through each unit's handler table.

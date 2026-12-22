@@ -22,7 +22,7 @@ use crate::heap::Heap;
 use crate::heap::atom::{KeyKind, PropertyKey};
 use crate::heap::object::{NONE, ObjectKind, flags};
 use crate::runtime::{Intrinsic, Names};
-use crate::shape::{PropertyFlags, STATIC_CELL};
+use crate::shape::{Cached, PropertyFlags, STATIC_CELL};
 use crate::value::{Kind, ObjectId, ValidityCellId, Value};
 
 /// A property found by a lookup.
@@ -282,10 +282,10 @@ pub(crate) fn get(cx: &mut Cx<'_>, receiver: Value, key: PropertyKey) -> Result<
 
 /// `GetField`'s miss path: a probe of a polymorphic row, then the uncached
 /// read, and a fill of cache entry `site` when it ends in a data property of an
-/// object in transition-tree mode, found on the receiver itself, on its
-/// prototype chain, or on `%String.prototype%`'s chain for a string receiver.
-/// Accessors, dictionary-mode receivers and holders, index keys and complete
-/// misses leave the entry as it was. `fill` is false for the reserved no-cache
+/// object, found on the receiver itself, on its prototype chain, or on
+/// `%String.prototype%`'s chain for a string receiver. Accessors, index keys,
+/// complete misses and dictionaries edited too often
+/// ([`Heap::may_cache_dictionary`]) leave the entry as it was. `fill` is false for the reserved no-cache
 /// site.
 #[inline(never)]
 pub(crate) fn get_cached(
@@ -400,10 +400,9 @@ fn read_missed(
             }
             // A dictionary-mode prototype is cacheable: any change to it
             // clears the cell like any prototype's. A dictionary receiver is
-            // not (its shape does not change with its properties).
+            // while its shape changes with what the entry holds.
             if property.has(PropertyFlags::ACCESSOR)
-                || (heap.is_dictionary(holder) && holder == start)
-                || (!string && heap.is_dictionary(start))
+                || (!string && heap.is_dictionary(start) && !heap.may_cache_dictionary(start))
             {
                 break Err(Some(slot_value(heap, holder, slot, property)));
             }
@@ -447,6 +446,12 @@ fn read_missed(
         let shape = if string {
             STRING_RECEIVER_TAG
         } else {
+            let what = if holder == start {
+                Cached::Own
+            } else {
+                Cached::Absent
+            };
+            heap.note_cached(start, what);
             heap.shape_of(start).index()
         };
         // A string entry always names its holder; an own entry names none.
@@ -475,7 +480,7 @@ fn read_missed(
 /// write, and a fill when the write stored to an existing own writable data
 /// property, or added a data property through a transition of a non-dictionary,
 /// extensible object that is not a prototype. Accessors, read-only properties
-/// and dictionary objects go uncached.
+/// and additions to a dictionary go uncached.
 #[inline(never)]
 pub(crate) fn set_cached(
     cx: &mut Cx<'_>,
@@ -544,12 +549,17 @@ fn write_missed(
     set_on(cx, object, key, value, strict)?;
     let heap = &mut *cx.heap;
     let entry = match own {
-        Some((slot, property)) if plain && is_plain_data(property) => Some(IcEntry {
-            w0: before.index(),
-            w1: before.index(),
-            w2: slot,
-            w3: STATIC_CELL.index(),
-        }),
+        Some((slot, property))
+            if is_plain_data(property) && (plain || heap.may_cache_dictionary(object)) =>
+        {
+            heap.note_cached(object, Cached::Own);
+            Some(IcEntry {
+                w0: before.index(),
+                w1: before.index(),
+                w2: slot,
+                w3: STATIC_CELL.index(),
+            })
+        }
         None if plain
             && inherited_plain
             && header.flags & (flags::EXTENSIBLE | flags::USED_AS_PROTOTYPE)
