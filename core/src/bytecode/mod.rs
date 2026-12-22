@@ -456,18 +456,98 @@ impl core::ops::Deref for UnitRef<'_> {
     }
 }
 
-/// The units published before the program runs. It lives in the runtime
+/// The units that live as long as the runtime. It lives in the runtime
 /// beside the heap, not in it, so the main loop can hold `&[Insn]` across
-/// heap calls; units compiled at run time live in the heap
+/// heap calls; code that may be let go of (`eval`, the `Function`
+/// constructors) lives in the heap
 /// ([`DynamicUnits`](crate::heap::code::DynamicUnits)).
+///
+/// Between entries units go in `units`. While the loop runs it borrows the
+/// store, so units published then go in `late`, which grows without moving
+/// what it holds.
 #[derive(Default)]
 pub struct CodeStore {
     units: Vec<StoredUnit>,
+    late: LateUnits,
 }
 
 struct StoredUnit {
     unit: CodeUnit,
     call: call_plan::CallPlan,
+}
+
+impl StoredUnit {
+    fn new(unit: CodeUnit) -> Self {
+        let call = call_plan::CallPlan::of(&unit);
+        StoredUnit { unit, call }
+    }
+}
+
+/// Marks the [`CodeUnitId`] of a unit in [`LateUnits`].
+pub(crate) const LATE: u32 = 1 << 30;
+
+/// The segments of [`LateUnits`]: segment `k` holds `FIRST << k` units.
+const SEGMENTS: usize = 24;
+const FIRST: u32 = 32;
+
+type Segment = Box<[core::cell::OnceCell<StoredUnit>]>;
+
+/// Units published while the store is borrowed: segments that are never
+/// moved, each twice the one before.
+#[derive(Default)]
+struct LateUnits {
+    segments: [core::cell::OnceCell<Segment>; SEGMENTS],
+    len: core::cell::Cell<u32>,
+}
+
+impl LateUnits {
+    /// The segment of unit `index` and its place there.
+    #[inline(always)]
+    const fn place(index: u32) -> (usize, usize) {
+        let at = index + FIRST;
+        let segment = at.ilog2() - FIRST.ilog2();
+        (segment as usize, (at - (FIRST << segment)) as usize)
+    }
+
+    #[inline(always)]
+    fn get(&self, id: CodeUnitId) -> Option<&StoredUnit> {
+        // An id without the mark is past the last segment's end.
+        let (segment, place) = Self::place(id.0 ^ LATE);
+        self.segments.get(segment)?.get()?.get(place)?.get()
+    }
+
+    fn push(&self, entry: StoredUnit) -> CodeUnitId {
+        let index = self.len.get();
+        let (segment, place) = Self::place(index);
+        let segment = self
+            .segments
+            .get(segment)
+            .expect("code store overflow")
+            .get_or_init(|| {
+                (0..FIRST << segment)
+                    .map(|_| core::cell::OnceCell::new())
+                    .collect()
+            });
+        assert!(segment[place].set(entry).is_ok(), "a free place");
+        self.len.set(index + 1);
+        CodeUnitId(index | LATE)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &StoredUnit> {
+        self.segments
+            .iter()
+            .map_while(core::cell::OnceCell::get)
+            .flat_map(|segment| segment.iter())
+            .map_while(core::cell::OnceCell::get)
+    }
+
+    fn header_bytes(&self) -> usize {
+        self.segments
+            .iter()
+            .map_while(core::cell::OnceCell::get)
+            .map(|segment| core::mem::size_of_val(&**segment))
+            .sum()
+    }
 }
 
 impl CodeStore {
@@ -482,11 +562,23 @@ impl CodeStore {
     pub(crate) fn push(&mut self, unit: CodeUnit) -> CodeUnitId {
         let id = u32::try_from(self.units.len())
             .ok()
-            .filter(|&id| id < DYNAMIC)
+            .filter(|&id| id < LATE)
             .expect("code store overflow");
-        let call = call_plan::CallPlan::of(&unit);
-        self.units.push(StoredUnit { unit, call });
+        self.units.push(StoredUnit::new(unit));
         CodeUnitId(id)
+    }
+
+    /// [`CodeStore::push`] while the loop borrows the store.
+    pub(crate) fn push_late(&self, unit: CodeUnit) -> CodeUnitId {
+        self.late.push(StoredUnit::new(unit))
+    }
+
+    #[inline(always)]
+    fn entry(&self, id: CodeUnitId) -> Option<&StoredUnit> {
+        match self.units.get(id.0 as usize) {
+            Some(entry) => Some(entry),
+            None => self.late.get(id),
+        }
     }
 
     /// The unit `id`, if it is a unit of this store.
@@ -494,29 +586,30 @@ impl CodeStore {
         if id.is_dynamic() {
             return None;
         }
-        self.units.get(id.0 as usize).map(|entry| &entry.unit)
+        self.entry(id).map(|entry| &entry.unit)
     }
 
     /// The static unit `id`.
     #[inline]
+    #[track_caller]
     pub fn get(&self, id: CodeUnitId) -> &CodeUnit {
         debug_assert!(!id.is_dynamic(), "a unit of the code store");
-        &self.units[id.0 as usize].unit
+        &self.entry(id).expect("a unit of the code store").unit
     }
 
     #[inline]
     pub(crate) fn call_entry(&self, id: CodeUnitId) -> (&CodeUnit, &call_plan::CallPlan) {
         debug_assert!(!id.is_dynamic(), "a static call plan");
-        let entry = &self.units[id.0 as usize];
+        let entry = self.entry(id).expect("a unit of the code store");
         (&entry.unit, &entry.call)
     }
 
     pub fn len(&self) -> usize {
-        self.units.len()
+        self.units.len() + self.late.len.get() as usize
     }
 
     pub(crate) fn header_bytes(&self) -> usize {
-        self.units.capacity() * size_of::<StoredUnit>()
+        self.units.capacity() * size_of::<StoredUnit>() + self.late.header_bytes()
     }
 
     /// Logical instruction bytes executed from static slices. A slice
@@ -529,16 +622,18 @@ impl CodeStore {
             .fold(0, usize::saturating_add)
     }
 
-    /// Every unit with its id, in publication order.
+    /// Every unit with its id: the ones published between entries, then the
+    /// ones published while the loop ran, each in publication order.
     pub fn units(&self) -> impl Iterator<Item = (CodeUnitId, &CodeUnit)> {
-        self.units
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (CodeUnitId(index as u32), &entry.unit))
+        let early = (0..).zip(&self.units);
+        let late = (0..).zip(self.late.iter());
+        early
+            .chain(late.map(|(index, entry)| (index | LATE, entry)))
+            .map(|(id, entry)| (CodeUnitId(id), &entry.unit))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.units.is_empty()
+        self.len() == 0
     }
 
     /// `id` and its descendants in pre-order ([`Units::tree`]).
@@ -634,5 +729,29 @@ impl CodeUnit {
             + core::mem::size_of_val(&*self.captures)
             + self.debug_name.len()
             + self.metadata().map_or(0, UnitMetadata::bytes)
+    }
+}
+
+#[cfg(test)]
+mod late_tests {
+    use super::*;
+
+    #[test]
+    fn late_units_have_one_place_each() {
+        let mut last = (0, usize::MAX);
+        for index in 0..1000 {
+            let (segment, place) = LateUnits::place(index);
+            assert!(place < (FIRST as usize) << segment);
+            assert_eq!(
+                (segment, place),
+                if place == 0 && index != 0 {
+                    assert_eq!(last.1 + 1, (FIRST as usize) << last.0);
+                    (last.0 + 1, 0)
+                } else {
+                    (last.0, last.1.wrapping_add(1))
+                }
+            );
+            last = (segment, place);
+        }
     }
 }
