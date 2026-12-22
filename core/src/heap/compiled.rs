@@ -1,8 +1,8 @@
 //! The code of recent `eval` and `Function` sources, so that running the
 //! same source again does not compile it again. An entry holds the root
 //! function as compiled, which nothing runs or changes: each use makes a new
-//! closure over its bytecode. A collection drops what was not used since the
-//! one before.
+//! closure over its bytecode. A collection drops what was not run again since
+//! the one before.
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -51,7 +51,8 @@ impl Compiled {
             kind: kind.into(),
             source: source.into(),
             function,
-            used: true,
+            // Kept past a collection only once it has been used again.
+            used: false,
         });
     }
 
