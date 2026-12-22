@@ -673,6 +673,9 @@ natives! {
     ArrayBufferSlice => buffer::slice, "slice", 2;
     ArrayBufferTransfer => buffer::transfer, "transfer", 0;
     ArrayBufferTransferToFixedLength => buffer::transfer_to_fixed_length, "transferToFixedLength", 0;
+    ArrayBufferImmutable => buffer::immutable, "immutable", 0;
+    ArrayBufferSliceToImmutable => buffer::slice_to_immutable, "sliceToImmutable", 2;
+    ArrayBufferTransferToImmutable => buffer::transfer_to_immutable, "transferToImmutable", 0;
     SharedArrayBufferConstructor => buffer::shared_array_buffer_constructor, "SharedArrayBuffer", 1, constructor;
     SharedArrayBufferByteLength => buffer::shared_byte_length, "byteLength", 0;
     SharedArrayBufferGrowable => buffer::growable, "growable", 0;

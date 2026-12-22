@@ -319,6 +319,19 @@ fn this_typed(cx: &mut Cx<'_>, site: &CallSite) -> Result<(ObjectId, usize), Thr
     validate(cx, this)
 }
 
+/// `ValidateTypedArray`'s write access: the array's buffer is mutable.
+fn check_write(cx: &mut Cx<'_>, object: ObjectId) -> Result<(), Throw> {
+    let buffer = typed::view(cx.heap, object).1;
+    typed::check_mutable(cx, buffer)
+}
+
+/// [`this_typed`] for a method that writes to its receiver.
+fn this_writable(cx: &mut Cx<'_>, site: &CallSite) -> Result<(ObjectId, usize), Throw> {
+    let (object, length) = this_typed(cx, site)?;
+    check_write(cx, object)?;
+    Ok((object, length))
+}
+
 /// `TypedArrayCreateFromConstructor(C, [length])`, checking the result.
 fn create_from_constructor(
     cx: &mut Cx<'_>,
@@ -336,6 +349,7 @@ fn create_from_constructor(
     )?;
     root(cx, result);
     let (object, actual) = validate(cx, result)?;
+    check_write(cx, object)?;
     if (actual as u64) < length {
         return Err(error::type_error(cx, "TypedArray length is too small"));
     }
@@ -384,7 +398,10 @@ fn create_species(
 fn species_create(cx: &mut Cx<'_>, exemplar: ObjectId, length: u64) -> Result<ObjectId, Throw> {
     match species_of(cx, exemplar)? {
         Some(constructor) => {
-            create_species(cx, exemplar, constructor, &[Value::number(length as f64)])
+            let length = [Value::number(length as f64)];
+            let result = create_species(cx, exemplar, constructor, &length)?;
+            check_write(cx, result)?;
+            Ok(result)
         }
         None => same_type(cx, exemplar, length),
     }
@@ -858,7 +875,7 @@ pub(super) fn at(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 }
 
 pub(super) fn copy_within(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let (object, length) = this_typed(cx, &site)?;
+    let (object, length) = this_writable(cx, &site)?;
     let (target, start, end) = (site.arg(cx, 0), site.arg(cx, 1), site.arg(cx, 2));
     let to = relative(cx, target, length, 0)?;
     let from = relative(cx, start, length, 0)?;
@@ -990,7 +1007,7 @@ pub(super) fn find_last_index(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, 
 }
 
 pub(super) fn fill(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let (object, length) = this_typed(cx, &site)?;
+    let (object, length) = this_writable(cx, &site)?;
     let kind = kind_of(cx, object);
     let value = site.arg(cx, 0);
     let pattern = typed::convert(cx, kind, value)?;
@@ -1236,7 +1253,7 @@ pub(super) fn reduce_right(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
 }
 
 pub(super) fn reverse(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let (object, length) = this_typed(cx, &site)?;
+    let (object, length) = this_writable(cx, &site)?;
     let size = kind_of(cx, object).size();
     if length < 2 {
         return Ok(Value::object(object));
@@ -1256,6 +1273,7 @@ pub(super) fn set_method(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
     else {
         return Err(error::type_error(cx, "not a TypedArray"));
     };
+    check_write(cx, target)?;
     let source = site.arg(cx, 0);
     let offset = site.arg(cx, 1);
     let offset = internal::to_integer_or_infinity(cx, offset)?;
@@ -1389,7 +1407,7 @@ fn sort_in_place(cx: &mut Cx<'_>, object: ObjectId, length: usize) -> Result<(),
 
 pub(super) fn sort(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let comparator = comparator(cx, &site)?;
-    let (object, length) = this_typed(cx, &site)?;
+    let (object, length) = this_writable(cx, &site)?;
     if comparator.is_undefined() {
         sort_in_place(cx, object, length)?;
         return Ok(Value::object(object));
@@ -1682,6 +1700,7 @@ fn write_decoded(cx: &mut Cx<'_>, object: ObjectId, bytes: &[u8]) -> Result<(), 
 
 pub(super) fn set_from_base64(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_uint8(cx, &site)?;
+    check_write(cx, object)?;
     let input = site.arg(cx, 0);
     let input = string_argument(cx, input)?;
     let options = site.arg(cx, 1);
@@ -1701,6 +1720,7 @@ pub(super) fn set_from_base64(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, 
 
 pub(super) fn set_from_hex(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_uint8(cx, &site)?;
+    check_write(cx, object)?;
     let input = site.arg(cx, 0);
     let input = string_argument(cx, input)?;
     let Some(length) = typed::length(cx.heap, object) else {

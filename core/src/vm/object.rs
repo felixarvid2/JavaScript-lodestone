@@ -201,8 +201,11 @@ pub(crate) fn get_own_attributes(
             Ok(ordinary_get_own(cx, object, key))
         }
         ObjectKind::TypedArray => match typed::numeric_index(cx.heap, key) {
-            Some(index) => Ok(typed::get_element(cx, object, index)?
-                .map(|value| Descriptor::data(value, true, true, true))),
+            Some(index) => {
+                let mutable = !typed::immutable(cx.heap, object);
+                Ok(typed::get_element(cx, object, index)?
+                    .map(|value| Descriptor::data(value, mutable, true, mutable)))
+            }
             None => Ok(ordinary_get_own(cx, object, key)),
         },
         ObjectKind::ModuleNamespace => {
@@ -313,6 +316,14 @@ pub(crate) fn define_own_property(
             ordinary_define(cx, object, key, descriptor)
         }
         ObjectKind::TypedArray => match typed::numeric_index(cx.heap, key) {
+            Some(index) if typed::immutable(cx.heap, object) => {
+                if typed::valid_index(cx.heap, object, index).is_none() {
+                    return Ok(false);
+                }
+                // Nothing about an element changes, its value included.
+                let current = get_own_property(cx, object, key)?;
+                Ok(compatible(cx, false, descriptor, current.as_ref()))
+            }
             Some(index) => {
                 if typed::valid_index(cx.heap, object, index).is_none()
                     || descriptor.configurable == Some(false)
@@ -924,6 +935,10 @@ pub(crate) fn set(
             },
             ObjectKind::TypedArray => match typed::numeric_index(cx.heap, key) {
                 Some(index) => {
+                    // Refused before the value converts.
+                    if typed::immutable(cx.heap, current) {
+                        return Ok(false);
+                    }
                     if receiver == Value::object(current) {
                         typed::set_element(cx, current, index, value)?;
                         return Ok(true);

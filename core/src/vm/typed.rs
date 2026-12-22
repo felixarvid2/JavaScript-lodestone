@@ -42,10 +42,24 @@ pub(crate) fn buffer_mut(heap: &mut Heap, buffer: ObjectId) -> &mut Buffer {
 /// backing belongs to the buffer object, so every alias follows the switch.
 #[inline]
 pub(crate) fn writable<'a>(cx: &'a mut Cx<'_>, id: ObjectId) -> Result<&'a mut Buffer, Throw> {
+    check_mutable(cx, id)?;
     if let Some(bytes) = buffer(cx.heap, id).static_bytes() {
         materialize(cx, id, bytes)?;
     }
     Ok(buffer_mut(cx.heap, id))
+}
+
+/// The `TypeError` of a write to an immutable buffer.
+pub(crate) fn check_mutable(cx: &mut Cx<'_>, id: ObjectId) -> Result<(), Throw> {
+    if buffer(cx.heap, id).is_immutable() {
+        return Err(error::type_error(cx, "ArrayBuffer is immutable"));
+    }
+    Ok(())
+}
+
+/// Whether the buffer a typed array or `DataView` is over is immutable.
+pub(crate) fn immutable(heap: &Heap, object: ObjectId) -> bool {
+    buffer(heap, view(heap, object).1).is_immutable()
 }
 
 /// The safepoint can move the record. Hold only the static slice across it,

@@ -24,7 +24,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     let object_prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
     let species = WellKnown::key(cx.realm.symbols.species);
 
-    let prototype = super::plain_object(cx, Some(object_prototype), 12)?;
+    let prototype = super::plain_object(cx, Some(object_prototype), 15)?;
     cx.set_intrinsic(Intrinsic::ArrayBufferPrototype, prototype);
     let constructor = install_constructor(cx, Native::ArrayBufferConstructor)?;
     cx.set_intrinsic(Intrinsic::ArrayBuffer, constructor);
@@ -46,6 +46,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     )?;
     getter(cx, prototype, "resizable", Native::ArrayBufferResizable)?;
     getter(cx, prototype, "detached", Native::ArrayBufferDetached)?;
+    getter(cx, prototype, "immutable", Native::ArrayBufferImmutable)?;
     methods(
         cx,
         prototype,
@@ -54,6 +55,8 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
             Native::ArrayBufferSlice,
             Native::ArrayBufferTransfer,
             Native::ArrayBufferTransferToFixedLength,
+            Native::ArrayBufferSliceToImmutable,
+            Native::ArrayBufferTransferToImmutable,
         ],
     )?;
     to_string_tag(cx, prototype, "ArrayBuffer")?;
@@ -234,6 +237,7 @@ pub(crate) fn is_buffer(cx: &Cx<'_>, value: Value) -> bool {
 pub(crate) fn detach(cx: &mut Cx<'_>, value: Value) -> Result<(), Throw> {
     match value.as_object() {
         Some(object) if cx.heap.internal_tag(object) == InternalTag::ArrayBuffer => {
+            typed::check_mutable(cx, object)?;
             let buffer = typed::buffer_mut(cx.heap, object);
             let capacity = buffer.owned_bytes();
             buffer.store = Store::Owned(Vec::new());
@@ -470,6 +474,7 @@ fn slice_into(
     if target == source {
         return Err(error::type_error(cx, "cannot use identical ArrayBuffer"));
     }
+    typed::check_mutable(cx, target)?;
     if typed::buffer(cx.heap, target).len() < count {
         return Err(error::type_error(cx, "new ArrayBuffer is too small"));
     }
@@ -486,8 +491,16 @@ fn slice_into(
     Ok(result)
 }
 
+/// `ArrayBufferCopyAndDetach`'s `preserveResizability`.
+#[derive(Clone, Copy, PartialEq)]
+enum Preserve {
+    Resizability,
+    FixedLength,
+    Immutable,
+}
+
 /// `ArrayBufferCopyAndDetach(O, newLength, preserveResizability)`.
-fn transfer_buffer(cx: &mut Cx<'_>, site: CallSite, preserve: bool) -> Result<Value, Throw> {
+fn transfer_buffer(cx: &mut Cx<'_>, site: CallSite, preserve: Preserve) -> Result<Value, Throw> {
     let object = this_buffer(cx, &site, InternalTag::ArrayBuffer)?;
     let length = site.arg(cx, 0);
     let len = if length.is_undefined() {
@@ -499,7 +512,14 @@ fn transfer_buffer(cx: &mut Cx<'_>, site: CallSite, preserve: bool) -> Result<Va
     if buffer.detached {
         return Err(error::type_error(cx, "ArrayBuffer is detached"));
     }
-    let max = if preserve { buffer.max } else { None };
+    if buffer.is_immutable() {
+        return Err(error::type_error(cx, "ArrayBuffer is immutable"));
+    }
+    let max = if preserve == Preserve::Resizability {
+        buffer.max
+    } else {
+        None
+    };
     // AllocateArrayBuffer: past the maximum is a RangeError.
     if max.is_some_and(|max| len > max as u64) {
         return Err(error::range_error(cx, "invalid array buffer length"));
@@ -518,6 +538,9 @@ fn transfer_buffer(cx: &mut Cx<'_>, site: CallSite, preserve: bool) -> Result<Va
             result
         };
         detach(cx, Value::object(object))?;
+        if preserve == Preserve::Immutable {
+            freeze(cx, result);
+        }
         return Ok(Value::object(result));
     }
     let prototype = cx.realm.intrinsic(Intrinsic::ArrayBufferPrototype);
@@ -528,15 +551,70 @@ fn transfer_buffer(cx: &mut Cx<'_>, site: CallSite, preserve: bool) -> Result<Va
     source.detached = true;
     let store = core::mem::replace(&mut source.store, Store::Owned(Vec::new()));
     typed::buffer_mut(cx.heap, result).store = store;
+    if preserve == Preserve::Immutable {
+        freeze(cx, result);
+    }
     Ok(Value::object(result))
 }
 
+/// Makes the new buffer `object`, which owns its bytes or borrows an asset,
+/// immutable. An asset's bytes are copied on no write, so they stay.
+fn freeze(cx: &mut Cx<'_>, object: ObjectId) {
+    let store = &mut typed::buffer_mut(cx.heap, object).store;
+    if let Store::Owned(bytes) = store {
+        *store = Store::Immutable(core::mem::take(bytes));
+    }
+}
+
 pub(super) fn transfer(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    transfer_buffer(cx, site, true)
+    transfer_buffer(cx, site, Preserve::Resizability)
 }
 
 pub(super) fn transfer_to_fixed_length(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    transfer_buffer(cx, site, false)
+    transfer_buffer(cx, site, Preserve::FixedLength)
+}
+
+pub(super) fn transfer_to_immutable(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    transfer_buffer(cx, site, Preserve::Immutable)
+}
+
+pub(super) fn immutable(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let object = this_buffer(cx, &site, InternalTag::ArrayBuffer)?;
+    Ok(Value::bool(typed::buffer(cx.heap, object).is_immutable()))
+}
+
+pub(super) fn slice_to_immutable(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let object = this_buffer(cx, &site, InternalTag::ArrayBuffer)?;
+    if typed::buffer(cx.heap, object).detached {
+        return Err(error::type_error(cx, "ArrayBuffer is detached"));
+    }
+    let len = typed::buffer(cx.heap, object).len();
+    let start = site.arg(cx, 0);
+    let start = internal::to_integer_or_infinity(cx, start)?;
+    let first = super::relative(start, len);
+    let end = site.arg(cx, 1);
+    let last = if end.is_undefined() {
+        len
+    } else {
+        let end = internal::to_integer_or_infinity(cx, end)?;
+        super::relative(end, len)
+    };
+    let source = typed::buffer(cx.heap, object);
+    if source.detached {
+        return Err(error::type_error(cx, "ArrayBuffer is detached"));
+    }
+    // The conversions may have shrunk the source below the slice.
+    if source.len() < last {
+        return Err(error::range_error(cx, "invalid array buffer length"));
+    }
+    let count = last.saturating_sub(first);
+    let result = new_array_buffer(cx, count)?;
+    if count > 0 {
+        let bytes = typed::buffer(cx.heap, object).to_vec(first, count);
+        typed::buffer_mut(cx.heap, result).write(0, &bytes);
+    }
+    freeze(cx, result);
+    Ok(Value::object(result))
 }
 
 // ---- SharedArrayBuffer.prototype ----
@@ -776,6 +854,8 @@ fn get_value(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
 /// `SetViewValue(view, requestIndex, isLittleEndian, type, value)`.
 fn set_value(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value, Throw> {
     let object = this_view_method(cx, &site)?;
+    let store = typed::view(cx.heap, object).1;
+    typed::check_mutable(cx, store)?;
     let index = site.arg(cx, 0);
     let index = to_index(cx, index)?;
     let value = site.arg(cx, 1);
