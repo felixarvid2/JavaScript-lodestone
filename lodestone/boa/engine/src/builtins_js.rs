@@ -486,19 +486,17 @@ impl JsWeakMap {
 
     fn invoke(
         &self,
-        name: &'static str,
+        method: usize,
         args: &[JsValue],
         context: &mut Context<'_>,
     ) -> JsResult<JsValue> {
-        let method = self.0.get(JsString::from_static(name), context)?;
-        let method = method
-            .as_callable()
-            .ok_or_else(|| JsNativeError::typ().with_message("not a function"))?;
+        // The page may have replaced the prototype's.
+        let method = context.state.objects().weak_map_methods[method].clone();
         method.call(&self.0.clone().into(), args, context)
     }
 
     pub fn get(&self, key: &JsObject, context: &mut Context<'_>) -> JsResult<JsValue> {
-        self.invoke("get", &[key.clone().into()], context)
+        self.invoke(0, &[key.clone().into()], context)
     }
 
     pub fn set(
@@ -507,19 +505,15 @@ impl JsWeakMap {
         value: JsValue,
         context: &mut Context<'_>,
     ) -> JsResult<JsValue> {
-        self.invoke("set", &[key.clone().into(), value], context)
+        self.invoke(1, &[key.clone().into(), value], context)
     }
 
     pub fn has(&self, key: &JsObject, context: &mut Context<'_>) -> JsResult<bool> {
-        Ok(self
-            .invoke("has", &[key.clone().into()], context)?
-            .to_boolean())
+        Ok(self.invoke(2, &[key.clone().into()], context)?.to_boolean())
     }
 
     pub fn delete(&self, key: &JsObject, context: &mut Context<'_>) -> JsResult<bool> {
-        Ok(self
-            .invoke("delete", &[key.clone().into()], context)?
-            .to_boolean())
+        Ok(self.invoke(3, &[key.clone().into()], context)?.to_boolean())
     }
 }
 

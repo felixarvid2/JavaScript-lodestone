@@ -810,6 +810,9 @@ pub(crate) fn object_expected(cx: &mut Cx<'_>, class: &str) -> Throw {
 #[cold]
 #[inline(never)]
 pub(crate) fn string_too_long(cx: &mut Cx<'_>) -> Throw {
+    if cx.host.embedder.is_some() {
+        return throw(cx, ErrorKind::Range, "Invalid string length");
+    }
     throw(cx, ErrorKind::Internal, "string too long")
 }
 

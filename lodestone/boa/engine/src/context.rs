@@ -218,21 +218,28 @@ impl ContextBuilder {
             data: OnceCell::new(),
             realm: Realm::default(),
         };
-        let mut global = |name: &'static str| {
-            let value = context
-                .global_object()
-                .get(JsString::from_static(name), &mut context)?;
+        let global = context.global_object();
+        let mut member = |object: &JsObject, name: &'static str| {
+            let value = object.get(JsString::from_static(name), &mut context)?;
             value.as_object().ok_or_else(|| {
                 JsError::from(JsNativeError::typ().with_message("a missing builtin"))
             })
         };
+        let weak_map = member(&global, "WeakMap")?;
+        let prototype = member(&weak_map, "prototype")?;
         let objects = Originals {
-            error: global("Error")?,
-            reflect: global("Reflect")?,
-            proxy: global("Proxy")?,
-            parse_int: global("parseInt")?,
-            parse_float: global("parseFloat")?,
-            weak_map: global("WeakMap")?,
+            error: member(&global, "Error")?,
+            reflect: member(&global, "Reflect")?,
+            proxy: member(&global, "Proxy")?,
+            parse_int: member(&global, "parseInt")?,
+            parse_float: member(&global, "parseFloat")?,
+            weak_map: weak_map.clone(),
+            weak_map_methods: [
+                member(&prototype, "get")?,
+                member(&prototype, "set")?,
+                member(&prototype, "has")?,
+                member(&prototype, "delete")?,
+            ],
         };
         let _ = context.state.objects.set(objects);
         Ok(context)

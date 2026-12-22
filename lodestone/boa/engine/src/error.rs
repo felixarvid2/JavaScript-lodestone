@@ -441,6 +441,22 @@ impl Context<'_> {
         }))
     }
 
+    /// The error whose value is `value`, with the text of an error object.
+    /// [`JsError::from_opaque`] has no context to read that from.
+    pub fn error_of(&mut self, value: JsValue) -> JsError {
+        let shown = Some(self.text_of(&value));
+        JsError(Box::new(Repr::Opaque { value, shown }))
+    }
+
+    /// What a developer is shown of `value`: `name: message` and where, for an
+    /// error object. Runs no script.
+    pub fn text_of(&mut self, value: &JsValue) -> Rc<str> {
+        match self.lower(value) {
+            Ok(value) => self.describe(value),
+            Err(_) => value.display().to_string().into(),
+        }
+    }
+
     /// The error of a full heap.
     #[cold]
     pub(crate) fn heap_error(&mut self, _: oxide_core::HeapError) -> JsError {
