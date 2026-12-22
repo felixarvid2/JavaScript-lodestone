@@ -594,3 +594,61 @@ fn recursion_through_bind_takes_no_native_stack() {
         "3,ab3"
     );
 }
+
+/// A host object that holds itself, as an event target that is its own listener.
+#[derive(Trace, JsData)]
+struct Ring {
+    itself: RefCell<Option<JsObject>>,
+    #[unsafe_ignore_trace]
+    finalized: Rc<Cell<u32>>,
+    #[unsafe_ignore_trace]
+    _owned: Rc<()>,
+}
+
+impl Finalize for Ring {
+    fn finalize(&self) {
+        self.finalized.set(self.finalized.get() + 1);
+    }
+}
+
+#[test]
+fn a_dropped_context_frees_rings_of_host_objects() {
+    let (finalized, owned) = (Rc::new(Cell::new(0)), Rc::new(()));
+    let ring = |context: &mut Context<'_>, name: &str| {
+        let object = JsObject::from_proto_and_data(
+            None,
+            Ring {
+                itself: RefCell::default(),
+                finalized: Rc::clone(&finalized),
+                _owned: Rc::clone(&owned),
+            },
+        );
+        context
+            .register_global_property(js_string!(name), object.clone(), Attribute::all())
+            .unwrap();
+        let data = object.downcast_ref::<Ring>().unwrap();
+        *data.itself.borrow_mut() = Some(object.clone());
+        drop(data);
+        object
+    };
+
+    let mut context = Context::default();
+    ring(&mut context, "one");
+    // A ring of two, and a function that holds the object it is a property of.
+    let (a, b) = (ring(&mut context, "a"), ring(&mut context, "b"));
+    *a.downcast_ref::<Ring>().unwrap().itself.borrow_mut() = Some(b.clone());
+    *b.downcast_ref::<Ring>().unwrap().itself.borrow_mut() = Some(a.clone());
+    let method = NativeFunction::from_copy_closure_with_captures(
+        |_, _, held: &JsObject, _| Ok(held.clone().into()),
+        a.clone(),
+    )
+    .to_js_function(context.realm());
+    a.set(js_string!("method"), method, true, &mut context)
+        .unwrap();
+    drop((a, b));
+    assert_eq!(text(&mut context, "String(a.method() === a)"), "true");
+    context.collect_garbage();
+    assert_eq!((finalized.get(), Rc::strong_count(&owned)), (0, 4));
+    drop(context);
+    assert_eq!((finalized.get(), Rc::strong_count(&owned)), (3, 1));
+}
