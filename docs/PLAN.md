@@ -3,8 +3,8 @@
 Skriven 2026-12-22. Ägaren valde B samma dag: forken av quickjs-oxide.
 
 **Status: grind 1 är godkänd och Lodestone kör på motorn** sedan 2026-12-22 (D21 där). Mätningarna
-står i [GATE1.md](GATE1.md), och de från fas 0 i [PHASE0.md](PHASE0.md). Avsnitten nedan är planen som den skrevs, med rättningar där arbetet
-visade något annat.
+står i [GATE1.md](GATE1.md), och de från fas 0 i [PHASE0.md](PHASE0.md).
+Avsnitten nedan är planen som den skrevs, med rättningar där arbetet visade något annat.
 
 ## 1. Kort version
 
