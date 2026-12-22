@@ -69,6 +69,11 @@ Errors
   `Context::error_of` and `Context::text_of` (not in Boa) do.
 - `HostHooks::shown_path` (not in Boa) says how `stack` names a source path.
 
+Startup
+
+- `boa_engine::images` (not in Boa) loads scripts compiled when the program
+  was built instead of compiling them again.
+
 Garbage collection
 
 - `boa_gc::Gc` is an `Rc` that the collector follows through `Trace`. A field
