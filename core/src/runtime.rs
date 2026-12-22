@@ -127,6 +127,7 @@ intrinsics! {
     BigInt64Array,
     BigUint64Array,
     ArrayBuffer,
+    SharedArrayBuffer,
     /// `Array.prototype.values`, which is also `arguments[@@iterator]`.
     ArrayValues,
     /// The global lexical environment's dictionary.

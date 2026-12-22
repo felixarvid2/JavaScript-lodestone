@@ -1984,11 +1984,6 @@ pub(crate) fn copy_data_properties(
     result
 }
 
-/// `SpeciesConstructor` is not ported (`Symbol.species` is dropped): the
-/// intrinsic constructor is used.
-#[allow(dead_code)]
-pub(crate) const SPECIES_DROPPED: () = ();
-
 /// An `InternalError` for a construct the core does not support.
 #[cold]
 pub(crate) fn unsupported(cx: &mut Cx<'_>, construct: &str) -> Throw {

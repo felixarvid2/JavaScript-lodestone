@@ -1,7 +1,7 @@
 //! `%TypedArray%` and the twelve typed-array constructors. A typed array is an
 //! `ObjectKind::TypedArray` record over a buffer (`vm::typed`).
-//! `Symbol.species` is not consulted: the methods that create a typed array
-//! make one of the receiver's kind through its intrinsic constructor.
+//! `map`, `filter`, `slice` and `subarray` create their result through
+//! `TypedArraySpeciesCreate`, the others one of the receiver's kind.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -12,7 +12,7 @@ use core::cmp::Ordering;
 
 use super::bigint::to_index;
 use super::buffer::{is_buffer, new_array_buffer};
-use super::{Native, accessor, getter, methods};
+use super::{Native, accessor, getter, methods, species};
 use crate::heap::HeapError;
 use crate::heap::buffer::{ElementKind, View};
 use crate::heap::object::{InternalData, InternalTag, ObjectKind};
@@ -331,8 +331,55 @@ fn create_from_constructor(
     Ok(object)
 }
 
-/// A typed array of the receiver's kind (`TypedArraySpeciesCreate` with the
-/// species dropped, `TypedArrayCreateSameType`).
+/// `TypedArraySpeciesCreate`'s constructor: `None` when it is the intrinsic
+/// constructor of the exemplar's kind, which the caller need not observe.
+fn species_of(cx: &mut Cx<'_>, exemplar: ObjectId) -> Result<Option<Value>, Throw> {
+    let kind = kind_of(cx, exemplar);
+    let default = constructor_intrinsic(kind);
+    let constructor = species::constructor(
+        cx,
+        exemplar,
+        prototype_intrinsic(kind),
+        default,
+        Intrinsic::TypedArray,
+    )?;
+    Ok((constructor != Value::object(cx.realm.intrinsic(default))).then_some(constructor))
+}
+
+/// `TypedArraySpeciesCreate(exemplar, args)` with a species constructor:
+/// `TypedArrayCreateFromConstructor` and the content type check.
+fn create_species(
+    cx: &mut Cx<'_>,
+    exemplar: ObjectId,
+    constructor: Value,
+    args: &[Value],
+) -> Result<ObjectId, Throw> {
+    let result = crate::vm::construct(cx, constructor, args, constructor)?;
+    root(cx, result);
+    let (object, actual) = validate(cx, result)?;
+    if let [length] = args
+        && (actual as f64) < length.as_f64().expect("a length")
+    {
+        return Err(error::type_error(cx, "TypedArray length is too small"));
+    }
+    let kind = kind_of(cx, object);
+    if kind.is_bigint() != kind_of(cx, exemplar).is_bigint() {
+        return Err(content_type_error(cx, kind));
+    }
+    Ok(object)
+}
+
+/// `TypedArraySpeciesCreate(exemplar, « length »)`.
+fn species_create(cx: &mut Cx<'_>, exemplar: ObjectId, length: u64) -> Result<ObjectId, Throw> {
+    match species_of(cx, exemplar)? {
+        Some(constructor) => {
+            create_species(cx, exemplar, constructor, &[Value::number(length as f64)])
+        }
+        None => same_type(cx, exemplar, length),
+    }
+}
+
+/// A typed array of the receiver's kind (`TypedArrayCreateSameType`).
 fn same_type(cx: &mut Cx<'_>, exemplar: ObjectId, length: u64) -> Result<ObjectId, Throw> {
     let kind = kind_of(cx, exemplar);
     create(cx, kind, length)
@@ -893,7 +940,7 @@ pub(super) fn filter(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             kept.push(value);
         }
     }
-    let result = same_type(cx, object, kept.len() as u64)?;
+    let result = species_create(cx, object, kept.len() as u64)?;
     for (index, value) in kept.into_iter().enumerate() {
         set(cx, result, index, value)?;
     }
@@ -994,7 +1041,7 @@ pub(super) fn map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (object, length) = this_typed(cx, &site)?;
     let callback = callback(cx, &site)?;
     let this_arg = site.arg(cx, 1);
-    let result = same_type(cx, object, length as u64)?;
+    let result = species_create(cx, object, length as u64)?;
     for index in 0..length {
         let value = get(cx, object, index)?;
         root(cx, value);
@@ -1131,14 +1178,14 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let first = relative(cx, start, length, 0)?;
     let last = relative(cx, end, length, length)?;
     let count = last.saturating_sub(first);
-    let result = same_type(cx, object, count as u64)?;
+    let result = species_create(cx, object, count as u64)?;
     if count > 0 {
         let Some(length) = typed::length(cx.heap, object) else {
             return Err(error::type_error(cx, OUT_OF_BOUNDS));
         };
         let last = last.min(length);
         let count = last.saturating_sub(first);
-        copy_elements(cx, object, first, result, 0, count)?;
+        slice_elements(cx, object, first, result, count)?;
     }
     Ok(Value::object(result))
 }
@@ -1263,6 +1310,42 @@ pub(super) fn with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     Ok(Value::object(result))
 }
 
+/// `slice`'s copy into its result, which a species constructor may have put
+/// over the source's own buffer: the specification copies forwards, one byte
+/// (or, between kinds, one element) at a time.
+fn slice_elements(
+    cx: &mut Cx<'_>,
+    source: ObjectId,
+    from: usize,
+    target: ObjectId,
+    count: usize,
+) -> Result<(), Throw> {
+    let (source_view, source_buffer) = typed::view(cx.heap, source);
+    let (target_view, target_buffer) = typed::view(cx.heap, target);
+    if source_view.kind != target_view.kind {
+        for index in 0..count {
+            let mark = cx.heap.roots().mark();
+            let value = get(cx, source, from + index)?;
+            root(cx, value);
+            set(cx, target, index, value)?;
+            cx.heap.roots().truncate(mark);
+        }
+        return Ok(());
+    }
+    let size = source_view.kind.size();
+    let start = source_view.byte_offset + from * size;
+    let dest = target_view.byte_offset;
+    let bytes = count * size;
+    if source_buffer == target_buffer && dest > start && dest - start < bytes {
+        // A forward copy onto a later, overlapping range repeats the bytes
+        // before the destination.
+        let period = typed::buffer(cx.heap, source_buffer).to_vec(start, dest - start);
+        let repeated: Vec<u8> = period.iter().copied().cycle().take(bytes).collect();
+        return typed::write(cx, target_buffer, dest, &repeated);
+    }
+    copy_elements(cx, source, from, target, 0, count)
+}
+
 /// `subarray(start, end)`: a view of the same buffer.
 pub(super) fn subarray(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_any(cx, &site)?;
@@ -1277,6 +1360,9 @@ pub(super) fn subarray(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     let mut args = vec![Value::object(buffer), Value::number(begin as f64)];
     if !tracking {
         args.push(Value::number(last.saturating_sub(first) as f64));
+    }
+    if let Some(constructor) = species_of(cx, object)? {
+        return create_species(cx, object, constructor, &args).map(Value::object);
     }
     let constructor = Value::object(cx.realm.intrinsic(constructor_intrinsic(view.kind)));
     let result = crate::vm::construct(cx, constructor, &args, constructor)?;

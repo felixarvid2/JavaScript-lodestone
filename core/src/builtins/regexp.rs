@@ -3,8 +3,8 @@
 //! `toString`, `compile`, the flag accessors and the `Symbol.match`,
 //! `matchAll`, `replace`, `search` and `split` protocol, and
 //! `%RegExpStringIteratorPrototype%`. Programs run on a string's own one-byte
-//! or two-byte storage. `Symbol.species` is dropped: `matchAll` and `split`
-//! construct `%RegExp%`.
+//! or two-byte storage. `matchAll` and `split` construct through
+//! `SpeciesConstructor`.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -15,8 +15,8 @@ use oxide_regexp::{ExecError, RegExpFlags, RegExpMatch};
 
 use super::string::{substitution, substring_value};
 use super::{
-    Native, accessor, install_constructor, link_constructor, methods, plain_object, string_units,
-    symbol_method, to_string_id, to_string_tag,
+    Native, accessor, install_constructor, link_constructor, methods, plain_object, species,
+    string_units, symbol_method, to_string_id, to_string_tag,
 };
 use crate::heap::HeapError;
 use crate::heap::object::{InternalTag, ObjectKind};
@@ -1002,16 +1002,27 @@ pub(super) fn symbol_match(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
     }
 }
 
+/// `SpeciesConstructor(R, %RegExp%)`, rooted.
+fn species_constructor(cx: &mut Cx<'_>, object: ObjectId) -> Result<Value, Throw> {
+    species::constructor(
+        cx,
+        object,
+        Intrinsic::RegExpPrototype,
+        Intrinsic::RegExp,
+        Intrinsic::RegExp,
+    )
+}
+
 /// `RegExp.prototype[Symbol.matchAll](string)`.
 pub(super) fn symbol_match_all(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_object(cx, &site)?;
     let string = site.arg(cx, 0);
     let string = to_string_id(cx, string)?;
     root(cx, Value::string(string));
+    let constructor = species_constructor(cx, object)?;
     let flags = flags_text(cx, object)?;
     let flags_value = string_units(cx, &flags)?;
     root(cx, flags_value);
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::RegExp));
     let matcher = crate::vm::construct(
         cx,
         constructor,
@@ -1019,7 +1030,7 @@ pub(super) fn symbol_match_all(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
         constructor,
     )?;
     root(cx, matcher);
-    let matcher_object = matcher.as_object().expect("a RegExp");
+    let matcher_object = matcher.as_object().expect("a constructed object");
     let index = last_index(cx, object)?;
     set_last_index(cx, matcher_object, index_value(index))?;
     let global = has(&flags, b'g');
@@ -1396,12 +1407,21 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
     let string = site.arg(cx, 0);
     let string = to_string_id(cx, string)?;
     root(cx, Value::string(string));
+    let constructor = species_constructor(cx, object)?;
+    let intrinsic = constructor == Value::object(cx.realm.intrinsic(Intrinsic::RegExp));
     let mut flags = flags_text(cx, object)?;
+    let limit = site.arg(cx, 1);
     let unicode = has(&flags, b'u') || has(&flags, b'v');
     // A non-sticky original searches for the next match where the sticky
-    // splitter would try each position.
+    // splitter would try each position. Converting an object `limit` could
+    // recompile the original after the splitter was made from it.
     let searcher = match cx.realm.regexp_flags.get() {
-        Some(cache) if !has(&flags, b'y') && pristine_flags(cx, object, &cache).is_some() => {
+        Some(cache)
+            if intrinsic
+                && limit.as_object().is_none()
+                && !has(&flags, b'y')
+                && pristine_flags(cx, object, &cache).is_some() =>
+        {
             Some(cx.heap.header(object).payload)
         }
         _ => None,
@@ -1416,7 +1436,6 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
     } else {
         let flags_value = string_units(cx, &flags)?;
         root(cx, flags_value);
-        let constructor = Value::object(cx.realm.intrinsic(Intrinsic::RegExp));
         let splitter = crate::vm::construct(
             cx,
             constructor,
@@ -1424,9 +1443,8 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
             constructor,
         )?;
         root(cx, splitter);
-        splitter.as_object().expect("a RegExp")
+        splitter.as_object().expect("a constructed object")
     };
-    let limit = site.arg(cx, 1);
     let limit = if limit.is_undefined() {
         u32::MAX
     } else {
@@ -1447,7 +1465,10 @@ pub(super) fn symbol_split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
         }
         return internal::array_from_list(cx, &parts).map(Value::object);
     }
-    let fast = cx.heap.object_kind(splitter) == ObjectKind::RegExp && intrinsic_exec(cx, splitter)?;
+    // A species constructor's splitter may be observed, or not be sticky.
+    let fast = intrinsic
+        && cx.heap.object_kind(splitter) == ObjectKind::RegExp
+        && intrinsic_exec(cx, splitter)?;
     let push = |cx: &mut Cx<'_>, parts: &mut Vec<Value>, value: Value| {
         root(cx, value);
         parts.push(value);
