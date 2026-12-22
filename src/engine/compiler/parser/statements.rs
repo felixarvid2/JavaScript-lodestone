@@ -231,7 +231,9 @@ impl<'source> Parser<'source> {
             .context
             .break_controls
             .iter()
-            .any(|control| control.label_name.as_deref() == Some(label_name.as_str()))
+            .flat_map(|control| &control.labels)
+            .chain(&self.current_ir().context.pending_labels)
+            .any(|label| label == &label_name)
         {
             return Err(self.syntax_here("duplicate label name"));
         }
@@ -256,11 +258,18 @@ impl<'source> Parser<'source> {
         position: StatementPosition,
         label_name: String,
     ) -> Result<(), Error> {
+        // A chain of labels is one label set (14.13.4), which the statement
+        // after the last label receives. QuickJS gives an iteration statement
+        // the last label only (QUICKJS-SPEC-049).
+        if self.label_ahead().is_some() {
+            self.current_ir_mut()
+                .context
+                .pending_labels
+                .push(label_name);
+            let body_position = self.labelled_body_position(position);
+            return self.parse_statement_or_decl(completion, body_position);
+        }
         match self.current().kind {
-            // QuickJS passes a directly attached label into an iteration
-            // statement's BlockEnv. A second label first becomes a regular
-            // labelled statement, preserving the pinned release's current
-            // multiple-label continue behavior.
             TokenKind::Keyword(Keyword::While) => {
                 self.parse_while_statement(completion, Some(label_name))
             }
@@ -287,11 +296,7 @@ impl<'source> Parser<'source> {
             entry_depth,
             0,
         );
-        let body_position = if !self.current_ir().strict && position.allows_labelled_annex_b() {
-            StatementPosition::AnnexBLabelBody
-        } else {
-            StatementPosition::Single
-        };
+        let body_position = self.labelled_body_position(position);
         self.parse_statement_or_decl(completion, body_position)?;
         self.require_stack_depth(entry_depth, "labeled statement")?;
 
@@ -307,6 +312,14 @@ impl<'source> Parser<'source> {
         }
         self.finish_control_statement();
         Ok(())
+    }
+
+    fn labelled_body_position(&self, position: StatementPosition) -> StatementPosition {
+        if !self.current_ir().strict && position.allows_labelled_annex_b() {
+            StatementPosition::AnnexBLabelBody
+        } else {
+            StatementPosition::Single
+        }
     }
 
     pub(in crate::engine::compiler) fn parse_block_statement(

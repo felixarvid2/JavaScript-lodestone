@@ -24,11 +24,13 @@ use crate::heap::{AtomMode, BytecodeTemplate, Heap, HeapError};
 use crate::runtime::{Intrinsic, Realm};
 use crate::value::{ObjectId, Value};
 
-/// The code store a compilation publishes into: owned before the program
-/// runs (units go in the static store), shared while it runs (units go in
-/// the heap).
+/// The code store and where a compilation publishes.
 enum Store<'a> {
+    /// Into the store, which no loop borrows.
     Owned(&'a mut CodeStore),
+    /// Into the store, which the running loop borrows.
+    Late(&'a CodeStore),
+    /// Into the heap, which frees the units nothing reaches.
     Shared(&'a CodeStore),
 }
 
@@ -83,10 +85,17 @@ impl<'a> Compiler<'a> {
         Compiler::with(heap, Store::Owned(code), realm, AtomMode::Pin)
     }
 
+    /// [`Compiler::owned`] while the loop runs: the units live as long as
+    /// the runtime, their constants as long as something reaches them.
+    pub(crate) fn late(heap: &'a mut Heap, code: &'a CodeStore, realm: &'a Realm) -> Self {
+        Compiler::with(heap, Store::Late(code), realm, AtomMode::Hold)
+    }
+
     /// The same parts for a shorter borrow (a host callback's view).
     pub fn reborrow(&mut self) -> Compiler<'_> {
         let code = match &mut self.code {
             Store::Owned(code) => Store::Owned(code),
+            Store::Late(code) => Store::Late(code),
             Store::Shared(code) => Store::Shared(code),
         };
         Compiler {
@@ -230,7 +239,7 @@ impl<'a> Compiler<'a> {
     pub fn units(&self) -> Units<'_> {
         let code = match &self.code {
             Store::Owned(code) => &**code,
-            Store::Shared(code) => *code,
+            Store::Late(code) | Store::Shared(code) => *code,
         };
         Units {
             code,
@@ -243,10 +252,10 @@ impl<'a> Compiler<'a> {
     }
 
     /// Validates `unit`, reserves its cache entries and publishes it: into
-    /// the code store before the program runs (its key atoms pinned), into
-    /// the heap (pinned until the compilation ends, its bytes charged to the
-    /// collection trigger) while it runs. Its children must be published
-    /// first. A cap check may collect before the unit is installed.
+    /// the code store (its key atoms pinned), or into the heap (pinned until
+    /// the compilation ends, its bytes charged to the collection trigger).
+    /// Its children must be published first. A cap check may collect before
+    /// the unit is installed.
     pub fn publish(&mut self, mut unit: CodeUnit) -> Result<CodeUnitId, ValidateError> {
         validate::validate(&unit, &|id| self.units().lookup(id))?;
         let dynamic = matches!(self.code, Store::Shared(_));
@@ -266,16 +275,17 @@ impl<'a> Compiler<'a> {
                 at: None,
                 kind: validate::ValidateErrorKind::OutOfMemory,
             })?;
-        match &mut self.code {
+        if !dynamic {
             // A static unit lives as long as the runtime, and so do its keys,
-            // wherever they were interned.
-            Store::Owned(code) => {
-                // Pinning is idempotent, so a key used twice needs no dedup.
-                for atom in unit.key_atom_uses() {
-                    self.heap.pin_atom(atom);
-                }
-                Ok(code.push(unit))
+            // wherever they were interned. Pinning is idempotent, so a key
+            // used twice needs no dedup.
+            for atom in unit.key_atom_uses() {
+                self.heap.pin_atom(atom);
             }
+        }
+        match &mut self.code {
+            Store::Owned(code) => Ok(code.push(unit)),
+            Store::Late(code) => Ok(code.push_late(unit)),
             Store::Shared(_) => {
                 self.heap.gc.allocated = self.heap.gc.allocated.saturating_add(unit.bytes());
                 Ok(self.heap.code.publish(unit, &mut self.heap.gc.room))
@@ -293,7 +303,7 @@ impl<'a> Compiler<'a> {
     ) -> Result<ObjectId, HeapError> {
         let code = match &self.code {
             Store::Owned(code) => &**code,
-            Store::Shared(code) => *code,
+            Store::Late(code) | Store::Shared(code) => *code,
         };
         let code = Units {
             code,

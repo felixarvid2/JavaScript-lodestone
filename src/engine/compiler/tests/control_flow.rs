@@ -467,7 +467,9 @@ fn labels_use_per_function_quickjs_break_control_search() {
     for source in [
         "duplicate: { duplicate: 1; }",
         "regular: { continue regular; }",
-        "outer: inner: while(true){ continue outer; }",
+        "outer: inner: { continue outer; }",
+        "outer: inner: if(true) while(true){ continue outer; }",
+        "outer: other: outer: while(false);",
         "outer: while(false) (function(){ break outer; })",
     ] {
         let error = compile_unlinked_script(source).unwrap_err();
@@ -478,9 +480,25 @@ fn labels_use_per_function_quickjs_break_control_search() {
     }
     let duplicate = compile_unlinked_script("duplicate: { duplicate: 1; }").unwrap_err();
     assert_eq!(duplicate.message(), "duplicate label name");
-    let multiple =
-        compile_unlinked_script("outer: inner: while(true){ continue outer; }").unwrap_err();
-    assert_eq!(multiple.message(), "break/continue label not found");
+    for head in [
+        "for(;i<3;)",
+        "while(i<3)",
+        "for(var k in {a:0,b:0,c:0})",
+        "for(var k of [0,0,0])",
+    ] {
+        for jump in ["continue a", "continue b"] {
+            let source =
+                format!("(function(){{var i=0; a: b: {head}{{i++;{jump};}} return i;}})()");
+            assert_eq!(evaluate_in_context(&source), Value::Int(3), "{source}");
+        }
+    }
+    assert_eq!(
+        evaluate_in_context(
+            "(function(){var i=0; a: b: do{i++;continue a;}while(i<3); return i;})()"
+        ),
+        Value::Int(3)
+    );
+    assert_eq!(evaluate("a: b: { 1; break a; 2; }"), Value::Int(1));
 
     let bytecode = compile_script("outer: while(true){ break outer; }").unwrap();
     assert!(

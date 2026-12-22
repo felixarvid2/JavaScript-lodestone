@@ -853,7 +853,7 @@ pub(crate) type NamedCapture<'a> = &'a dyn Fn(&[u16]) -> Option<Option<Vec<u16>>
 /// `GetSubstitution`: the replacement text for a match of `matched` at
 /// `position` in `string`, with the captures of a regular expression
 /// (`None` for one that did not participate) and its named groups; `None`
-/// when it would be longer than a string can be.
+/// when it would be longer than `room` or the host has no memory for it.
 pub(crate) fn substitution(
     string: &[u16],
     position: usize,
@@ -863,17 +863,23 @@ pub(crate) fn substitution(
     replacement: &[u16],
     room: usize,
 ) -> Option<Vec<u16>> {
-    // The parts are added only while the result fits.
+    // The parts are added only while the result fits, and growth may fail:
+    // short replacements can stand for a result of gigabytes.
     let append = |out: &mut Vec<u16>, part: &[u16]| -> Option<()> {
-        (out.len() + part.len() <= room).then(|| out.extend_from_slice(part))
+        if out.len() + part.len() > room {
+            return None;
+        }
+        out.try_reserve(part.len()).ok()?;
+        out.extend_from_slice(part);
+        Some(())
     };
     let dollar = u16::from(b'$');
-    let mut out = Vec::with_capacity(replacement.len());
+    let mut out = Vec::new();
     let mut at = 0;
     while at < replacement.len() {
         let unit = replacement[at];
         if unit != dollar || at + 1 == replacement.len() {
-            out.push(unit);
+            append(&mut out, &[unit])?;
             at += 1;
             continue;
         }
@@ -881,7 +887,7 @@ pub(crate) fn substitution(
         let digit = |unit: u16| (u16::from(b'0')..=u16::from(b'9')).contains(&unit);
         match next {
             _ if next == dollar => {
-                out.push(dollar);
+                append(&mut out, &[dollar])?;
                 at += 2;
             }
             _ if next == u16::from(b'&') => {
@@ -913,7 +919,7 @@ pub(crate) fn substitution(
                     }
                     at += width;
                 } else {
-                    out.push(dollar);
+                    append(&mut out, &[dollar])?;
                     at += 1;
                 }
             }
@@ -931,13 +937,13 @@ pub(crate) fn substitution(
                         at += close + 3;
                     }
                     None => {
-                        out.push(dollar);
+                        append(&mut out, &[dollar])?;
                         at += 1;
                     }
                 }
             }
             _ => {
-                out.push(dollar);
+                append(&mut out, &[dollar])?;
                 at += 1;
             }
         }

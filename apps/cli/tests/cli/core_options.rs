@@ -246,3 +246,24 @@ fn ic_stats_needs_the_feature() {
         assert!(text(&output.stderr).contains("ic-stats"));
     }
 }
+
+/// Short replacements can stand for a result of gigabytes; growing it must
+/// fail as an error, not abort the process or pass the cap.
+#[test]
+fn a_replacement_that_outgrows_the_heap_cap_throws() {
+    let output = qjs(
+        &["--heap-cap-mib", "8"],
+        "replace.js",
+        r#"var x = 'a'.repeat(1 << 16);
+           for (var f of [
+             () => x.replace(/a/g, "$'"),
+             () => x.replace(/a/g, () => x),
+             () => x.replace(/(.+)/, "$1".repeat(1 << 14)),
+             () => x.replaceAll('a', x),
+           ]) {
+             try { f(); print('no error'); } catch (e) { print(e.name); }
+           }"#,
+    );
+    assert_eq!(text(&output.stdout), "InternalError\n".repeat(4));
+    assert!(output.status.success(), "{}", text(&output.stderr));
+}

@@ -530,15 +530,25 @@ impl<'source> Parser<'source> {
     fn parse_module_export_clause(&mut self) -> Result<(), Error> {
         self.expect_punctuator(Punctuator::LeftBrace)?;
         let mut entries = Vec::new();
+        // A StringLiteral ModuleExportName names a binding of another module
+        // only: without `from` it is an early error (16.2.3.1).
+        let mut string_local = None;
         while !self.is_punctuator(Punctuator::RightBrace) {
-            let (local_name, local_span) = self.module_identifier_name()?;
+            let local_token = *self.current();
+            let (local_name, import_name) = if matches!(local_token.kind, TokenKind::String(_)) {
+                string_local.get_or_insert(local_token.span);
+                (None, self.module_export_name()?)
+            } else {
+                let (name, _) = self.module_identifier_name()?;
+                (Some(name), JsString::try_from_utf8(self.names.name(name))?)
+            };
             let export_name = if self.is_contextual_keyword("as") {
                 self.advance()?;
                 self.module_export_name()?
             } else {
-                JsString::try_from_utf8(self.names.name(local_name))?
+                import_name.clone()
             };
-            entries.push((local_name, export_name, local_span));
+            entries.push((local_name, import_name, export_name, local_token.span));
             if !self.consume_punctuator(Punctuator::Comma)? {
                 break;
             }
@@ -546,8 +556,7 @@ impl<'source> Parser<'source> {
         self.expect_punctuator(Punctuator::RightBrace)?;
         if self.is_contextual_keyword("from") {
             let request = self.parse_module_from_clause()?;
-            for (import_name, export_name, span) in entries {
-                let import_name = JsString::try_from_utf8(self.names.name(import_name))?;
+            for (_, import_name, export_name, span) in entries {
                 self.module_ir_mut()?.add_indirect_export(
                     export_name,
                     ModuleExportTarget::Indirect {
@@ -558,8 +567,13 @@ impl<'source> Parser<'source> {
                 )?;
             }
         } else {
+            if let Some(span) = string_local {
+                return Err(Error::syntax("identifier expected", span));
+            }
             let module = self.module_ir_mut()?;
-            for (local_name, export_name, span) in entries {
+            for (local_name, _, export_name, span) in entries {
+                let local_name = local_name
+                    .ok_or_else(|| Error::internal("local export lost its binding name"))?;
                 module.add_local_export(local_name, export_name, span)?;
             }
         }
@@ -570,11 +584,11 @@ impl<'source> Parser<'source> {
         self.expect_punctuator(Punctuator::Multiply)?;
         if self.is_contextual_keyword("as") {
             self.advance()?;
-            // Pinned QuickJS 2026-06-04 accepts IdentifierName here, including
-            // keywords, but deliberately does not accept a StringLiteral.
-            let (export_name, span) = self.module_identifier_name()?;
+            // A ModuleExportName; QuickJS rejects a StringLiteral here
+            // (QUICKJS-SPEC-050).
+            let span = self.current().span;
+            let export_name = self.module_export_name()?;
             let request = self.parse_module_from_clause()?;
-            let export_name = JsString::try_from_utf8(self.names.name(export_name))?;
             self.module_ir_mut()?.add_indirect_export(
                 export_name,
                 ModuleExportTarget::Indirect {

@@ -212,10 +212,9 @@ impl<'a> NativeCx<'a> {
     }
 
     /// The heap, the code store and the realm for a compilation. Its units
-    /// go in the code store when the store is owned and `transient` is
-    /// false, else in the heap: inside a host function the running loop
-    /// borrows the store, so code compiled there is transient whatever
-    /// `transient` says.
+    /// go in the heap when `transient`, which frees them once nothing
+    /// reaches them; else in the code store, where they live as long as the
+    /// runtime and are called faster.
     pub fn compiler(&mut self, transient: bool) -> crate::vm::compile::Compiler<'_> {
         match &mut self.code {
             CodeView::Owned(code) => {
@@ -225,8 +224,11 @@ impl<'a> NativeCx<'a> {
                     crate::vm::compile::Compiler::owned(self.heap, code, self.realm)
                 }
             }
-            CodeView::Shared(code) => {
+            CodeView::Shared(code) if transient => {
                 crate::vm::compile::Compiler::new(self.heap, code, self.realm)
+            }
+            CodeView::Shared(code) => {
+                crate::vm::compile::Compiler::late(self.heap, code, self.realm)
             }
         }
     }

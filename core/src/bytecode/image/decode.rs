@@ -83,6 +83,7 @@ impl<'a> ScriptImage<'a> {
         // becomes the runtime's store on a fresh load.
         let mut code = CodeStore {
             units: reserved(count).map_err(|_| ImageError::Allocation)?,
+            ..CodeStore::default()
         };
         let mut pools = reserved(count).map_err(|_| ImageError::Allocation)?;
         let mut has_parent = reserved(count).map_err(|_| ImageError::Allocation)?;
@@ -137,11 +138,11 @@ impl<'a> ScriptImage<'a> {
     /// Install the verified script. Run the unrooted result or hold it before
     /// allocating again. A failed load publishes no units or cache sites.
     pub fn instantiate(mut self, runtime: &mut Runtime) -> Result<ObjectId, HeapError> {
-        let base = runtime.code.len();
+        let base = runtime.code.units.len();
         let count = self.code.len();
         if base
             .checked_add(count)
-            .is_none_or(|end| end > crate::bytecode::DYNAMIC as usize)
+            .is_none_or(|end| end > crate::bytecode::LATE as usize)
         {
             return Err(HeapError::OutOfMemory);
         }
@@ -176,7 +177,7 @@ impl<'a> ScriptImage<'a> {
                 runtime.heap.ics.reserve(&stored.unit, false);
             }
         }
-        if base == 0 {
+        if runtime.code.is_empty() {
             runtime.code = self.code;
         } else {
             runtime.code.units.append(&mut self.code.units);
