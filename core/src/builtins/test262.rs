@@ -59,12 +59,51 @@ pub(crate) fn install(cx: &mut Cx<'_>) -> Result<ObjectId, HeapError> {
         define(cx, host, "IsHTMLDDA", Value::object(dda), all)?;
         let function = super::native_function(cx, Native::Test262Gc)?;
         define(cx, host, "gc", Value::object(function), all)?;
+        abstract_module_source_intrinsic(cx, host)?;
         super::agent::install(cx, host, true)?;
         define(cx, global, "$262", Value::object(host), all)?;
         Ok(host)
     })();
     cx.heap.roots().truncate(mark);
     result
+}
+
+/// `$262.AbstractModuleSource`, the source phase imports' intrinsic. No
+/// module of this engine has a source object, so only `$262` shows it.
+fn abstract_module_source_intrinsic(cx: &mut Cx<'_>, host: ObjectId) -> Result<(), HeapError> {
+    let object_prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+    let constructor = super::native_function(cx, Native::Test262AbstractModuleSource)?;
+    define(
+        cx,
+        host,
+        "AbstractModuleSource",
+        Value::object(constructor),
+        PropertyFlags::DEFAULT,
+    )?;
+    let prototype = plain_object(cx, Some(object_prototype), 2)?;
+    super::link_constructor(cx, constructor, prototype)?;
+    let key = crate::PropertyKey::symbol(cx.realm.symbols.to_string_tag);
+    super::accessor(
+        cx,
+        prototype,
+        key,
+        "[Symbol.toStringTag]",
+        Some(Native::Test262ModuleSourceTag),
+        None,
+    )
+}
+
+pub(super) fn abstract_module_source(cx: &mut Cx<'_>, _: CallSite) -> Result<Value, Throw> {
+    Err(error::type_error(
+        cx,
+        "AbstractModuleSource cannot be constructed",
+    ))
+}
+
+/// Its prototype's `@@toStringTag` getter, for an object with no
+/// `[[ModuleSourceClassName]]`: every object.
+pub(super) fn module_source_tag(_: &mut Cx<'_>, _: CallSite) -> Result<Value, Throw> {
+    Ok(Value::UNDEFINED)
 }
 
 /// `$262.codePointRange(start, end)`: the string of code points

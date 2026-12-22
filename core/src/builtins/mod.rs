@@ -635,6 +635,8 @@ natives! {
     FinalizationRegistryUnregister => collection::finalization_registry_unregister, "unregister", 1;
 
     IteratorConstructor => iterator_helpers::constructor, "Iterator", 0, constructor;
+    Test262AbstractModuleSource => test262::abstract_module_source, "AbstractModuleSource", 0, constructor;
+    Test262ModuleSourceTag => test262::module_source_tag, "[Symbol.toStringTag]", 0;
     IteratorConstructorGetter => iterator_helpers::constructor_getter, "constructor", 0;
     IteratorConstructorSetter => iterator_helpers::constructor_setter, "constructor", 1;
     IteratorToStringTagGetter => iterator_helpers::to_string_tag_getter, "[Symbol.toStringTag]", 0;
