@@ -1225,7 +1225,7 @@ macro_rules! js_ops {
             $(
                 $(#[$doc])*
                 pub fn $name $(<$($generic)*>)? (&self $(, $arg: $ty)*) -> $ret {
-                    let mut entry = self.runtime.enter()?;
+                    let mut entry = self.enter()?;
                     entry.view().$name($($arg),*)
                 }
             )*
@@ -1285,7 +1285,7 @@ macro_rules! js_ops {
 impl Context {
     /// [`Js::throw_error`].
     pub fn throw_error(&self, kind: NativeErrorKind, message: &str) -> RuntimeError {
-        match self.runtime.enter() {
+        match self.enter() {
             Ok(mut entry) => entry.view().throw_error(kind, message),
             Err(error) => error,
         }

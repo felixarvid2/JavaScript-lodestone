@@ -4,9 +4,10 @@
 use super::RuntimeError;
 #[cfg(feature = "test262-host")]
 use super::property::PropertyKey;
-use super::runtime::Runtime;
+use super::runtime::{Entry, Runtime};
 use super::value::ObjectRef;
 use super::value::Value;
+use oxide_core::RealmId;
 
 /// Options of `Context::eval_with_options`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,10 +107,11 @@ pub struct QjsHelpers {
     pub script_args: Option<Vec<String>>,
 }
 
-/// The runtime's one realm.
+/// A realm of a runtime.
 #[derive(Clone)]
 pub struct Context {
     pub(crate) runtime: Runtime,
+    pub(crate) realm: RealmId,
 }
 
 impl FunctionBytecodeRef {
@@ -147,12 +149,13 @@ impl ModuleBytecodeRef {
     }
 }
 
-/// The handle of the runtime's one realm. Its operations are listed with
+/// The handle of one realm. Its operations are listed with
 /// the [`Js`](super::Js) trait, which a host function's
 /// [`Scope`](super::Scope) shares; each is an inherent method and one
 /// engine entry.
 impl Context {
-    /// The runtime's realm (a second call returns the same one).
+    /// The runtime's first realm (a second call returns the same one; see
+    /// [`Runtime::new_realm`] for another).
     pub fn new(runtime: &Runtime) -> Self {
         runtime.context()
     }
@@ -165,6 +168,11 @@ impl Context {
         &self.runtime
     }
 
+    /// One engine entry in this realm.
+    pub(crate) fn enter(&self) -> Result<Entry<'_>, RuntimeError> {
+        self.runtime.enter_realm(self.realm)
+    }
+
     /// Makes `exports` the module `name`: an `import` of the name sees each
     /// value under its name (`default` is the default export), as the
     /// module a [`ModuleLoader`](super::ModuleLoader) returns as
@@ -175,7 +183,7 @@ impl Context {
         name: &str,
         exports: Vec<(String, Value)>,
     ) -> Result<(), RuntimeError> {
-        let mut entry = self.runtime.enter()?;
+        let mut entry = self.enter()?;
         {
             let view = entry.view();
             for (_, value) in &exports {
@@ -194,12 +202,19 @@ impl Context {
         Ok(())
     }
 
-    /// Defines the Test262 host object `$262`; returns it.
+    /// Defines the Test262 host object `$262`; returns it. Its `agent` runs
+    /// each agent on a thread of its own, in a runtime of its own, sharing
+    /// `SharedArrayBuffer` memory with this one.
     #[cfg(feature = "test262-host")]
     pub fn install_test262_host(&mut self) -> Result<ObjectRef, RuntimeError> {
         {
-            let mut entry = self.runtime.enter()?;
-            entry.inner.core.install_test262_host()?;
+            let mut entry = self.enter()?;
+            let core = &mut entry.inner.core;
+            core.set_agent_host_factory(|| {
+                std::sync::Arc::new(super::agent::ProcessAgents::default())
+            });
+            core.set_script_runner(super::compile::run_agent_script);
+            core.install_test262_host()?;
         }
         let global = self.global_object()?;
         let key = PropertyKey::from_js_string(crate::engine::value::JsString::from_static("$262"));

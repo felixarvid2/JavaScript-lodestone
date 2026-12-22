@@ -1,5 +1,5 @@
-//! The Test262 host object `$262`: `createRealm` throws (realms are dropped),
-//! `gc` collects, `global` is the global object; `evalScript`,
+//! The Test262 host object `$262`: `createRealm` returns a new realm's
+//! `$262`, `gc` collects, `global` is the global object; `evalScript`,
 //! `detachArrayBuffer` and `agent` arrive with the compile host and buffers.
 
 use alloc::vec::Vec;
@@ -8,12 +8,13 @@ use super::{Native, define, plain_object};
 use crate::heap::HeapError;
 use crate::runtime::Intrinsic;
 use crate::shape::PropertyFlags;
+use crate::value::ObjectId;
 use crate::value::Value;
 use crate::vm::native::CallSite;
 use crate::vm::{Cx, Throw, error};
 
-/// Defines `$262` on the global object.
-pub(crate) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
+/// Defines `$262` on the running realm's global object; returns it.
+pub(crate) fn install(cx: &mut Cx<'_>) -> Result<ObjectId, HeapError> {
     let mark = cx.heap.roots().mark();
     let result = (|| {
         let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
@@ -59,7 +60,8 @@ pub(crate) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
         let function = super::native_function(cx, Native::Test262Gc)?;
         define(cx, host, "gc", Value::object(function), all)?;
         super::agent::install(cx, host, true)?;
-        define(cx, global, "$262", Value::object(host), all)
+        define(cx, global, "$262", Value::object(host), all)?;
+        Ok(host)
     })();
     cx.heap.roots().truncate(mark);
     result
@@ -85,7 +87,12 @@ pub(super) fn code_point_range(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
 }
 
 pub(super) fn create_realm(cx: &mut Cx<'_>, _: CallSite) -> Result<Value, Throw> {
-    Err(error::type_error(cx, "realms are not supported"))
+    let host = cx
+        .create_realm()
+        .and_then(|realm| cx.in_realm(realm, install));
+    // The new realm's global object keeps its `$262`.
+    host.map(Value::object)
+        .map_err(|error| error::heap_error(cx, error))
 }
 
 pub(super) fn gc(cx: &mut Cx<'_>, _: CallSite) -> Result<Value, Throw> {

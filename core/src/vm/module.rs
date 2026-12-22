@@ -342,7 +342,7 @@ fn compile_error(cx: &mut Cx<'_>, failure: CompileError) -> Throw {
 /// references one (for instance through a cycle back to the failing module) —
 /// is evicted so no half-built record remains reachable.
 fn load(cx: &mut Cx<'_>, name: &str, attributes: &[(String, String)]) -> Result<ObjectId, Throw> {
-    if let Some(&module) = cx.host.modules.get(name) {
+    if let Some(&module) = cx.host.modules.get(&(cx.heap.realm, name.to_owned())) {
         return Ok(module);
     }
     let heap_mark = cx.heap.modules.len();
@@ -362,7 +362,7 @@ fn load_inner(
     attributes: &[(String, String)],
     created: &mut Vec<(String, ObjectId)>,
 ) -> Result<ObjectId, Throw> {
-    if let Some(&module) = cx.host.modules.get(name) {
+    if let Some(&module) = cx.host.modules.get(&(cx.heap.realm, name.to_owned())) {
         return Ok(module);
     }
     let Some(host) = cx.host.module_host else {
@@ -380,7 +380,9 @@ fn load_inner(
     let source = source.map_err(|failure| compile_error(cx, failure))?;
     let module = record(cx, name, source)?;
     cx.heap.modules.push(Value::object(module));
-    cx.host.modules.insert(name.to_owned(), module);
+    cx.host
+        .modules
+        .insert((cx.heap.realm, name.to_owned()), module);
     created.push((name.to_owned(), module));
     // The requested modules, depth first.
     let requests = data(cx, module).tables.requests.clone();
@@ -456,7 +458,7 @@ fn evict_failed_load(cx: &mut Cx<'_>, heap_mark: usize, created: &[(String, Obje
     let mut any_tainted = false;
     for ((name, _), &is_tainted) in created.iter().zip(&tainted) {
         if is_tainted {
-            cx.host.modules.remove(name.as_str());
+            cx.host.modules.remove(&(cx.heap.realm, name.clone()));
             any_tainted = true;
         }
     }
@@ -1476,7 +1478,9 @@ impl crate::Runtime {
 
     /// Whether a loaded module record named `name` is cached in the name map.
     pub fn has_module(&self, name: &str) -> bool {
-        self.host.modules.contains_key(name)
+        self.host
+            .modules
+            .contains_key(&(self.heap.realm, name.to_owned()))
     }
 
     /// Loads, links and evaluates the module named `name` (already
@@ -1574,7 +1578,9 @@ impl crate::NativeCx<'_> {
 
     /// [`Runtime::forget_module`](crate::Runtime::forget_module).
     pub fn forget_module(&mut self, name: &str) {
-        self.host.modules.remove(name);
+        self.host
+            .modules
+            .remove(&(self.heap.realm, name.to_owned()));
     }
 
     /// [`Runtime::run_module`](crate::Runtime::run_module).

@@ -97,7 +97,10 @@ fn new_arguments_rooted(
     let length = Value::int32(argc as i32);
     let values = Value::object(cx.realm.intrinsic(Intrinsic::ArrayValues));
     let cache = usize::from(strict);
-    if let Some(shape) = cx.heap.arguments_shapes[cache] {
+    // The cache may hold another realm's shape.
+    if let Some(shape) = cx.heap.arguments_shapes[cache]
+        && cx.heap.prototype_of_shape(shape) == Some(prototype)
+    {
         let thrower = Value::object(cx.realm.intrinsic(Intrinsic::ThrowTypeError));
         let slots = if strict {
             &[length, values, thrower, thrower][..]

@@ -1017,6 +1017,7 @@ pub(crate) fn native_data(cx: &mut Cx<'_>, slots: &[Value]) -> Result<ObjectId, 
 /// Global functions also have dedicated lookup paths and eager aliases.
 fn methods(cx: &mut Cx<'_>, object: ObjectId, list: &[Native]) -> Result<(), HeapError> {
     let defer = cx.realm.lazy_builtins
+        && cx.heap.realm == 0
         && object != cx.realm.global()
         && (list.len() >= 2 || cx.heap.is_dictionary(object));
     if defer {
@@ -1069,13 +1070,16 @@ pub(crate) fn materialize_method(
     };
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(object));
-    let result = native_function(cx, native).and_then(|function| {
-        cx.heap.reshape_property(
-            object,
-            key,
-            hidden(),
-            [Value::object(function), Value::UNDEFINED],
-        )
+    // Only the first realm defers methods, whichever one reads them.
+    let result = cx.in_realm(0, |cx| {
+        native_function(cx, native).and_then(|function| {
+            cx.heap.reshape_property(
+                object,
+                key,
+                hidden(),
+                [Value::object(function), Value::UNDEFINED],
+            )
+        })
     });
     cx.heap.roots().truncate(mark);
     result.map_err(|error| vm_error::heap_error(cx, error))

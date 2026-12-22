@@ -836,7 +836,7 @@ fn intrinsic_exec(cx: &mut Cx<'_>, object: ObjectId) -> Result<bool, Throw> {
     };
     let intrinsic = exec.as_object().is_some_and(|exec| {
         cx.heap.object_kind(exec) == ObjectKind::Function
-            && cx.heap.function_record(exec).native == Native::RegExpExec.index()
+            && cx.heap.is_current_native(exec, Native::RegExpExec.index())
     });
     Ok(intrinsic)
 }

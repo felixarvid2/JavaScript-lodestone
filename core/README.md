@@ -70,7 +70,7 @@ cargo check --locked -p quickjs-oxide-core --lib --target thumbv7em-none-eabi
 | `host` | the `Host` trait: output, clock, time zone, random seed, promise-rejection events and files |
 | `embed` | the embedder's entries the root crate's API calls, on `NativeCx`, which a `Runtime` lends between entries and the loop lends to a host function: objects, properties, conversions, value construction, host functions and host objects |
 | `clock` | a stopwatch over the host's installed `Monotonic` capability, without platform access |
-| `runtime` | `Runtime`: the heap, the static code store beside it, the single realm and the host services |
+| `runtime` | `Runtime`: the heap, the static code store beside it, the running realm and the host services |
 
 ## The rooting rule
 
@@ -407,6 +407,20 @@ and caches.
 - `Mul` on doubles keeps a double result, as `Add` and `Sub` do. `Div`
   gives an `Int32` when the quotient is one.
 - `qjs --gc-stats` prints the collector's statistics.
+
+## Realms
+
+A runtime has one `Realm` struct, which holds the *running* realm: its global
+object and intrinsics. `Heap::realms` holds the state of the others, and
+`Cx::switch_realm` exchanges them. Every function record names its realm. The
+loop's inline frames never cross realms: a callee of another realm is
+`Callee::Foreign`, which re-enters through `call_from_rust` or
+`construct_from_rust`, which switch and switch back; so do a resumed generator
+or async function, a job (which keeps the realm that queued it) and the
+materialization of a pending closure. A same-realm call pays one compare.
+Code that reads `cx.realm` therefore always sees the right realm. A cache that
+holds an intrinsic, or a shape with an intrinsic as prototype, must be per
+realm or check the prototype.
 
 ## The host boundary
 

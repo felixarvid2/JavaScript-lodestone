@@ -1334,15 +1334,11 @@ if (activeResult !== 42) {
 
 var parentJobRan = false;
 Promise.resolve().then(function() { parentJobRan = true; });
-// TARGET-REALMS-001: one realm per runtime.
-var realmError;
-try {
-    $262.createRealm();
-} catch (error) {
-    realmError = error;
-}
-if (!(realmError instanceof TypeError) || realmError.message !== "realms are not supported") {
-    throw new Error("createRealm did not throw the dropped-feature TypeError");
+var other = $262.createRealm();
+if (other.global === globalThis || other.global.Array === Array ||
+    other.evalScript("globalThis") !== other.global ||
+    other.global.Symbol.iterator !== Symbol.iterator) {
+    throw new Error("createRealm did not make a realm of its own");
 }
 if (parentJobRan) {
     throw new Error("createRealm drained the parent job queue");

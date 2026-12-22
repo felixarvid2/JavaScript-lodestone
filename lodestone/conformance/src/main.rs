@@ -20,8 +20,8 @@ use quickjs_oxide::engine::api::core::{
 };
 use serde_json::{Value as Json, json};
 
+// `$262` is the engine's own (`Context::install_test262_host`).
 const PRELUDE: &str = r#"
-var $262 = {global:globalThis, evalScript: (0,eval)};
 let __lode262done = 0;
 function print(s) {
   if(s === 'Test262:AsyncTestComplete') __lode262done = __lode262done === 0 ? 1 : -1;
@@ -130,16 +130,19 @@ struct Case {
 }
 
 impl Case {
-    fn new() -> Self {
+    /// `can_block` is whether `Atomics.wait` may block the main agent (not
+    /// under Test262's `CanBlockIsFalse`).
+    fn new(can_block: bool) -> Self {
         let deadline = Rc::new(Cell::new(Instant::now() + DEADLINE));
         let runtime = Runtime::with_host(
             DeadlineHost(Rc::clone(&deadline)),
             RuntimeOptions::default(),
         );
-        // `Atomics.wait` throws here, as on Lodestone's main thread (and Boa's
-        // default, which the reference host uses).
-        let _ = runtime.set_can_block(false);
-        let context = runtime.context();
+        let _ = runtime.set_can_block(can_block);
+        let mut context = runtime.context();
+        context
+            .install_test262_host()
+            .expect("the heap accommodates `$262`");
         Case {
             runtime,
             context,
@@ -284,7 +287,8 @@ fn run(request: &Json) -> Result<(), String> {
     let module = request["module"] == true;
     let phase = request["phase"].as_str().unwrap_or("");
     let expected = request["type"].as_str().unwrap_or("");
-    let case = Case::new();
+    let can_block = request["can_block"] != false;
+    let case = Case::new(can_block);
     // Never execute a parse-negative test. Check early errors independently
     // of linking so a broken fixture cannot masquerade as a parser success.
     if matches!(phase, "parse" | "early" | "resolution") {
@@ -300,7 +304,7 @@ fn run(request: &Json) -> Result<(), String> {
     }
     // A parsed module stays registered under its name: the run uses a fresh
     // runtime so that the preflight cannot influence it.
-    let case = Case::new();
+    let case = Case::new(can_block);
     let mut files = HashMap::new();
     if let Some(fixtures) = request["files"].as_object() {
         for (name, body) in fixtures {
@@ -409,6 +413,33 @@ mod tests {
         let missing = json!({"module": true, "source": "import './nope.js'",
             "phase": "resolution", "type": "TypeError"});
         assert_eq!(request(missing), Ok(()));
+    }
+
+    #[test]
+    fn detach_array_buffer_empties_views() {
+        let source = "const b = new ArrayBuffer(8), v = new DataView(b, 4), t = new Int8Array(b);
+            $262.detachArrayBuffer(b);
+            if (b.byteLength !== 0 || v.byteLength !== 0 || v.byteOffset !== 0 || t.length !== 0)
+                throw new Error('still attached')";
+        assert_eq!(request(json!({"source": source})), Ok(()));
+    }
+
+    #[test]
+    fn an_agent_shares_memory_and_reports() {
+        let source = "const bytes = new Int32Array(new SharedArrayBuffer(8));
+            $262.agent.start(`$262.agent.receiveBroadcast(function (sab) {
+                const view = new Int32Array(sab);
+                Atomics.wait(view, 0, 0);
+                $262.agent.report(Atomics.load(view, 1));
+                $262.agent.leaving();
+            });`);
+            $262.agent.broadcast(bytes.buffer);
+            Atomics.store(bytes, 1, 42);
+            while (Atomics.notify(bytes, 0) !== 1) $262.agent.sleep(1);
+            let report;
+            while ((report = $262.agent.getReport()) === null) $262.agent.sleep(1);
+            if (report !== '42') throw new Error(report)";
+        assert_eq!(request(json!({"source": source})), Ok(()));
     }
 
     #[test]

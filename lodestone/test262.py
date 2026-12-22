@@ -64,6 +64,7 @@ def cases(path):
             code = '"use strict";\n' + code
         yield mode, dict(source=code, url=url(path), harness=harness, files=files,
                          module=mode == "module", **{"async": "async" in flags},
+                         can_block="CanBlockIsFalse" not in flags,
                          **meta.get("negative", {}))
 
 
@@ -96,9 +97,14 @@ def execute(case):
     if LEFT == 0:
         stop()
     if PROC is None:
-        PROC = subprocess.Popen([BINARY], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        # Each thread's own malloc arena reserves address space, which the
+        # limit of `init` counts: agents would exhaust it.
+        PROC = subprocess.Popen([BINARY], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                env=dict(os.environ, MALLOC_ARENA_MAX="2"))
         LEFT = 128
     LEFT -= 1
+    if "$262.agent" in case["source"]:
+        LEFT = 0  # an agent thread may outlive its case
     data = json.dumps(case, ensure_ascii=False).encode() + b"\n"
     try:
         signal.alarm(30)

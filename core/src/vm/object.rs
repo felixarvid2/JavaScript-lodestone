@@ -1619,14 +1619,14 @@ pub(crate) fn prototype_from_constructor(
         if let Some(prototype) = prototype.as_object() {
             return Ok(prototype);
         }
-        function_realm(cx, constructor)?;
+        let realm = function_realm(cx, constructor)?;
+        return Ok(cx.intrinsic_of(realm, default));
     }
     Ok(cx.realm.intrinsic(default))
 }
 
-/// `GetFunctionRealm`: one realm, so only its revoked-proxy `TypeError`
-/// is observable.
-fn function_realm(cx: &mut Cx<'_>, mut function: ObjectId) -> Result<(), Throw> {
+/// `GetFunctionRealm`.
+pub(crate) fn function_realm(cx: &mut Cx<'_>, mut function: ObjectId) -> Result<u32, Throw> {
     loop {
         match cx.heap.object_kind(function) {
             ObjectKind::Proxy => {
@@ -1638,7 +1638,8 @@ fn function_realm(cx: &mut Cx<'_>, mut function: ObjectId) -> Result<(), Throw> 
             ObjectKind::BoundFunction => {
                 function = cx.heap.internal_slot(function, 0).as_object().unwrap();
             }
-            _ => return Ok(()),
+            ObjectKind::Function => return Ok(cx.heap.function_record(function).realm),
+            _ => return Ok(cx.heap.realm),
         }
     }
 }

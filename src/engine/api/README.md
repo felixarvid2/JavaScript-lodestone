@@ -15,7 +15,7 @@ options and report types.
 | Item | Content |
 | --- | --- |
 | `Runtime` | an `Rc` of the shared state (`oxide_core::Runtime` in a `RefCell`, the module loader, the preloaded modules); cloning shares it. `new()`, `with_options(RuntimeOptions)`, `with_host(impl Host, RuntimeOptions)`; jobs (`run_pending_job`, `run_jobs`, `with_execution_turn`), rejection tracking, collection (`run_gc`, `gc_stats`, `GcPolicy`, `set_gc_stress`), the reports (`memory_report`, `gc_report`, `ic_report`, `disassemble`), property keys, symbols, prototypes and own-property operations, `type_of` and the printer |
-| `Context` | the handle of the runtime's one realm: `eval*`, `compile*`, `execute`, `compile_module*`, `execute_module`, `call`, `construct`, objects, arrays and properties, the intrinsics, `new_native_error`, `throw_error`, host functions and host objects, promises (`new_promise`, `promise_then`), buffers, `define_module`, the `qjs` helpers; each method takes `&self` and is one engine entry |
+| `Context` | the handle of one realm: `eval*`, `compile*`, `execute`, `compile_module*`, `execute_module`, `call`, `construct`, objects, arrays and properties, the intrinsics, `new_native_error`, `throw_error`, host functions and host objects, promises (`new_promise`, `promise_then`), buffers, `define_module`, the `qjs` helpers; each method takes `&self` and is one engine entry |
 | `InterruptHandle` | interrupts the runtime's scripts from any thread |
 | `PromiseCapability` | a promise and its resolving functions, settled from Rust |
 | `FromJs`, `IntoJs` | conversions between JavaScript values and Rust types, and the typed host functions over them |
@@ -53,8 +53,12 @@ Keep room under the cap for first access, including descriptor reads.
 Use `RuntimeConfig::low_memory().with_lazy_builtins(false)` to create the
 methods at startup.
 
-A runtime has one realm. `Runtime::context`, `Runtime::new_context` and
-`Context::new` all return its `Context` (deviation `TARGET-REALMS-001`).
+`Runtime::context`, `Runtime::new_context` and `Context::new` all return the
+`Context` of the runtime's first realm. `Runtime::new_realm` makes another,
+with its own global object and intrinsics, as a same-origin `iframe` needs:
+give one realm's `global_object` to the other as a property value. Values and
+jobs pass freely between realms, and a function runs in the realm it was made
+in. A realm lives as long as the runtime.
 
 ## Code lifetime
 

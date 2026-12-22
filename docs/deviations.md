@@ -23,8 +23,8 @@ open, and any mismatch with the specification, is a defect.
 
 The `TARGET-*` entries record features upstream decided on 2026-10-16 the
 engine does not implement. This fork has since implemented `with`, direct
-`eval`, `Symbol.unscopables` and `Symbol.species`; the variants named after them in the evidence
-below pass here. Their Test262 evidence is
+`eval`, `Symbol.unscopables`, `Symbol.species` and realms; the variants named after them in the
+evidence below pass here. Their Test262 evidence is
 [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv):
 the 1,369 variants (D) that pass with the four features and fail without
 them, each with its reason. Of these, 27 pass anyway (negative `with` tests
@@ -41,24 +41,6 @@ deviations; the other 1,342 fail by decision.
   Assignments inside an authored `with` do resolve first.
 - Evidence: Test262 `language/expressions/{assignment,compound-assignment}`,
   the 13 files `S11.13.*_A6*`.
-
-### TARGET-REALMS-001
-
-- Status: approved target deviation (2026-10-17).
-- Surface: realms.
-- Authority: the maintainer's decision of 2026-10-16.
-- Required behavior: one realm per runtime. No API creates a second context on a
-  runtime (`Context::new` returns the runtime's one realm, and a request for
-  another is `RuntimeError::Unsupported`); `$262.createRealm` throws `TypeError:
-  realms are not supported`. Isolation uses separate runtimes.
-- Baseline evidence: [`dropped-variants.tsv`](../dev-support/test262/dropped-variants.tsv)
-  lists 488 variants of reason `realm`.
-- Acceptance: `$262.createRealm()` under the Test262 host throws a `TypeError`
-  with that message. The variants of reason `realm` fail by decision and are
-  excluded from the Test262 metric's difference list; any other variant that
-  fails is a defect.
-- Specification:
-  [Realms](https://tc39.es/ecma262/multipage/executable-code-and-execution-contexts.html#sec-code-realms).
 
 ### ECMASCRIPT-WEAKREF-LIFETIME-001
 
