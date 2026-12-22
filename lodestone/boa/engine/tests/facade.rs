@@ -559,3 +559,38 @@ fn a_native_class_holds_rust_data() {
         "7,true"
     );
 }
+
+#[test]
+fn a_host_match_leaves_the_legacy_regexp_properties() {
+    let mut context = Context::default();
+    eval(&mut context, "/(b)/.exec('abc')");
+    let exec = NativeFunction::from_fn_ptr(Context::unrecorded_regexp_exec)
+        .to_js_function(context.realm());
+    let run = eval(&mut context, "(exec) => exec.call(/(y)/, 'xyz')[1]");
+    let found = run
+        .as_callable()
+        .unwrap()
+        .call(&JsValue::undefined(), &[exec.into()], &mut context)
+        .unwrap();
+    assert_eq!(found, JsValue::from(js_string!("y")));
+    assert_eq!(
+        text(&mut context, "[RegExp.$1, RegExp.input].join()"),
+        "b,abc"
+    );
+}
+
+#[test]
+fn recursion_through_bind_takes_no_native_stack() {
+    let mut context = Context::default();
+    assert_eq!(
+        text(
+            &mut context,
+            "function g(a, n) { return n ? a + g.call(this, a, n - 1) : this.x } \
+             var f = g.bind({ x: 1 }, 1); function h(n) { return n ? h2(n - 1) : f(2) } \
+             var h2 = h.bind(null).bind(7); \
+             function r(a, b, n) { return n ? s(n - 1) : a + b + arguments.length } \
+             var s = r.bind(null, 'a').bind(null, 'b'); String([h(30000), s(30000)])"
+        ),
+        "3,ab3"
+    );
+}

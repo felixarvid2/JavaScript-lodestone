@@ -119,6 +119,7 @@ pub(crate) struct Originals {
     pub proxy: JsObject,
     pub parse_int: JsObject,
     pub parse_float: JsObject,
+    pub regexp_exec: JsObject,
     pub weak_map: JsObject,
     /// `get`, `set`, `has` and `delete` of `WeakMap.prototype`.
     pub weak_map_methods: [JsObject; 4],

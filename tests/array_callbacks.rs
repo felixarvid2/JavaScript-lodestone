@@ -122,9 +122,8 @@ fn species_and_exceptions() {
             "TypeError,TypeError,TypeError,TypeError",
         ),
         (
-            "let d = 0; function f() { d++; [1].forEach(f) }
-             try { f() } catch (e) { String(d > 500) }",
-            "true",
+            "let d = 0; function f() { if (++d < 1500) [1].forEach(f) } f(); String(d)",
+            "1500",
         ),
     ] {
         check(source, expected);

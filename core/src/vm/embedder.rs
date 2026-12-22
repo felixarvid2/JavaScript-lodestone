@@ -125,6 +125,10 @@ pub enum ObjectClass {
     Other,
 }
 
+/// A saved state of the legacy `RegExp` properties.
+#[derive(Clone, Copy, Debug)]
+pub struct LegacyMatch([Value; 5]);
+
 /// A running script frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameSite {
@@ -272,6 +276,28 @@ impl NativeCx<'_> {
             .into_iter()
             .find(|&(_, id)| id == symbol)
             .map(|(name, _)| name)
+    }
+
+    /// What `RegExp.lastMatch` and the other legacy properties describe, to
+    /// put back with [`Self::restore_legacy_match`]. The values are kept alive
+    /// until the caller's roots are truncated.
+    pub fn save_legacy_match(&mut self) -> LegacyMatch {
+        let cx = self.cx();
+        let record = cx.realm.intrinsic(crate::Intrinsic::RegExpLegacy);
+        let slots = core::array::from_fn(|slot| cx.heap.internal_slot(record, slot));
+        for value in slots {
+            cx.heap.roots().push(value);
+        }
+        LegacyMatch(slots)
+    }
+
+    /// Makes the legacy `RegExp` properties describe `saved` again.
+    pub fn restore_legacy_match(&mut self, saved: LegacyMatch) {
+        let cx = self.cx();
+        let record = cx.realm.intrinsic(crate::Intrinsic::RegExpLegacy);
+        for (slot, value) in saved.0.into_iter().enumerate() {
+            cx.heap.set_internal_slot(record, slot, value);
+        }
     }
 
     /// How many script frames run.

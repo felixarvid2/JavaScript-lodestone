@@ -724,6 +724,53 @@ fn rewrite_call(
     }
 }
 
+/// Rewrites a call of a bound function whose target is bytecode into a call of
+/// the target, so that recursion through `bind` takes no native stack: the
+/// arguments in the window at `at` move up to make room for the bound ones.
+/// Returns the callee, its function, `this` and the argument count; `None` for
+/// anything else, with the window untouched.
+#[inline(never)]
+fn rewrite_bound(
+    cx: &mut Cx<'_>,
+    at: usize,
+    function: Value,
+    mut argc: usize,
+) -> Result<Option<(Callee, Value, Value, usize)>, Throw> {
+    let bound_function = |heap: &Heap, function: Value| {
+        function
+            .as_object()
+            .filter(|&object| heap.object_kind(object) == ObjectKind::BoundFunction)
+    };
+    let mut last = function;
+    while let Some(object) = bound_function(cx.heap, last) {
+        last = cx.heap.internal(object).slots[0];
+    }
+    if last == function || !matches!(callee(cx.heap, last), Callee::Bytecode(..)) {
+        return Ok(None);
+    }
+    let mut function = function;
+    let mut this = Value::UNDEFINED;
+    while let Some(object) = bound_function(cx.heap, function) {
+        let bound = cx.heap.internal(object).slots.len() - 2;
+        let end = at + 1 + bound + argc;
+        if !cx.heap.vm.reserve(end) {
+            return Err(error::stack_overflow(cx));
+        }
+        let heap = &mut *cx.heap;
+        let payload = heap.objects.get(object.index()).payload;
+        let slots = &heap.payloads.internals.get(payload).slots;
+        let registers = &mut heap.vm.registers;
+        registers.copy_within(at + 1..at + 1 + argc, at + 1 + bound);
+        this = slots[1];
+        registers[at] = this;
+        registers[at + 1..at + 1 + bound].copy_from_slice(&slots[2..]);
+        function = slots[0];
+        argc += bound;
+        heap.vm.top = heap.vm.top.max(end as u32);
+    }
+    Ok(Some((callee(cx.heap, function), function, this, argc)))
+}
+
 /// Calls a native with its `this` in register `at` and its arguments after
 /// it. The arguments may reach past the caller's registers (an `apply`), so
 /// they are made roots for the call; the caller restores `top`.
@@ -2115,6 +2162,13 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
         )
     {
         return called;
+    }
+    if !CONSTRUCT && matches!(target, Callee::NotCallable) && cx.heap.vm.via.calls.is_empty() {
+        match rewrite_bound(cx, base + window, function, argc) {
+            Ok(Some(bound)) => (target, function, this, argc) = bound,
+            Ok(None) => {}
+            Err(throw) => return Called::Threw(throw),
+        }
     }
     match target {
         Callee::Bytecode(object, bytecode) => {

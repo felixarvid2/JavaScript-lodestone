@@ -55,7 +55,7 @@ Limits
 - The loop iteration limit counts back-edges and calls of all loops together,
   in steps of 1,000, and starts again with each entry from the host (an
   evaluation, a call, a job, a module evaluation). Boa counts each loop.
-- The recursion and stack size limits are stored but not enforced. Recursion
+- The recursion, native recursion and stack size limits are stored but not enforced. Recursion
   that goes too deep throws a catchable `RangeError`, "Maximum call stack
   size exceeded". Source nested too deeply for the parser, in `eval` or
   `JSON.parse`, throws a `SyntaxError`.
@@ -76,6 +76,7 @@ Startup
 
 Garbage collection
 
+- `JsArrayBuffer::is_detached` (not in Boa) replaces Boa's `data().is_none()`.
 - There is no `boa_gc::force_collect`: a runtime belongs to its context, so
   `Context::collect_garbage` (not in Boa) collects it.
 - `boa_gc::Gc` is an `Rc` that the collector follows through `Trace`. A field
