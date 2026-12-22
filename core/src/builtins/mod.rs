@@ -30,6 +30,7 @@ mod generator;
 mod global;
 mod iterator;
 mod iterator_helpers;
+mod iterator_zip;
 mod json;
 mod math;
 mod number;
@@ -624,6 +625,12 @@ natives! {
     IteratorSome => iterator_helpers::some, "some", 1;
     IteratorReduce => iterator_helpers::reduce, "reduce", 1;
     IteratorToArray => iterator_helpers::to_array, "toArray", 0;
+    IteratorIncludes => iterator_helpers::includes, "includes", 1;
+    IteratorJoin => iterator_helpers::join, "join", 1;
+    IteratorChunks => iterator_helpers::chunks, "chunks", 1;
+    IteratorWindows => iterator_helpers::windows, "windows", 1;
+    IteratorZip => iterator_zip::zip, "zip", 1;
+    IteratorZipKeyed => iterator_zip::zip_keyed, "zipKeyed", 1;
     IteratorHelperNext => iterator_helpers::helper_next, "next", 0;
     IteratorHelperReturn => iterator_helpers::helper_return, "return", 0;
 

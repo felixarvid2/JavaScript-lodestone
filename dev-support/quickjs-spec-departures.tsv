@@ -55,3 +55,4 @@ QUICKJS-SPEC-090	13.3.10 Import Calls and 16.2.2 Imports (import defer and sourc
 QUICKJS-SPEC-091	25.4.14 Atomics.waitAsync ( typedArray, index, value, timeout )	Atomics.waitAsync is absent	test/built-ins/Atomics/waitAsync/true-for-timeout.js
 QUICKJS-SPEC-092	27.2.4 Properties of the Promise Constructor (the await-dictionary proposal: Promise.allKeyed, Promise.allSettledKeyed)	Promise.allKeyed and Promise.allSettledKeyed are absent	test/built-ins/Promise/allKeyed/symbol-keys.js
 QUICKJS-SPEC-093	27.2.4.8 Promise.try ( callback, ...args )	a promise the callback returns is wrapped in a new promise instead of going through PromiseResolve	test/built-ins/Promise/try/avoids-wrap.js
+QUICKJS-SPEC-094	27.1 Iteration (the joint iteration, iterator chunking, Iterator.prototype.includes and Iterator.prototype.join proposals)	Iterator.zip, Iterator.zipKeyed and Iterator.prototype chunks, windows, includes and join are absent	test/built-ins/Iterator/zip/basic-shortest.js
