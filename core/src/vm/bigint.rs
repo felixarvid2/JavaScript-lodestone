@@ -291,7 +291,7 @@ impl Big {
         if self.is_zero() {
             return "0".into();
         }
-        let mut chunks = digit_chunks(&self.limbs, 10_000_000_000_000_000_000);
+        let mut chunks = digit_chunks(&self.limbs, DECIMAL_CHUNK);
         let mut text = String::new();
         if self.negative {
             text.push('-');
@@ -630,37 +630,30 @@ fn bit_length(limbs: &[u64]) -> u64 {
 }
 
 /// The digits of a magnitude in base `divisor`, lowest first: one pass over
-/// the limbs per digit. A 128-by-64-bit division is a slow library call, so
-/// the passes multiply by the divisor's reciprocal instead (Möller and
-/// Granlund, "Improved division by invariant integers").
+/// the limbs per digit.
 pub(crate) fn digit_chunks(limbs: &[u64], divisor: u64) -> Vec<u64> {
-    let shift = divisor.leading_zeros();
-    let d = divisor << shift;
-    let reciprocal = (u128::MAX / u128::from(d) - (1 << 64)) as u64;
-    let above = |limb: u64| limb.checked_shr(64 - shift).unwrap_or(0);
+    // Decimal is worth its own copy, with the divisor known to the compiler.
+    match divisor {
+        DECIMAL_CHUNK => divide_chunks(limbs, DECIMAL_CHUNK),
+        _ => divide_chunks(limbs, divisor),
+    }
+}
+
+const DECIMAL_CHUNK: u64 = 10_000_000_000_000_000_000;
+
+#[inline(always)]
+fn divide_chunks(limbs: &[u64], divisor: u64) -> Vec<u64> {
     let mut rest = limbs.to_vec();
     let mut chunks = Vec::new();
-    while let Some(&top) = rest.last() {
-        let mut remainder = above(top);
-        for at in (0..rest.len()).rev() {
-            let low = (rest[at] << shift) | at.checked_sub(1).map_or(0, |below| above(rest[below]));
-            let estimate = (u128::from(reciprocal) * u128::from(remainder))
-                .wrapping_add((u128::from(remainder) << 64) | u128::from(low));
-            let (mut quotient, fraction) = (((estimate >> 64) as u64).wrapping_add(1), estimate);
-            let mut next = low.wrapping_sub(quotient.wrapping_mul(d));
-            if next > fraction as u64 {
-                quotient = quotient.wrapping_sub(1);
-                next = next.wrapping_add(d);
-            }
-            if next >= d {
-                quotient = quotient.wrapping_add(1);
-                next -= d;
-            }
-            rest[at] = quotient;
-            remainder = next;
+    while !rest.is_empty() {
+        let mut remainder = 0u128;
+        for limb in rest.iter_mut().rev() {
+            let current = (remainder << 64) | u128::from(*limb);
+            *limb = (current / u128::from(divisor)) as u64;
+            remainder = current % u128::from(divisor);
         }
         trim(&mut rest);
-        chunks.push(remainder >> shift);
+        chunks.push(remainder as u64);
     }
     chunks
 }
