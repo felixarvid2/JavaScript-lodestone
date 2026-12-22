@@ -2,9 +2,8 @@
 
 Skriven 2026-12-22. Ägaren valde B samma dag: forken av quickjs-oxide.
 
-**Status: fas 0 är klar och valet av B är bekräftat.** Fas 1a och 1b och det mesta av fas 2 är
-gjorda i förväg. Resultat, mätningar och vad som återstår till grind 1 står i
-[PHASE0.md](PHASE0.md). Avsnitten nedan är planen som den skrevs, med rättningar där arbetet
+**Status: grind 1 är godkänd och Lodestone kör på motorn** sedan 2026-12-22 (D21 där). Mätningarna
+står i [GATE1.md](GATE1.md), och de från fas 0 i [PHASE0.md](PHASE0.md). Avsnitten nedan är planen som den skrevs, med rättningar där arbetet
 visade något annat.
 
 ## 1. Kort version
@@ -221,7 +220,6 @@ JavaScript-lodestone/
   src/engine/api        API för den som bäddar in motorn
   apps/cli              kommandot qjs
   lodestone/boa         fasaden med Boas API, tas bort när bindningarna är flyttade
-  lodestone/port        ändringen som får Lodestone att använda motorn
   lodestone/conformance test262
   lodestone/bench       Octane, skript från npm, start av kontext, anrop
 ```
@@ -247,8 +245,8 @@ licensfiler (quickjs-oxide, QuickJS, Unicode, libm).
 
 ## 9. Första veckan
 
-Punkterna 1–5 är gjorda, se [PHASE0.md](PHASE0.md). Punkt 6, beslutet som D21 i Lodestone, är
-ägarens. Ett utkast finns sist i PHASE0.md. Det ersätter D11 först när grind 1 är godkänd.
+Alla punkterna är gjorda, se [PHASE0.md](PHASE0.md). Punkt 6, beslutet, står som D21 i Lodestones
+`docs/DECISIONS.md`.
 
 ## 10. Källor
 
