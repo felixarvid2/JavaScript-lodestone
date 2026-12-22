@@ -1752,7 +1752,8 @@ fn has_authored_with_scope(
             scope = parent;
         }
         let Some(parent) = tree.functions[owner].parent else {
-            return Ok(false);
+            // A direct `eval` inside the caller's `with`.
+            return Ok(tree.functions[owner].captures_with_object());
         };
         owner = parent.function;
         scope = parent.definition_scope;

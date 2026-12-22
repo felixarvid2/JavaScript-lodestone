@@ -920,14 +920,6 @@ impl<'source> Parser<'source> {
                     self.promote_tail_identifier_get(IdentifierReferenceAccess::Call)?
                         .is_some_and(|reference| reference.object_environment)
                 };
-                if optional_call && identifier_method {
-                    // Pinned QuickJS 2026-06-04 promotes an authored-with
-                    // identifier to a two-slot Reference, then applies the
-                    // optional-call test with the one-slot accounting used by
-                    // ordinary identifier calls. Its verifier rejects the
-                    // resulting function before execution.
-                    return Err(Error::new(ErrorKind::JsInternal, "inconsistent stack size"));
-                }
                 if optional_call {
                     self.emit_optional_chain_test(
                         optional_chain
@@ -1243,7 +1235,8 @@ impl<'source> Parser<'source> {
                 scope = parent;
             }
             let Some(parent) = self.functions[function_id].parent else {
-                return Ok(false);
+                // A direct `eval` inside the caller's `with`.
+                return Ok(self.functions[function_id].captures_with_object());
             };
             function_id = parent.function;
             scope = parent.definition_scope;
