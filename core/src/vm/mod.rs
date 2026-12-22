@@ -14,6 +14,7 @@ pub(crate) mod async_generator;
 pub(crate) mod bigint;
 pub(crate) mod class;
 pub mod compile;
+pub mod embedder;
 mod environment;
 pub(crate) mod error;
 pub mod ic;
@@ -286,6 +287,8 @@ pub struct Services {
     pub output: Output,
     /// The embedder's hooks.
     pub(crate) hooks: Box<dyn crate::host::Host>,
+    /// The embedder's part in the language, when it takes one.
+    pub(crate) embedder: Option<alloc::rc::Rc<dyn embedder::Embedder>>,
     /// `Math.random`'s xorshift64* state; never zero.
     random_state: u64,
     /// `Symbol.for`'s registry: content to symbol. Registered symbols are
@@ -334,6 +337,7 @@ impl Default for Services {
         Services {
             output: Output::default(),
             hooks: Box::new(crate::host::NoHost),
+            embedder: None,
             random_state: 1,
             symbol_registry: Default::default(),
             can_block: false,

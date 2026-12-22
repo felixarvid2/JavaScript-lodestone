@@ -1,0 +1,80 @@
+//! The front end over a bare [`oxide_core::Runtime`], for an embedding layer
+//! that is not [`core`](super::core).
+
+use oxide_core::vm::compile::CompileError;
+use oxide_core::vm::module::ModuleSource;
+use oxide_core::{NativeCx, ObjectId, Runtime};
+
+use super::core::compile::{self, ModuleCompileError, ScriptCompileError};
+use crate::engine::code::debug::DebugInfoMode;
+
+/// Gives `runtime` the compiler that `eval` and the `Function` constructors
+/// use.
+pub fn install(runtime: &mut Runtime) {
+    runtime.set_compiler(compile::compile_for_core);
+}
+
+/// Lets scripts recurse as far as the calling thread's stack goes. Call it
+/// before an entry from the outside.
+pub fn enter(runtime: &mut Runtime) {
+    runtime.set_native_stack_budget(super::core::runtime::native_stack_budget());
+}
+
+/// The function of the script `source`, to be called with the global object
+/// as `this`. It is unrooted.
+pub fn compile_script(
+    cx: &mut NativeCx<'_>,
+    source: &[u8],
+    filename: &str,
+) -> Result<ObjectId, CompileError> {
+    let mut compiler = cx.compiler(true);
+    match compile::compile_script(&mut compiler, source, filename, DebugInfoMode::Full) {
+        Ok(lowered) => Ok(lowered.function),
+        Err(ScriptCompileError::Front(error)) => {
+            Err(compile::front_compile_error(&error, source, filename))
+        }
+        Err(ScriptCompileError::Lower(error)) => {
+            Err(compile::lower_compile_error(&compiler, error))
+        }
+    }
+}
+
+/// The module `source`, whose code names itself `filename`. Its function is
+/// unrooted.
+pub fn compile_module(
+    cx: &mut NativeCx<'_>,
+    source: &[u8],
+    filename: &str,
+) -> Result<ModuleSource, CompileError> {
+    let mut compiler = cx.compiler(true);
+    match compile::compile_module(&mut compiler, filename, source, DebugInfoMode::Full) {
+        Ok((module, _)) => Ok(module),
+        Err(ModuleCompileError::Front(error)) => {
+            Err(compile::front_compile_error(&error, source, filename))
+        }
+        Err(ModuleCompileError::Core(error)) => Err(error),
+    }
+}
+
+/// The text of a JSON module.
+pub fn json_module(units: Vec<u16>) -> ModuleSource {
+    ModuleSource::Json(oxide_core::vm::module::JsonText {
+        units,
+        ..Default::default()
+    })
+}
+
+/// A module's static imports and re-exports: each specifier with its
+/// attributes.
+pub fn module_requests(
+    source: &[u8],
+) -> Result<Vec<oxide_core::vm::module::ModuleRequest>, CompileError> {
+    let name = crate::engine::value::JsString::from_static("<module>");
+    let module = crate::engine::compiler::compile_unlinked_module_bytes_with_name(
+        source,
+        name,
+        DebugInfoMode::StripDebug,
+    )
+    .map_err(|error| compile::front_compile_error(&error, source, "<module>"))?;
+    Ok(crate::engine::compiler::register::module_requests(&module))
+}

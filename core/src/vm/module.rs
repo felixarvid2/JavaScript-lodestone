@@ -378,22 +378,9 @@ fn load_inner(
         attributes,
     );
     let source = source.map_err(|failure| compile_error(cx, failure))?;
-    let mark = cx.heap.roots().mark();
-    let result = match source {
-        ModuleSource::Compiled {
-            function,
-            tables,
-            import_meta,
-        } => {
-            cx.heap.roots().push(Value::object(function));
-            create(cx, name, Some(function), tables, &import_meta)
-        }
-        ModuleSource::Json(text) => json_module(cx, name, &text, false),
-        ModuleSource::Json5(text) => json_module(cx, name, &text, true),
-        ModuleSource::Synthetic { exports } => synthetic_module(cx, name, &exports),
-    };
-    cx.heap.roots().truncate(mark);
-    let module = result?;
+    let module = record(cx, name, source)?;
+    cx.heap.modules.push(Value::object(module));
+    cx.host.modules.insert(name.to_owned(), module);
     created.push((name.to_owned(), module));
     // The requested modules, depth first.
     let requests = data(cx, module).tables.requests.clone();
@@ -410,6 +397,26 @@ fn load_inner(
     }
     data_mut(cx, module).status = Status::Unlinked;
     Ok(module)
+}
+
+/// The record of `source`, unrooted, its requests not loaded.
+fn record(cx: &mut Cx<'_>, name: &str, source: ModuleSource) -> Result<ObjectId, Throw> {
+    let mark = cx.heap.roots().mark();
+    let result = match source {
+        ModuleSource::Compiled {
+            function,
+            tables,
+            import_meta,
+        } => {
+            cx.heap.roots().push(Value::object(function));
+            create(cx, name, Some(function), tables, &import_meta)
+        }
+        ModuleSource::Json(text) => json_module(cx, name, &text, false),
+        ModuleSource::Json5(text) => json_module(cx, name, &text, true),
+        ModuleSource::Synthetic { exports } => synthetic_module(cx, name, &exports),
+    };
+    cx.heap.roots().truncate(mark);
+    result
 }
 
 #[cold]
@@ -606,8 +613,6 @@ fn create(
             0,
         )
         .map_err(|e| heap_error(cx, e))?;
-    cx.heap.modules.push(Value::object(module));
-    cx.host.modules.insert(name.to_owned(), module);
     Ok(module)
 }
 
@@ -1320,6 +1325,13 @@ pub(crate) fn import(
         let referrer = referrer(cx, function);
         let referrer = crate::builtins::string_text(cx, &referrer)?;
         cx.heap.roots().push(referrer);
+        if let Some(embedder) = &cx.host.embedder {
+            let embedder = alloc::rc::Rc::clone(embedder);
+            let referrer = cx.heap.string_text(referrer.as_string().unwrap());
+            let cx = &mut crate::NativeCx::from_cx(cx);
+            embedder.import_module(cx, &referrer, specifier, attributes, promise);
+            return Ok(());
+        }
         let data_object = native_data(cx, &[Value::object(promise), specifier, referrer, kind])?;
         cx.heap.roots().push(Value::object(data_object));
         let job = native_closure(cx, Native::ModuleImportJob, data_object)?;
@@ -1489,7 +1501,75 @@ impl crate::Runtime {
     }
 }
 
+/// Modules an embedder loads itself: it makes the records, gives each the
+/// ones it requests, then links and evaluates. A record is unrooted, and one
+/// alive keeps those it requested.
 impl crate::NativeCx<'_> {
+    /// The record of `source`, whose code names itself `name`. The caller
+    /// keeps the source's values alive.
+    pub fn new_module(&mut self, name: &str, source: ModuleSource) -> Result<ObjectId, Throw> {
+        record(&mut self.cx(), name, source)
+    }
+
+    /// What `module` imports, in order.
+    pub fn module_requests(&mut self, module: ObjectId) -> Vec<ModuleRequest> {
+        data(&self.cx(), module).tables.requests.clone()
+    }
+
+    /// Gives `module` the records of all its requests, in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless there is one for each request.
+    pub fn set_requested_modules(&mut self, module: ObjectId, requested: &[ObjectId]) {
+        let mut cx = self.cx();
+        let data = data_mut(&mut cx, module);
+        assert_eq!(data.tables.requests.len(), requested.len(), "all requests");
+        if data.status == Status::Loading {
+            data.requested.clear();
+            data.requested.extend_from_slice(requested);
+            data.status = Status::Unlinked;
+        }
+    }
+
+    /// The object `import.meta` gives, when the module uses it.
+    pub fn module_import_meta(&mut self, module: ObjectId) -> Option<ObjectId> {
+        let cx = self.cx();
+        let index = data(&cx, module)
+            .tables
+            .bindings
+            .iter()
+            .position(|binding| *binding == ModuleBinding::ImportMeta)?;
+        let holder = cell(&cx, module, index as u16).as_object()?;
+        cx.heap.scope_get(ScopeId(holder.index()), 0, 0).as_object()
+    }
+
+    /// `Link()`: every module of the graph must have its requests.
+    pub fn link_module(&mut self, module: ObjectId) -> Result<(), Throw> {
+        link(&mut self.cx(), module)
+    }
+
+    /// `Evaluate()`: the promise of the evaluation, unrooted.
+    pub fn evaluate_module(&mut self, module: ObjectId) -> Result<ObjectId, Throw> {
+        evaluate(&mut self.cx(), module)
+    }
+
+    /// `GetModuleNamespace()` of a linked module.
+    pub fn module_namespace(&mut self, module: ObjectId) -> Result<ObjectId, Throw> {
+        namespace(&mut self.cx(), module)
+    }
+
+    /// The promise resolve function's work, for a promise whose functions
+    /// nothing has.
+    pub fn resolve_promise(&mut self, promise: ObjectId, value: Value) -> Result<(), Throw> {
+        super::jobs::resolve_promise(&mut self.cx(), promise, value)
+    }
+
+    /// `RejectPromise`, unless it is settled.
+    pub fn reject_promise(&mut self, promise: ObjectId, reason: Value) {
+        super::jobs::reject_promise(&mut self.cx(), promise, reason);
+    }
+
     /// [`Runtime::forget_module`](crate::Runtime::forget_module).
     pub fn forget_module(&mut self, name: &str) {
         self.host.modules.remove(name);

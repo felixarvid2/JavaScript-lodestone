@@ -6,7 +6,7 @@
 //! flattens on the first use of its units ([`super::Heap::string`]); its
 //! length and width are known without flattening.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::cell::{Cell, OnceCell};
 use core::ops::Deref;
 
@@ -21,6 +21,8 @@ use crate::value::{StringId, Value};
 pub enum Latin1 {
     Owned(Box<[u8]>),
     Static(&'static [u8]),
+    /// Shared with the embedder ([`super::Heap::share_latin1`]).
+    Shared(Rc<[u8]>),
 }
 
 impl Deref for Latin1 {
@@ -31,6 +33,7 @@ impl Deref for Latin1 {
         match self {
             Self::Owned(bytes) => bytes,
             Self::Static(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
         }
     }
 }
@@ -125,6 +128,7 @@ impl StringRepr {
     pub(super) fn owned_bytes(&self) -> usize {
         match self {
             Self::OneByte(Latin1::Owned(bytes)) => bytes.len(),
+            Self::OneByte(Latin1::Shared(bytes)) => bytes.len(),
             Self::OneByte(Latin1::Static(_)) => 0,
             Self::TwoByte(units) => core::mem::size_of_val(&**units),
         }
@@ -248,6 +252,22 @@ impl StringRecord {
 
     pub(crate) fn set_flat(&self, repr: StringRepr) {
         let _ = self.flat.set(repr);
+    }
+
+    /// The Latin-1 units as a shared allocation, which the record then uses
+    /// too; `None` for a two-byte string.
+    pub(super) fn share_latin1(&mut self) -> Option<Rc<[u8]>> {
+        let Some(StringRepr::OneByte(bytes)) = self.flat.get_mut() else {
+            return None;
+        };
+        if let Latin1::Shared(shared) = bytes {
+            return Some(Rc::clone(shared));
+        }
+        let shared: Rc<[u8]> = Rc::from(&**bytes);
+        if matches!(bytes, Latin1::Owned(_)) {
+            *bytes = Latin1::Shared(Rc::clone(&shared));
+        }
+        Some(shared)
     }
 
     pub(super) fn deferred_bytes(&self) -> u64 {

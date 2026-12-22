@@ -397,14 +397,7 @@ impl NativeCx<'_> {
     /// The datum of a host object, whatever its type; `None` for any other
     /// object.
     pub fn host_data(&self, object: ObjectId) -> Option<Rc<dyn Any>> {
-        if self.heap.internal_tag(object) != InternalTag::HostData {
-            return None;
-        }
-        match &self.heap.internal(object).data {
-            InternalData::HostData(data) => Some(Rc::clone(data)),
-            InternalData::Traced(datum) => Some(Rc::clone(&datum.data)),
-            _ => None,
-        }
+        self.heap.host_data(object)
     }
 
     // ---- keys ----
@@ -413,6 +406,11 @@ impl NativeCx<'_> {
     /// one's canonical form).
     pub fn key_from_units(&mut self, units: &[u16]) -> Result<PropertyKey, HeapError> {
         self.heap.property_key_units(units)
+    }
+
+    /// [`NativeCx::key_from_units`] of Latin-1 units.
+    pub fn key_from_latin1(&mut self, units: &[u8]) -> Result<PropertyKey, HeapError> {
+        self.heap.property_key_latin1(units)
     }
 
     /// The key of a symbol value; `None` for any other value.
@@ -518,6 +516,11 @@ impl NativeCx<'_> {
         crate::vm::object::set_prototype_of(&mut self.cx(), object, prototype)
     }
 
+    /// `[[IsExtensible]]`.
+    pub fn is_extensible(&mut self, object: ObjectId) -> Result<bool, Throw> {
+        crate::vm::object::is_extensible(&mut self.cx(), object)
+    }
+
     /// `object.[[PreventExtensions]]()`.
     pub fn prevent_extensions(&mut self, object: ObjectId) -> Result<bool, Throw> {
         crate::vm::object::prevent_extensions(&mut self.cx(), object)
@@ -541,9 +544,7 @@ impl NativeCx<'_> {
 
     /// `IsConstructor(value)`.
     pub fn is_constructor(&self, value: Value) -> bool {
-        value
-            .as_object()
-            .is_some_and(|object| self.heap.header(object).has(flags::CONSTRUCTOR))
+        self.heap.is_constructor(value)
     }
 
     /// `IsArray(value)`: throws for a revoked proxy.

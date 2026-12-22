@@ -8,14 +8,17 @@
 //! `await` resumes. Nothing drains the queue implicitly: the host calls
 //! [`run_jobs`] at its boundary.
 
+use alloc::collections::VecDeque;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::any::Any;
 
 use super::error;
 use super::object;
 use super::ops;
 use super::{Cx, Throw};
 use crate::builtins::{Native, native_closure, native_data};
-use crate::heap::object::{InternalTag, ObjectKind};
+use crate::heap::object::{InternalData, InternalTag, ObjectKind};
 use crate::runtime::{Intrinsic, Names};
 use crate::value::{ObjectId, Value};
 
@@ -33,6 +36,8 @@ pub(crate) enum Job {
         promise: ObjectId,
         thenable: Value,
         then: Value,
+        /// What the embedder noted when the job was made.
+        registered: Option<Rc<dyn Any>>,
     },
     /// A plain call (finalization callbacks).
     Call {
@@ -40,6 +45,68 @@ pub(crate) enum Job {
         this: Value,
         args: Vec<Value>,
     },
+    /// Taken by the embedder, which runs jobs in its own order.
+    Taken,
+}
+
+/// The pending jobs, oldest first. A job's place in the order of all jobs
+/// names it to an embedder that schedules them itself.
+#[derive(Debug, Default)]
+pub(crate) struct JobQueue {
+    queue: VecDeque<Job>,
+    /// How many jobs have left the queue: the first one's number.
+    first: u64,
+    /// The number of the first job the embedder has not heard of.
+    pub(crate) unannounced: u64,
+}
+
+impl JobQueue {
+    pub(crate) fn push_back(&mut self, job: Job) {
+        self.queue.push_back(job);
+    }
+
+    pub(crate) fn pop_front(&mut self) -> Option<Job> {
+        loop {
+            let job = self.queue.pop_front()?;
+            self.first += 1;
+            if !matches!(job, Job::Taken) {
+                return Some(job);
+            }
+        }
+    }
+
+    /// The number the next job gets.
+    pub(crate) fn next(&self) -> u64 {
+        self.first + self.queue.len() as u64
+    }
+
+    fn take(&mut self, number: u64) -> Option<Job> {
+        let index = usize::try_from(number.checked_sub(self.first)?).ok()?;
+        let job = core::mem::replace(self.queue.get_mut(index)?, Job::Taken);
+        while matches!(self.queue.front(), Some(Job::Taken)) {
+            self.queue.pop_front();
+            self.first += 1;
+        }
+        (!matches!(job, Job::Taken)).then_some(job)
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Job> {
+        self.queue.iter()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.queue.capacity()
+    }
+}
+
+impl Extend<Job> for JobQueue {
+    fn extend<T: IntoIterator<Item = Job>>(&mut self, jobs: T) {
+        self.queue.extend(jobs);
+    }
 }
 
 impl Job {
@@ -55,6 +122,7 @@ impl Job {
                 promise,
                 thenable,
                 then,
+                ..
             } => {
                 stack.push(Value::object(*promise));
                 stack.push(*thenable);
@@ -69,6 +137,7 @@ impl Job {
                 stack.push(*this);
                 stack.extend_from_slice(args);
             }
+            Job::Taken => {}
         }
     }
 }
@@ -200,10 +269,14 @@ pub(crate) fn resolve_promise(
         }
         Err(throw) => Err(throw),
         Ok(then) if ops::is_callable(cx.heap, then) => {
+            root(cx, Value::object(promise));
+            root(cx, then);
+            let registered = register(cx, then);
             cx.heap.jobs.push_back(Job::Thenable {
                 promise,
                 thenable: resolution,
                 then,
+                registered,
             });
             Ok(())
         }
@@ -258,6 +331,9 @@ fn track_rejection(cx: &mut Cx<'_>, promise: ObjectId, event: crate::host::Rejec
             crate::host::RejectionEvent::Handled => cx.heap.rejections.retain(|&p| p != value),
         }
     }
+    if cx.host.embedder.is_some() {
+        cx.heap.rejection_events.push((event, value));
+    }
     cx.host.hooks.promise_rejection(event, value);
 }
 
@@ -283,6 +359,32 @@ pub(crate) fn perform_then(
         Value::UNDEFINED
     };
     let [cap_promise, cap_resolve, cap_reject] = capability.unwrap_or([Value::UNDEFINED; 3]);
+    let mut data = InternalData::None;
+    if cx.host.embedder.is_some() {
+        let handler = if on_fulfilled.is_undefined() {
+            on_rejected
+        } else {
+            on_fulfilled
+        };
+        if !handler.is_undefined() {
+            let mark = cx.heap.roots().mark();
+            for value in [
+                Value::object(promise),
+                cap_promise,
+                cap_resolve,
+                cap_reject,
+                on_fulfilled,
+                on_rejected,
+                awaiting,
+            ] {
+                root(cx, value);
+            }
+            if let Some(registered) = register(cx, handler) {
+                data = InternalData::HostData(registered);
+            }
+            cx.heap.roots().truncate(mark);
+        }
+    }
     let record = cx
         .heap
         .alloc_internal(
@@ -298,7 +400,7 @@ pub(crate) fn perform_then(
                 on_rejected,
                 awaiting,
             ],
-            Default::default(),
+            data,
             0,
         )
         .map_err(|error| error::heap_error(cx, error))?;
@@ -393,6 +495,43 @@ pub(crate) fn promise_resolve(
     Ok(promise)
 }
 
+/// `HostMakeJobCallback`: what the embedder notes for `callback`. The caller
+/// keeps its values alive.
+#[inline]
+fn register(cx: &mut Cx<'_>, callback: Value) -> Option<Rc<dyn Any>> {
+    let embedder = Rc::clone(cx.host.embedder.as_ref()?);
+    embedder.register_callback(&mut crate::NativeCx::from_cx(cx), callback)
+}
+
+/// `HostCallJobCallback`.
+#[inline]
+fn call_registered(
+    cx: &mut Cx<'_>,
+    callback: Value,
+    registered: Option<Rc<dyn Any>>,
+    this: Value,
+    args: &[Value],
+) -> Result<Value, Throw> {
+    match (&cx.host.embedder, registered) {
+        (Some(embedder), Some(registered)) => {
+            let embedder = Rc::clone(embedder);
+            let cx = &mut crate::NativeCx::from_cx(cx);
+            embedder.call_callback(cx, callback, &registered, this, args)
+        }
+        _ => super::call(cx, callback, this, args),
+    }
+}
+
+/// Runs job `number` (nothing, if it has run), then `ClearKeptObjects`.
+pub(crate) fn run_numbered(cx: &mut Cx<'_>, number: u64) -> Result<(), Throw> {
+    let Some(job) = cx.heap.jobs.take(number) else {
+        return Ok(());
+    };
+    let result = run_job(cx, job);
+    cx.heap.kept.clear();
+    result
+}
+
 /// Runs one job.
 fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
     let mark = cx.heap.roots().mark();
@@ -411,11 +550,13 @@ fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
             promise,
             thenable,
             then,
+            registered,
         } => (|| {
             let (resolve, reject) = resolving_functions(cx, promise)?;
-            if let Err(Throw(thrown)) = super::call(
+            if let Err(Throw(thrown)) = call_registered(
                 cx,
                 then,
+                registered,
                 thenable,
                 &[Value::object(resolve), Value::object(reject)],
             ) {
@@ -431,6 +572,7 @@ fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
             this,
             args,
         } => super::call(cx, function, this, &args).map(|_| ()),
+        Job::Taken => Ok(()),
     };
     cx.heap.roots().truncate(mark);
     result
@@ -459,7 +601,11 @@ fn reaction_job(
             Ok(argument)
         }
     } else {
-        super::call(cx, handler, Value::UNDEFINED, &[argument])
+        let registered = match &cx.heap.internal(record).data {
+            InternalData::HostData(registered) => Some(Rc::clone(registered)),
+            _ => None,
+        };
+        call_registered(cx, handler, registered, Value::UNDEFINED, &[argument])
     };
     if slots[CAPABILITY_PROMISE].is_undefined() {
         return Ok(());

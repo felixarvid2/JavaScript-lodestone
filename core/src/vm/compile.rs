@@ -499,12 +499,31 @@ pub(crate) fn compile_named(
 /// Compiles and runs `source` on the global object.
 fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind<'_>) -> Result<Value, Throw> {
     let function = compile(cx, source, kind)?;
+    run_function(cx, function)
+}
+
+fn run_function(cx: &mut Cx<'_>, function: ObjectId) -> Result<Value, Throw> {
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(function));
     let global = Value::object(cx.realm.global());
     let result = super::call(cx, Value::object(function), global, &[]);
     cx.heap.roots().truncate(mark);
     result
+}
+
+/// `HostEnsureCanCompileStrings`. The caller keeps the strings alive.
+#[inline]
+pub(crate) fn may_compile(
+    cx: &mut Cx<'_>,
+    parameters: &[Value],
+    body: Value,
+    direct: bool,
+) -> Result<(), Throw> {
+    let Some(embedder) = &cx.host.embedder else {
+        return Ok(());
+    };
+    let embedder = alloc::rc::Rc::clone(embedder);
+    embedder.may_compile_strings(&mut crate::NativeCx::from_cx(cx), parameters, body, direct)
 }
 
 /// `%eval%(x)` called as a function: indirect eval. A call written as a
@@ -514,6 +533,7 @@ pub(crate) fn eval(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let Some(string) = source.as_string() else {
         return Ok(source);
     };
+    may_compile(cx, &[], source, false)?;
     let units = ops::units(cx.heap, string);
     run(cx, &units, CompileKind::IndirectEval)
 }
@@ -527,13 +547,60 @@ pub(crate) enum FunctionKind {
     AsyncGenerator,
 }
 
-/// `CreateDynamicFunction`, as QuickJS does it: the parameters and body in
+/// Compiles `source`, a function expression in parentheses put together from
+/// strings: a string that ends the expression early is an error.
+fn compile_whole_function(cx: &mut Cx<'_>, source: &[u16]) -> Result<ObjectId, Throw> {
+    let function = compile(cx, source, CompileKind::IndirectEval)?;
+    let whole = inner_source(cx, function)
+        .is_none_or(|inner| inner.as_slice() == &source[1..source.len() - 1]);
+    if whole {
+        Ok(function)
+    } else {
+        Err(error::throw(
+            cx,
+            ErrorKind::Syntax,
+            "invalid parameters or body",
+        ))
+    }
+}
+
+/// The source text of the first function inside `function`, if it was
+/// recorded.
+pub(crate) fn inner_source(cx: &Cx<'_>, function: ObjectId) -> Option<Vec<u16>> {
+    let bytecode = cx.heap.function_bytecode(function)?;
+    let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
+    let inner = cx.unit(*unit.children.first()?);
+    Some(wtf8_units(inner.source()?))
+}
+
+/// Whether parameters are only names and commas, which cannot end the
+/// parameter list.
+fn plain_parameters(units: &[u16]) -> bool {
+    units.iter().all(|&unit| {
+        u8::try_from(unit).is_ok_and(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b' ' | b',' | b'\n')
+        })
+    })
+}
+
+/// `CreateDynamicFunction`: the parameters and body in
 /// `(function anonymous(…\n) {\n…\n})`, evaluated as indirect eval code.
+/// Each must be complete on its own.
 pub(crate) fn function_constructor(
     cx: &mut Cx<'_>,
     site: CallSite,
     kind: FunctionKind,
 ) -> Result<Value, Throw> {
+    let mark = cx.heap.roots().mark();
+    let mut strings = Vec::with_capacity(site.argc.max(1));
+    for index in 0..site.argc {
+        let string = site.arg(cx, index);
+        let string = ops::to_string(cx, string)?;
+        cx.heap.roots().push(string);
+        strings.push(string);
+    }
+    let body = strings.pop().unwrap_or(Value::string(cx.realm.names.empty));
+    may_compile(cx, &strings, body, false)?;
     let mut source: Vec<u16> = Vec::new();
     let text = |source: &mut Vec<u16>, text: &str| source.extend(text.encode_utf16());
     text(&mut source, "(");
@@ -545,23 +612,24 @@ pub(crate) fn function_constructor(
         text(&mut source, "*");
     }
     text(&mut source, " anonymous(");
-    let parameters = site.argc.saturating_sub(1);
-    for index in 0..parameters {
+    let head = source.len();
+    for (index, parameter) in strings.iter().enumerate() {
         if index > 0 {
             text(&mut source, ",");
         }
-        let parameter = site.arg(cx, index);
-        let parameter = ops::to_string(cx, parameter)?;
         source.extend(ops::units(cx.heap, parameter.as_string().unwrap()));
     }
-    text(&mut source, "\n) {\n");
-    if site.argc > 0 {
-        let body = site.arg(cx, site.argc - 1);
-        let body = ops::to_string(cx, body)?;
-        source.extend(ops::units(cx.heap, body.as_string().unwrap()));
+    if !plain_parameters(&source[head..]) {
+        let mut parameters = source.clone();
+        text(&mut parameters, "\n) {\n})");
+        compile_whole_function(cx, &parameters)?;
     }
+    text(&mut source, "\n) {\n");
+    source.extend(ops::units(cx.heap, body.as_string().unwrap()));
+    cx.heap.roots().truncate(mark);
     text(&mut source, "\n})");
-    let function = run(cx, &source, CompileKind::IndirectEval)?;
+    let function = compile_whole_function(cx, &source)?;
+    let function = run_function(cx, function)?;
     let Some(object) = function.as_object() else {
         return Err(error::type_error(cx, "not an object"));
     };

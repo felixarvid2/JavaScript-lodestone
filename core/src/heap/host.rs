@@ -73,6 +73,18 @@ impl HostTracer<'_> {
         matches!(self.pass, Pass::Unlink)
     }
 
+    /// Whether the collection counts owners, before it marks: an owner that
+    /// data share outside the heap is an edge only once all its owners were
+    /// met.
+    pub fn counts(&self) -> bool {
+        matches!(self.pass, Pass::Count(_))
+    }
+
+    /// A number of its own for this collection.
+    pub fn collection(&self) -> u64 {
+        self.heap.gc.stats.collections + 1
+    }
+
     /// The datum owns `rooted`. A value of another heap is not followed:
     /// it stays a root there.
     pub fn rooted(&mut self, rooted: &Rooted) {

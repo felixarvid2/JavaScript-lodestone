@@ -5,6 +5,7 @@
 use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
 use core::fmt::Write;
 
+use super::embedder::ShownFile;
 use super::{Cx, Throw, frame_flags};
 use crate::heap::HeapError;
 use crate::runtime::{Intrinsic, Names, Realm};
@@ -164,8 +165,16 @@ pub(crate) fn add_stack_at(
     omit: usize,
 ) -> Result<(), HeapError> {
     let mut text = String::new();
+    let embedder = cx.host.embedder.clone();
+    let shown = |file: &str| embedder.as_ref().and_then(|host| host.shown_file(file));
     if let Some(Location { file, line, column }) = location {
-        let _ = writeln!(text, "    at {file}:{line}:{column}");
+        let _ = match shown(file) {
+            Some(ShownFile { name, position }) if !position => writeln!(text, "    at {name}"),
+            shown => {
+                let file = shown.as_ref().map_or(file, |shown| &shown.name);
+                writeln!(text, "    at {file}:{line}:{column}")
+            }
+        };
         let names = cx.realm.names;
         let flags = PropertyFlags::data(true, false, true);
         let file = cx.heap.alloc_string(file)?;
@@ -230,7 +239,11 @@ pub(crate) fn add_stack_at(
                     .then(|| above.return_pc - 1)
             }
         };
-        if pc.is_none() {
+        let file = unit.filename();
+        let shown = file.and_then(shown);
+        let hidden = shown.as_ref().is_some_and(|shown| !shown.position);
+        let file = shown.as_ref().map_or(file, |shown| Some(&shown.name));
+        if pc.is_none() && !hidden {
             unpositioned.push((index as u32 + 1, line_index));
         }
         line_index += 1;
@@ -251,7 +264,10 @@ pub(crate) fn add_stack_at(
         };
         // A unit compiled without debug information (`-s`) has no file, and
         // QuickJS's line then stops at the name.
-        let _ = match (unit.filename(), pc.and_then(|pc| unit.position(pc))) {
+        let _ = match (
+            file,
+            pc.filter(|_| !hidden).and_then(|pc| unit.position(pc)),
+        ) {
             (None, _) => writeln!(text, "    at {name}"),
             (Some(file), Some((line, column))) => {
                 writeln!(text, "    at {name} ({file}:{line}:{column})")
@@ -387,12 +403,15 @@ fn locate_line(
     let Some(head) = target.strip_suffix(')') else {
         return;
     };
-    if head.ends_with("native")
-        || head
-            .rsplit('(')
+    // The page may have put another text there. A line with a position ends
+    // in two numbers; a file name can have colons of its own.
+    let mut parts = head.rsplit(':');
+    let mut number = || {
+        parts
             .next()
-            .is_some_and(|file| file.contains(':'))
-    {
+            .is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    if head.ends_with("native") || (number() && number()) {
         return;
     }
     *target = format!("{head}:{line}:{column})");
@@ -555,6 +574,10 @@ pub(crate) fn range_error(cx: &mut Cx<'_>, message: &str) -> Throw {
 
 #[inline(never)]
 pub(crate) fn stack_overflow(cx: &mut Cx<'_>) -> Throw {
+    if cx.host.embedder.is_some() {
+        // What pages expect of a browser.
+        return throw(cx, ErrorKind::Range, "Maximum call stack size exceeded");
+    }
     throw(cx, ErrorKind::Internal, "stack overflow")
 }
 
