@@ -1252,7 +1252,13 @@ pub(super) fn map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this_arg = site.arg(cx, 1);
     let result = species_create(cx, object, length as u64)?;
     for index in 0..length {
-        let value = get(cx, object, index)?;
+        let value = match typed::fast_element(cx.heap, object, index) {
+            Some(value) => {
+                error::tick(cx)?;
+                value
+            }
+            None => get(cx, object, index)?,
+        };
         let mark = cx.heap.roots().mark();
         root(cx, value);
         let mapped = crate::vm::call(
@@ -1261,8 +1267,11 @@ pub(super) fn map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             this_arg,
             &[value, Value::number(index as f64), Value::object(object)],
         )?;
-        root(cx, mapped);
-        set(cx, result, index, mapped)?;
+        // A number for a number array needs no conversion.
+        if !typed::fast_store(cx.heap, result, index, mapped) {
+            root(cx, mapped);
+            set(cx, result, index, mapped)?;
+        }
         cx.heap.roots().truncate(mark);
     }
     Ok(Value::object(result))

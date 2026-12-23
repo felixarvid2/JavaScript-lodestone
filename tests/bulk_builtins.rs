@@ -405,3 +405,21 @@ fn chained_iterator_helpers() {
         "3,5;3,5;no;1;TypeError;true;201,202;stack overflow",
     );
 }
+
+#[test]
+fn typed_array_map_while_the_callback_changes_things() {
+    check(
+        "var r = [], buffer = new ArrayBuffer(4, { maxByteLength: 8 });
+         var t = new Uint8Array(buffer); t.set([1, 2, 3, 4]);
+         r.push(t.map((x, i) => { if (i === 0) buffer.resize(2); return x === undefined ? 9 : x * 200; }).join());
+         r.push(new Uint8Array([1, 2]).map(x => ({ valueOf: () => x + 0.5 })).join());
+         r.push(new Uint8ClampedArray([1, 2]).map(x => x * 200.5).join());
+         var whole = new Uint8Array(8), target;
+         whole.constructor = { [Symbol.species]: function (n) { return target = new Float32Array(n); } };
+         r.push(whole.map((x, i) => { if (i === 1) target.buffer.transfer(); return i + 1; }).length);
+         r.push(new BigInt64Array([1n, 2n]).map(x => -x).join());
+         try { new Uint8Array(1).map(() => 1n); } catch (e) { r.push(e.constructor.name); }
+         r.join(';')",
+        "200,144,9,9;1,2;200,255;0;-1,-2;TypeError",
+    );
+}
