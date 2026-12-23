@@ -165,6 +165,9 @@ impl<'source> Parser<'source> {
                     ));
                 }
             }
+            if let Some(binding) = function.binding_id_in_scope(function.ir.var_scope, name) {
+                function.bindings[binding.0].is_redeclared = true;
+            }
             return Ok(());
         }
         if matches!(function.kind, FunctionKind::Script) {
@@ -1022,24 +1025,31 @@ impl<'source> Parser<'source> {
         } else {
             None
         };
-        let authored_closure = self.emit(IrOp::MakeClosure(parsed.constant))?;
-        if annex_binding.is_some() {
-            self.emit_instruction(Instruction::Dup)?;
-            let root_scope = self.current_ir().var_scope;
-            let access = if annex_binding == Some(IrAnnexBinding::Dynamic) {
+        if let Some(annex_binding) = annex_binding {
+            // Annex B.3.2.1: at the declaration, the `var` gets what the block's own binding
+            // holds by now.
+            let (block_scope, root_scope) = {
+                let function = self.current_ir();
+                (function.context.current_scope, function.ir.var_scope)
+            };
+            self.emit_identifier_inherited(
+                name,
+                declaration_span,
+                block_scope,
+                IdentifierAccess::Get,
+            )?;
+            let access = if annex_binding == IrAnnexBinding::Dynamic {
                 IdentifierAccess::Put
             } else {
                 IdentifierAccess::AnnexBPut
             };
             self.emit_identifier_inherited(name, declaration_span, root_scope, access)?;
         }
-        self.emit_instruction(Instruction::Drop)?;
         self.current_ir_mut()
             .scoped_functions
             .push(IrScopedFunction {
                 binding: prepared.binding,
                 constant: parsed.constant,
-                authored_closure,
             });
         Ok(())
     }

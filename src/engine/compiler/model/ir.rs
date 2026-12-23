@@ -118,6 +118,9 @@ pub(in crate::engine::compiler) enum IrOp {
     /// evaluation from the authored body scope. It lowers to one Nop so the
     /// trust boundary can authenticate the segment after jump remapping.
     ParameterInitializationEnd,
+    /// Gives each `var` of the body with the name of an argument the argument's value
+    /// (`FunctionIr::parameter_var_copies`).
+    ParameterVarCopies,
     /// QuickJS's template parser does not apply the ordinary call parser's
     /// u16 argument guard.  Retain the full count until the bytecode stack
     /// limit has been checked during lowering.
@@ -193,7 +196,8 @@ impl IrOp {
             Self::EnterScope(_)
             | Self::PrepareCatchScope(_)
             | Self::LeaveScope(_)
-            | Self::ParameterInitializationEnd => (0, 0),
+            | Self::ParameterInitializationEnd
+            | Self::ParameterVarCopies => (0, 0),
             Self::TemplateCall {
                 argument_count,
                 method,

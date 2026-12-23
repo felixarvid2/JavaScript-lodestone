@@ -92,16 +92,27 @@ fn direct_function_body_declaration_conflicts_match_quickjs_order() {
     }
 }
 
+/// Annex B.3.2.1: a declaration in a block reads the block's binding into the `var`.
+fn writes_a_var_from_its_block(window: &[Instruction]) -> bool {
+    matches!(
+        window,
+        [
+            Instruction::GetLocalCheck(_) | Instruction::GetLocal(_),
+            Instruction::PutLocal(_),
+        ]
+    )
+}
+
 #[test]
-fn scoped_function_declarations_keep_entry_and_annex_closures_distinct() {
+fn scoped_function_declarations_give_the_var_the_function_of_the_block() {
     for (source, expected) in [
         (
             "(function(){var inside;{function f(){return f}inside=f}return (inside!==f)+'|'+(inside()===inside)+'|'+(f()===inside)})()",
-            "true|true|true",
+            "false|true|true",
         ),
         (
             "(function(){var inside;{function f(){return 1}function f(){return 2}inside=f}return inside()+'|'+f()+'|'+(inside===f)})()",
-            "2|2|false",
+            "2|2|true",
         ),
         (
             "(function(){'use strict';var inside;{function f(){return 3}inside=f}return typeof f+'|'+inside()})()",
@@ -113,7 +124,7 @@ fn scoped_function_declarations_keep_entry_and_annex_closures_distinct() {
         ),
         (
             "(function(){var g;{f=8;function f(){}g=f}return g+'|'+typeof f+'|'+f.name})()",
-            "8|function|f",
+            "8|number|undefined",
         ),
         (
             "(function(){var a,b,i=0;while(i<2){let x=i;function f(){return x}if(i===0)a=f;else b=f;i++}return (a!==b)+'|'+a()+'|'+b()})()",
@@ -148,20 +159,9 @@ fn scoped_function_declarations_keep_entry_and_annex_closures_distinct() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(closures, [1, 0, 0, 1]);
-    // Each declaration writes the `var`, so the last one wins (Annex B as
-    // Test262 reads it; QuickJS writes the first one only).
-    for constant in [0, 1] {
-        assert!(outer.code().windows(4).any(|window| matches!(
-            window,
-            [
-                Instruction::FClosure(closure),
-                Instruction::Dup,
-                Instruction::PutLocal(_),
-                Instruction::Drop,
-            ] if *closure == constant
-        )));
-    }
+    // Only the entry of the block makes closures. Both declarations then give
+    // the `var` what the block's binding holds, the function of the last one.
+    assert_eq!(closures, [1, 0]);
 
     // A block function named `arguments` replaces the arguments object after
     // its block, as Annex B says (QuickJS keeps the object).
@@ -180,8 +180,8 @@ fn scoped_function_declarations_keep_entry_and_annex_closures_distinct() {
     assert!(
         arguments_outer
             .code()
-            .iter()
-            .any(|instruction| matches!(instruction, Instruction::Dup)),
+            .windows(2)
+            .any(writes_a_var_from_its_block),
         "a block function named arguments writes the function's arguments"
     );
 
@@ -286,15 +286,15 @@ fn annex_b_single_and_labelled_declarations_preserve_scope_shape() {
     assert_eq!(body.local_definitions().len(), 2);
     assert!(body.local_definitions()[0].is_lexical);
     assert!(!body.local_definitions()[1].is_lexical);
-    assert!(body.code().windows(4).any(|window| matches!(
-        window,
-        [
-            Instruction::FClosure(_),
-            Instruction::Dup,
-            Instruction::PutLocal(_),
-            Instruction::Drop,
-        ]
-    )));
+    // One closure, which the `var` gets from the block's own binding.
+    assert_eq!(
+        body.code()
+            .iter()
+            .filter(|instruction| matches!(instruction, Instruction::FClosure(_)))
+            .count(),
+        1
+    );
+    assert!(body.code().windows(2).any(writes_a_var_from_its_block));
 
     let parameter = compile_unlinked_script(
         "(function(parameter){label:function parameter(){return 4};return parameter})",
@@ -327,8 +327,8 @@ fn annex_b_single_and_labelled_declarations_preserve_scope_shape() {
     assert_eq!(
         duplicate
             .code()
-            .iter()
-            .filter(|instruction| matches!(instruction, Instruction::Dup))
+            .windows(2)
+            .filter(|window| writes_a_var_from_its_block(window))
             .count(),
         2,
         "each arm of the if is its own block"
