@@ -467,3 +467,22 @@ fn json_quotes_runs_and_escapes() {
          \"s\" \"s!\" \"s\" \"no\"",
     );
 }
+
+#[test]
+fn match_all_steps_like_its_next() {
+    check(
+        "var r = [], it = 'aXbX'.matchAll(/X*/g);
+         r.push([...it].map(m => m.index + ':' + m[0]).join(), [...it].length);
+         r.push(Array.from('ab'.matchAll(/./g), m => m[0]).join());
+         var proto = Object.getPrototypeOf(it), next = proto.next;
+         proto.next = function () { var s = next.call(this); if (!s.done) s.value = 'seen'; return s; };
+         r.push([...'aa'.matchAll(/a/g)].join());
+         proto.next = next;
+         var exec = RegExp.prototype.exec, calls = 0;
+         RegExp.prototype.exec = function (s) { calls++; return exec.call(this, s); };
+         r.push([...'aa'.matchAll(/a/g)].join(), calls);
+         RegExp.prototype.exec = exec;
+         r.join(';')",
+        "0:,1:X,2:,3:X,4:;0;a,b;seen,seen;a,a;3",
+    );
+}

@@ -27,7 +27,8 @@ use crate::value::{ObjectId, StringId, Value};
 use crate::vm::error::{self, ErrorKind};
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
-use crate::vm::{Cx, Throw, iter, ops, property};
+use crate::vm::iter::{self, Stepped};
+use crate::vm::{Cx, Throw, ops, property};
 
 /// The flag accessors, in `flags`' order.
 const FLAG_GETTERS: [(Native, u8); 8] = [
@@ -1097,27 +1098,33 @@ pub(super) fn string_iterator_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Va
     else {
         return Err(error::object_expected(cx, "RegExp String Iterator"));
     };
-    let slots = cx.heap.internal(iterator).slots.clone();
-    if slots[4] == Value::TRUE {
-        return iter::result_object(cx, Value::UNDEFINED, true);
+    step_regexp_string(cx, iterator)?.into_result(cx)
+}
+
+/// One step of a `matchAll` iterator. The value is unrooted.
+pub(crate) fn step_regexp_string(cx: &mut Cx<'_>, iterator: ObjectId) -> Result<Stepped, Throw> {
+    if cx.heap.internal_slot(iterator, 4) == Value::TRUE {
+        return Ok(Stepped::Done(Value::UNDEFINED));
     }
-    let matcher = slots[0].as_object().expect("a matcher");
-    let string = slots[1].as_string().expect("a string");
+    let [matcher, string, global, unicode] =
+        [0, 1, 2, 3].map(|slot| cx.heap.internal_slot(iterator, slot));
+    let matcher = matcher.as_object().expect("a matcher");
+    let string = string.as_string().expect("a string");
     let result = regexp_exec(cx, matcher, string)?;
     if result.is_null() {
         cx.heap.set_internal_slot(iterator, 4, Value::TRUE);
-        return iter::result_object(cx, Value::UNDEFINED, true);
+        return Ok(Stepped::Done(Value::UNDEFINED));
     }
     root(cx, result);
-    if slots[2] != Value::TRUE {
+    if global != Value::TRUE {
         cx.heap.set_internal_slot(iterator, 4, Value::TRUE);
-        return iter::result_object(cx, result, false);
+        return Ok(Stepped::Value(result));
     }
     let matched = matched_text(cx, result)?;
     if cx.heap.string_len(matched) == 0 {
-        advance_empty(cx, matcher, string, slots[3] == Value::TRUE)?;
+        advance_empty(cx, matcher, string, unicode == Value::TRUE)?;
     }
-    iter::result_object(cx, result, false)
+    Ok(Stepped::Value(result))
 }
 
 /// `RegExp.prototype[Symbol.replace](string, replaceValue)`.

@@ -191,6 +191,7 @@ pub(crate) fn native_step(
         InternalTag::MapIterator => Native::MapIteratorNext,
         InternalTag::SetIterator => Native::SetIteratorNext,
         InternalTag::IteratorHelper => Native::IteratorHelperNext,
+        InternalTag::RegExpStringIterator => Native::RegExpStringIteratorNext,
         _ => return None,
     };
     if cx.heap.object_kind(next) != ObjectKind::Function
@@ -203,6 +204,7 @@ pub(crate) fn native_step(
         InternalTag::Generator => builtins::step_generator(cx, object),
         InternalTag::ArrayIterator => builtins::step_array(cx, object),
         InternalTag::StringIterator => builtins::step_string(cx, object),
+        InternalTag::RegExpStringIterator => builtins::step_regexp_string(cx, object),
         // A helper steps the iterator under it from here: a long chain is
         // counted against the native-stack budget, as its calls were.
         InternalTag::IteratorHelper => {

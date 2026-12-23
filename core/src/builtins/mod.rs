@@ -1581,6 +1581,7 @@ pub(crate) use date::iso_string as date_iso_string;
 pub(crate) use generator::{async_from_sync_iterator, step_generator};
 pub(crate) use iterator::{array_iterator_at, step_array, step_string};
 pub(crate) use iterator_helpers::step_helper;
+pub(crate) use regexp::step_regexp_string;
 pub(crate) use json::json_module_text;
 pub(crate) use regexp::RegExpFlagCache;
 
