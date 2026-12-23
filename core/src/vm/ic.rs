@@ -21,13 +21,14 @@ use alloc::vec::Vec;
 
 use crate::bytecode::{CodeUnit, Opcode};
 use crate::heap::arena::Arena;
+use crate::heap::atom::PropertyKey;
 use crate::heap::growth::Growth;
 use crate::heap::object::{NONE, ObjectHeader, ObjectKind, flags};
 use crate::heap::string::StringRecord;
 use crate::heap::values::ValueHeap;
 use crate::heap::{Heap, HeapError};
-use crate::shape::{STATIC_CELL, ValidityCell};
-use crate::value::{ShapeId, ValidityCellId, Value};
+use crate::shape::{Cached, STATIC_CELL, ValidityCell};
+use crate::value::{ObjectId, ShapeId, ValidityCellId, Value};
 
 /// What a cache site caches; decides how [`IcStore::prune`] reads an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,6 +109,12 @@ pub const MEGA_TAG: u32 = NONE - 3;
 /// `w0` of a `GetField` entry for `length` read on an array or a string: the
 /// array's length or the string's unit count, with no shape to compare.
 pub const LENGTH_TAG: u32 = NONE - 4;
+/// The bit of `w2` in a megamorphic entry that holds no data property: an accessor's slot, or
+/// [`ABSENT`]. The inline paths never see such an entry, and any site may use it: a getter's site
+/// has no entry of its own.
+pub(crate) const RARE: u32 = 1 << 31;
+/// `w2` of a megamorphic entry of a key that is nowhere on the chain.
+const ABSENT: u32 = u32::MAX;
 /// Entries a polymorphic site probes, in order, on the out-of-line path.
 pub const POLY: usize = 4;
 /// Maximum entries of the direct-mapped table megamorphic `GetField` sites
@@ -189,6 +196,77 @@ pub(crate) fn get_hit(
         return None;
     }
     Some(values.get_at(objects.get(holder).slots_start + entry.w2))
+}
+
+/// What a megamorphic entry with the [`RARE`] bit says.
+#[derive(Clone, Copy)]
+pub(crate) enum Rare {
+    /// No object on the chain has the key.
+    Absent,
+    /// The getter and the setter.
+    Accessor(Value, Value),
+}
+
+impl Heap {
+    /// The [`Rare`] entry of `key` for `object`.
+    #[inline]
+    pub(crate) fn rare_entry(&self, object: ObjectId, key: PropertyKey) -> Option<Rare> {
+        let entry = self
+            .ics
+            .mega_entry(self.shape_of(object).index(), key.raw())?;
+        if entry.w2 & RARE == 0 || !self.cells.get(entry.w3).valid {
+            return None;
+        }
+        if entry.w2 == ABSENT {
+            return Some(Rare::Absent);
+        }
+        let holder = if entry.w1 == NONE {
+            object
+        } else {
+            ObjectId(entry.w1)
+        };
+        let slot = entry.w2 & !RARE;
+        Some(Rare::Accessor(
+            self.get_slot(holder, slot),
+            self.get_slot(holder, slot + 1),
+        ))
+    }
+
+    /// Notes what a walk of `object`'s chain found for `key`: the accessor in a slot of `holder`,
+    /// or nothing. `object` must be rooted: a new validity cell can collect.
+    pub(crate) fn record_rare(
+        &mut self,
+        object: ObjectId,
+        key: PropertyKey,
+        found: Option<(ObjectId, u32)>,
+    ) -> bool {
+        if self.is_dictionary(object) && !self.may_cache_dictionary(object) {
+            return false;
+        }
+        let (what, holder, slot, cell) = match found {
+            Some((holder, slot)) if holder == object => {
+                (Cached::Own, NONE, slot | RARE, Ok(STATIC_CELL))
+            }
+            Some((holder, slot)) => (
+                Cached::Absent,
+                holder.index(),
+                slot | RARE,
+                self.validity_cell(object),
+            ),
+            None => (Cached::Absent, NONE, ABSENT, self.validity_cell(object)),
+        };
+        let Ok(cell) = cell else {
+            return false;
+        };
+        self.note_cached(object, what);
+        let fill = IcEntry {
+            w0: self.shape_of(object).index(),
+            w1: holder,
+            w2: slot,
+            w3: cell.index(),
+        };
+        self.record_mega(key.raw(), fill)
+    }
 }
 
 /// A length as a value: an `Int32` below 2^31.
