@@ -234,8 +234,27 @@ impl<'source> Parser<'source> {
     pub(super) fn finish_class_instance_initializer(
         &mut self,
         elements: &mut ClassElementState,
+        constructor: FunctionId,
     ) -> Result<(), Error> {
         let Some(child) = elements.instance_initializer.take() else {
+            // The class has nothing to initialize. The constructor was
+            // compiled before that was known: its steps for it only leave the
+            // receiver, which dropping the function does as well.
+            let mut previous: Option<&mut IrOp> = None;
+            for operation in &mut self.functions[constructor].ops {
+                if matches!(
+                    operation.op,
+                    IrOp::Bytecode(Instruction::CallClassInstanceInitializer)
+                ) {
+                    operation.op = IrOp::Bytecode(Instruction::Drop);
+                    if let Some(function @ IrOp::Bytecode(Instruction::PushActiveFunction)) =
+                        previous
+                    {
+                        *function = IrOp::Bytecode(Instruction::Undefined);
+                    }
+                }
+                previous = Some(&mut operation.op);
+            }
             return Ok(());
         };
         let parent = self.current_function;

@@ -53,7 +53,7 @@ fn run_api_with(source: &str, stress: bool) -> String {
 #[test]
 fn the_corpus_prints_through_the_api_what_the_driver_prints() {
     let programs = corpus();
-    assert_eq!(programs.len(), 78);
+    assert_eq!(programs.len(), 79);
     let mut failures = Vec::new();
     for (name, source) in programs {
         let expected = run_on_core(&source);
@@ -77,6 +77,7 @@ fn the_library_programs_print_the_same_under_gc_stress() {
         "error_stack",
         "from_async",
         "index_literals",
+        "pattern_targets",
         "plain_objects",
         "small_calls",
         "using",

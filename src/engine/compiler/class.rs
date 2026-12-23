@@ -236,7 +236,7 @@ impl<'source> Parser<'source> {
         };
         *index = constructor_constant;
 
-        self.finish_class_instance_initializer(&mut elements)?;
+        self.finish_class_instance_initializer(&mut elements, constructor_child)?;
 
         // QuickJS keeps `ctor, proto` throughout method publication, then
         // initializes the private class-name binding only after dropping the

@@ -59,8 +59,19 @@ fn for_in_of_array_bindings_use_nested_iterator_records() {
             .count(),
         1
     );
+    // The names have no Reference to keep below the values: nothing but a
+    // `with` around them can make them something else.
     assert_eq!(
         for_in
+            .code()
+            .iter()
+            .filter(|instruction| matches!(instruction, Instruction::ForOfNext(0)))
+            .count(),
+        2
+    );
+    let in_with = compile_unlinked_script("with({})for(var [a,b] in {ab:1})a+b").unwrap();
+    assert_eq!(
+        in_with
             .code()
             .iter()
             .filter(|instruction| matches!(instruction, Instruction::ForOfNext(1)))

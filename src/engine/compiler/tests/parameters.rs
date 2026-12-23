@@ -37,14 +37,22 @@ fn class_constructor_guard_precedes_observable_parameter_initialization() {
         );
     }
 
-    let rest = compile_unlinked_script("class C { constructor(a, b, ...rest) {} }").unwrap();
-    let rest = rest
-        .constants()
-        .iter()
-        .filter_map(|constant| constant.as_child())
-        .find(|function| !function.metadata().has_prototype)
-        .expect("rest class constructor child");
-    assert!(rest.code().windows(7).any(|window| matches!(
+    let constructor = |source: &str| {
+        compile_unlinked_script(source)
+            .unwrap()
+            .constants()
+            .iter()
+            .filter_map(|constant| constant.as_child())
+            .find(|function| {
+                function.metadata().constructor_kind == ConstructorKind::Base
+                    && !function.metadata().has_prototype
+            })
+            .expect("rest class constructor child")
+            .code()
+            .to_vec()
+    };
+    let fields = constructor("class C { field; constructor(a, b, ...rest) {} }");
+    assert!(fields.windows(7).any(|window| matches!(
         window,
         [
             Instruction::CheckCtor,
@@ -55,6 +63,14 @@ fn class_constructor_guard_precedes_observable_parameter_initialization() {
             Instruction::Rest(2),
             Instruction::PutArg(2),
         ]
+    )));
+    // Without fields there is nothing to initialize.
+    let none = constructor("class C { constructor(a, b, ...rest) {} }");
+    let has = |test: fn(&Instruction) -> bool| none.iter().any(test);
+    assert!(has(|i| matches!(i, Instruction::CheckCtor)));
+    assert!(!has(|i| matches!(
+        i,
+        Instruction::CallClassInstanceInitializer
     )));
 
     assert_eq!(
