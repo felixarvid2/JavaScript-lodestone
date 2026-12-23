@@ -4,7 +4,7 @@
 //! `SerializeJSONProperty` over the internal methods, so proxies, getters and
 //! `toJSON` are observed in spec order.
 
-use alloc::borrow::ToOwned;
+use alloc::borrow::{Cow, ToOwned};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -126,7 +126,7 @@ fn heap_failure(cx: &mut Cx<'_>, error: HeapError) -> Failure {
     Failure::Throw(error::heap_error(cx, error))
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
     fn peek(&self) -> Option<u16> {
         self.units.get(self.cursor).copied()
     }
@@ -343,7 +343,7 @@ impl Parser<'_> {
                         while self.peek().is_some_and(is_identifier_continue) {
                             self.cursor += 1;
                         }
-                        self.units[start..self.cursor].to_vec()
+                        Cow::Borrowed(&self.units[start..self.cursor])
                     }
                     Some(unit) if unit >= 0x80 => return self.syntax("unexpected character"),
                     None => return self.syntax("expecting property name"),
@@ -428,8 +428,21 @@ impl Parser<'_> {
         Ok((value, record))
     }
 
-    fn string(&mut self) -> Parsed<Vec<u16>> {
+    fn string(&mut self) -> Parsed<Cow<'a, [u16]>> {
         let separator = self.peek().unwrap_or(0x22);
+        // Most strings are the text between their quotes.
+        if self.invalid.is_empty() {
+            let rest = self.units.get(self.cursor + 1..).unwrap_or_default();
+            let end = rest
+                .iter()
+                .position(|&unit| unit == separator || unit < 0x20 || unit == 0x5c);
+            if let Some(end) = end
+                && rest[end] == separator
+            {
+                self.cursor += end + 2;
+                return Ok(Cow::Borrowed(&rest[..end]));
+            }
+        }
         self.cursor += 1;
         let mut output = Vec::new();
         loop {
@@ -441,7 +454,7 @@ impl Parser<'_> {
             }
             self.cursor += 1;
             match unit {
-                _ if unit == separator => return Ok(output),
+                _ if unit == separator => return Ok(Cow::Owned(output)),
                 0x00..=0x1f => {
                     return self
                         .syntax_at("Bad control character in string literal", self.cursor - 1);
