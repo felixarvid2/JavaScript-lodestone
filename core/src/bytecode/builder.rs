@@ -185,6 +185,17 @@ impl CodeBuilder {
         &self.code
     }
 
+    /// The [`Opcode::CheckInit`] of `register` that comes next is passed over
+    /// by the read of a capture before it, if that is what set it.
+    pub fn hint_checked_capture(&mut self, register: u8) {
+        if let Some(last) = self.code.last_mut()
+            && last.op == Opcode::LoadCaptured
+            && last.a == register
+        {
+            last.b = 1;
+        }
+    }
+
     /// Keeps both PCs and their source/handler positions. The interpreter
     /// may consume the read only when neither operation can throw or call JS.
     pub fn hint_increment_element(&mut self) {

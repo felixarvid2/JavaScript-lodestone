@@ -3,7 +3,7 @@
 //! Passes under `--features gc-stress`.
 
 use oxide_core::bytecode::builder::UnitLayout;
-use oxide_core::bytecode::{CodeBuilder, CodeUnitId, Handler, Opcode, flags};
+use oxide_core::bytecode::{CodeBuilder, CodeUnitId, Handler, Opcode, TypeName, flags};
 use oxide_core::heap::gc::HeapLimits;
 use oxide_core::{ErrorKind, PropertyKey, Runtime, Value};
 
@@ -69,29 +69,31 @@ fn return_undefined_and_nop() {
     assert_eq!(run(&mut runtime, root), Ok(Value::UNDEFINED));
 }
 
-/// `t3 = t2 + IsUndefined(x) * 1 + IsNull(x) * 2 + …` over one value.
+/// The bits of the tests that hold for one value: `=== undefined`,
+/// `=== null`, `typeof` of `undefined` and of a function, and nullish.
 fn tests_of(value: impl Fn(&mut CodeBuilder)) -> i32 {
     let mut runtime = runtime();
     let root = publish(&mut runtime, layout(6), |b| {
         value(b);
         b.a_int(Opcode::LoadInt, 2, 0);
-        for (bit, op) in [
-            Opcode::IsUndefined,
-            Opcode::IsNull,
-            Opcode::TypeOfIsUndefined,
-            Opcode::TypeOfIsFunction,
+        for (bit, (op, literal)) in [
+            (Opcode::JIsNot, Value::UNDEFINED.special_payload().unwrap()),
+            (Opcode::JIsNot, Value::NULL.special_payload().unwrap()),
+            (Opcode::JTypeIsNot, TypeName::Undefined as i16),
+            (Opcode::JTypeIsNot, TypeName::Function as i16),
+            (Opcode::JNotUndefinedOrNull, 0),
         ]
         .into_iter()
         .enumerate()
         {
-            b.ab(op, 3, 1);
-            let skip = b.a_jump(Opcode::JFalse, 3, 0);
+            let skip = b.a_short_jump(op, 1, literal, 0);
             b.ab_int(Opcode::AddI, 2, 2, 1 << bit);
             let next = b.pc();
             b.patch_target(skip, next);
         }
-        let skip = b.a_jump(Opcode::JUndefinedOrNull, 1, 0);
-        b.ab_int(Opcode::AddI, 2, 2, 16);
+        b.ab(Opcode::IsUndefinedOrNull, 3, 1);
+        let skip = b.a_jump(Opcode::JFalse, 3, 0);
+        b.ab_int(Opcode::AddI, 2, 2, 32);
         let next = b.pc();
         b.patch_target(skip, next);
         b.a(Opcode::Return, 2);
@@ -105,25 +107,25 @@ fn fused_nullish_and_typeof_tests() {
         tests_of(|b| {
             b.a(Opcode::LoadUndefined, 1);
         }),
-        0b0101
+        0b110101
     );
     assert_eq!(
         tests_of(|b| {
             b.a(Opcode::LoadNull, 1);
         }),
-        0b0010
+        0b110010
     );
     assert_eq!(
         tests_of(|b| {
             b.a_int(Opcode::LoadInt, 1, 0);
         }),
-        0b10000
+        0b000000
     );
     assert_eq!(
         tests_of(|b| {
             b.a(Opcode::LoadFunction, 1);
         }),
-        0b11000
+        0b001000
     );
 }
 
@@ -137,7 +139,8 @@ fn delete_field_removes_an_own_property() {
         b.ab_key(Opcode::DefineField, 1, 2, x);
         b.ab_key(Opcode::DeleteField, 3, 1, x);
         b.ab_key(Opcode::GetField, 4, 1, x);
-        b.ab(Opcode::IsUndefined, 4, 4);
+        b.a(Opcode::LoadUndefined, 5);
+        b.abc(Opcode::StrictEq, 4, 4, 5);
         b.abc(Opcode::StrictEq, 5, 3, 4);
         b.a(Opcode::Return, 5);
     });

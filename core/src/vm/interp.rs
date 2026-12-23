@@ -30,7 +30,6 @@ use crate::heap::Heap;
 use crate::heap::arena::Arena;
 use crate::heap::atom::PropertyKey;
 use crate::heap::object::{FunctionRecord, Internal, NONE, ObjectHeader, ObjectKind};
-use crate::heap::values::ValueHeap;
 use crate::runtime::{Intrinsic, Names};
 use crate::shape::PropertyFlags;
 use crate::value::{BytecodeId, ObjectId, ScopeId, ShapeId, Value};
@@ -438,6 +437,38 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             let flags = PropertyFlags::accessor(true, true);
             return property::define_accessor(cx, object, insn.key(), function, setter, flags);
         }
+        Opcode::DefineField => {
+            let object = reg(cx, insn.a).as_object().expect("an object");
+            let value = reg(cx, insn.b);
+            return property::define(cx, object, insn.key(), value);
+        }
+        Opcode::DefineElem => {
+            let object = reg(cx, insn.a).as_object().expect("an object");
+            let (key, value) = (reg(cx, insn.b), reg(cx, insn.c));
+            let key = ops::to_property_key(cx, key)?;
+            return property::define(cx, object, key, value);
+        }
+        Opcode::DeleteField => {
+            let object = reg(cx, insn.b);
+            let deleted = property::delete(cx, object, insn.key(), unit.has(flags::STRICT))?;
+            (insn.a, Value::bool(deleted))
+        }
+        Opcode::DeleteElem => {
+            let (object, key) = (reg(cx, insn.b), reg(cx, insn.c));
+            let deleted = delete_elem(cx, object, key, unit.has(flags::STRICT))?;
+            (insn.a, Value::bool(deleted))
+        }
+        Opcode::DefineGlobal => {
+            let value = reg(cx, insn.a);
+            let configurable = insn.b & global_flags::EVAL != 0;
+            return define_global(cx, insn.key(), value, true, configurable);
+        }
+        Opcode::DeclareGlobal
+        | Opcode::DeclareGlobalLet
+        | Opcode::DeclareGlobalConst
+        | Opcode::CheckGlobalVar
+        | Opcode::CheckGlobalLexical => return declare_global(cx, insn),
+        Opcode::DeleteGlobal => (insn.a, delete_global(cx, insn.key())?),
         Opcode::ToTemplateString => {
             let value = reg(cx, insn.b);
             let value = if value.as_object().is_some() || value.as_symbol().is_some() {
@@ -2941,18 +2972,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         reg!(insn.a) = Value::bool(x.is_undefined() || x.is_null());
                         continue 'dispatch;
                     }
-                    Opcode::IsUndefined | Opcode::TypeOfIsUndefined => {
-                        reg!(insn.a) = Value::bool(reg!(insn.b).is_undefined());
-                        continue 'dispatch;
-                    }
-                    Opcode::IsNull => {
-                        reg!(insn.a) = Value::bool(reg!(insn.b).is_null());
-                        continue 'dispatch;
-                    }
-                    Opcode::TypeOfIsFunction => {
-                        let x = reg!(insn.b);
-                        set!('dispatch, insn.a, Value::bool(ops::is_callable(cx.heap, x)))
-                    }
 
                     // ---- arithmetic ----
                     Opcode::AddSarGet
@@ -3118,7 +3137,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
                     Opcode::JTrue | Opcode::JFalse => {
                         let x = reg!(insn.a);
-                        let truthy = match x.as_bool() {
+                        let truthy = match x.truth_quick(cx.heap.html_dda) {
                             Some(value) => value,
                             None => {
                                 let truthy = ops::to_boolean(cx.heap, x);
@@ -3131,9 +3150,43 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         }
                         continue 'dispatch;
                     }
-                    Opcode::JUndefinedOrNull => {
+                    Opcode::JStrictEq | Opcode::JStrictNeq | Opcode::JIs | Opcode::JIsNot => {
+                        let mask = JUMP_MASKS[insn.op as usize];
                         let x = reg!(insn.a);
-                        if x.is_undefined() || x.is_null() {
+                        let y = if mask & IMMEDIATE != 0 {
+                            Value::special(insn.short())
+                        } else {
+                            reg!(insn.b)
+                        };
+                        let holds = match x.strict_eq_quick(y) {
+                            Some(holds) => holds,
+                            None => {
+                                let holds = ops::strict_eq(cx.heap, x, y);
+                                regs = window!();
+                                holds
+                            }
+                        };
+                        if holds == (mask & EQUAL != 0) {
+                            branch!('op, insn.imm as usize);
+                        }
+                        continue 'dispatch;
+                    }
+                    Opcode::JUndefinedOrNull
+                    | Opcode::JNotUndefinedOrNull
+                    | Opcode::JTypeIs
+                    | Opcode::JTypeIsNot => {
+                        let mask = JUMP_MASKS[insn.op as usize];
+                        let x = reg!(insn.a);
+                        let holds = if mask & NULLISH != 0 && (x.is_undefined() || x.is_null()) {
+                            true
+                        } else if mask & NULLISH != 0 && (insn.b == 0 || !cx.heap.html_dda) {
+                            false
+                        } else {
+                            let holds = special_test(cx.heap, x, *insn);
+                            regs = window!();
+                            holds
+                        };
+                        if holds == (mask & EQUAL != 0) {
                             branch!('op, insn.imm as usize);
                         }
                         continue 'dispatch;
@@ -3157,8 +3210,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::JNgte
                     | Opcode::JEq
                     | Opcode::JNeq
-                    | Opcode::JStrictEq
-                    | Opcode::JStrictNeq
                     | Opcode::JLtI
                     | Opcode::JLteI
                     | Opcode::JGtI
@@ -3250,17 +3301,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             fill,
                         )
                     }
-                    Opcode::DefineField => {
-                        let (object, value) = (reg!(insn.a), reg!(insn.b));
-                        let object = object.as_object().expect("an object");
-                        property::define(cx, object, unit.resolve(*insn).key(), value)
-                    }
-                    Opcode::DeleteField => {
-                        let object = reg!(insn.b);
-                        write!('dispatch, insn.a,
-                            property::delete(cx, object, unit.resolve(*insn).key(), unit.has(flags::STRICT)).map(Value::bool)
-                        )
-                    }
                     Opcode::GetElem => {
                         let insn = *insn;
                         let (object, key) = (reg!(insn.b), reg!(insn.c));
@@ -3333,17 +3373,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         }
                         set_elem(cx, object, key, value, unit.has(flags::STRICT))
                     }
-                    Opcode::DefineElem => {
-                        let (object, key, value) = (reg!(insn.a), reg!(insn.b), reg!(insn.c));
-                        let object = object.as_object().expect("an object");
-                        ops::to_property_key(cx, key)
-                            .and_then(|key| property::define(cx, object, key, value))
-                    }
-                    Opcode::DeleteElem => {
-                        let (object, key) = (reg!(insn.b), reg!(insn.c));
-                        let result = delete_elem(cx, object, key, unit.has(flags::STRICT));
-                        write!('dispatch, insn.a, result.map(Value::bool))
-                    }
 
                     // ---- globals ----
                     Opcode::GetGlobal | Opcode::GetGlobalOrUndefined => {
@@ -3375,19 +3404,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             unit.has(flags::STRICT),
                             site,
                         )
-                    }
-                    Opcode::DefineGlobal => {
-                        let value = reg!(insn.a);
-                        let configurable = insn.b & global_flags::EVAL != 0;
-                        define_global(cx, unit.resolve(*insn).key(), value, true, configurable)
-                    }
-                    Opcode::DeclareGlobal
-                    | Opcode::DeclareGlobalLet
-                    | Opcode::DeclareGlobalConst
-                    | Opcode::CheckGlobalVar
-                    | Opcode::CheckGlobalLexical => declare_global(cx, unit.resolve(*insn)),
-                    Opcode::DeleteGlobal => {
-                        write!('dispatch, insn.a, delete_global(cx, unit.resolve(*insn).key()))
                     }
 
                     // ---- captured bindings ----
@@ -3421,7 +3437,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
                     Opcode::LoadCaptured => {
                         let cell = captured!(insn.imm);
-                        reg!(insn.a) = cx.heap.objects.get(cell.index()).cell_value();
+                        let value = cx.heap.objects.get(cell.index()).cell_value();
+                        reg!(insn.a) = value;
+                        pc += usize::from(insn.b) & usize::from(!value.is_empty());
                         continue 'dispatch;
                     }
                     Opcode::StoreCaptured => {
@@ -3445,6 +3463,17 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     // ---- rare forms, out of line ----
                     Opcode::DefineGetter
                     | Opcode::DefineSetter
+                    | Opcode::DefineField
+                    | Opcode::DefineElem
+                    | Opcode::DeleteField
+                    | Opcode::DeleteElem
+                    | Opcode::DefineGlobal
+                    | Opcode::DeclareGlobal
+                    | Opcode::DeclareGlobalLet
+                    | Opcode::DeclareGlobalConst
+                    | Opcode::CheckGlobalVar
+                    | Opcode::CheckGlobalLexical
+                    | Opcode::DeleteGlobal
                     | Opcode::NewSpill
                     | Opcode::LoadSlot
                     | Opcode::StoreSlot
@@ -3924,10 +3953,13 @@ const GREATER: u8 = 1 << 2;
 const UNORDERED: u8 = 1 << 3;
 /// A compare-jump's right operand is the `i16` literal.
 const IMMEDIATE: u8 = 1 << 4;
+/// A jump tests its operand for `undefined` and `null`.
+const NULLISH: u8 = 1 << 5;
 
 /// Per opcode, the orders of two numbers for which a compare-jump is taken or
 /// a comparison is true (`==` and `===` agree on numbers), and
-/// [`IMMEDIATE`]. Zero for every other opcode.
+/// [`IMMEDIATE`]. A test that is not of an order has [`EQUAL`] when it is
+/// taken for the values that pass. Zero for every other opcode.
 static JUMP_MASKS: [u8; 256] = {
     let mut masks = [0u8; 256];
     let mut index = 0;
@@ -3943,18 +3975,17 @@ static JUMP_MASKS: [u8; 256] = {
             Opcode::JNlte | Opcode::JNlteI => unordered_not & !(LESS | EQUAL),
             Opcode::JNgt | Opcode::JNgtI => unordered_not & !GREATER,
             Opcode::JNgte | Opcode::JNgteI => unordered_not & !(GREATER | EQUAL),
-            Opcode::JEq
-            | Opcode::JEqI
-            | Opcode::JStrictEq
-            | Opcode::JStrictEqI
-            | Opcode::Eq
-            | Opcode::StrictEq => EQUAL,
+            Opcode::JEq | Opcode::JEqI | Opcode::JStrictEqI | Opcode::Eq | Opcode::StrictEq => {
+                EQUAL
+            }
             Opcode::JNeq
             | Opcode::JNeqI
-            | Opcode::JStrictNeq
             | Opcode::JStrictNeqI
             | Opcode::Neq
             | Opcode::StrictNeq => unordered_not & !EQUAL,
+            Opcode::JStrictEq | Opcode::JIs | Opcode::JTypeIs => EQUAL,
+            Opcode::JUndefinedOrNull => EQUAL | NULLISH,
+            Opcode::JNotUndefinedOrNull => NULLISH,
             _ => 0,
         };
         let immediate = match op.format() {
@@ -4028,6 +4059,16 @@ impl Test {
     }
 }
 
+/// The compare-jumps' tests that read the heap: `typeof`, and whether an
+/// object is equal to `null`.
+#[inline(never)]
+fn special_test(heap: &Heap, value: Value, insn: Insn) -> bool {
+    match insn.op {
+        Opcode::JTypeIs | Opcode::JTypeIsNot => ops::type_is(heap, value, insn.short()),
+        _ => ops::is_html_dda(heap, value),
+    }
+}
+
 /// A value comparison's test and the result that makes it true, for the
 /// slow path.
 fn test_of(op: Opcode) -> (Test, bool) {
@@ -4058,8 +4099,6 @@ fn jump_of(op: Opcode) -> (Test, bool) {
         Opcode::JNgte => (T::Relation(R::Gte), false),
         Opcode::JEq => (T::Loose, true),
         Opcode::JNeq => (T::Loose, false),
-        Opcode::JStrictEq => (T::Strict, true),
-        Opcode::JStrictNeq => (T::Strict, false),
         Opcode::JLtI => (T::Relation(R::Lt), true),
         Opcode::JLteI => (T::Relation(R::Lte), true),
         Opcode::JGtI => (T::Relation(R::Gt), true),

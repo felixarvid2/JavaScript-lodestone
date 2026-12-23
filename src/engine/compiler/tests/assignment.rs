@@ -1015,7 +1015,10 @@ fn identifier_compound_assignment_uses_resolved_get_set_paths() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(branch, end);
+    // The statement drops the value: the short circuit, which kept none, goes
+    // past the drop.
+    assert!(matches!(local_code[end], Instruction::Drop));
+    assert_eq!(branch, end + 1);
     assert!(
         !local_code
             .iter()

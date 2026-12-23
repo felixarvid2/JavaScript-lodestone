@@ -1,0 +1,49 @@
+01000000000000000000
+10111111111111111111
+10000000000000000000
+01111111111111111111
+00100000000000000000
+11101111111111111111
+11000000000000000000
+00111111111111111111
+00100010000000000000
+11100011101110110111
+11111111111111111111
+10000000000000000000
+01000000000000011001
+00110000000000000000
+11110000011111111111
+11111111111100111111
+00000000011100000000
+11111111111111011111
+00000000000000000110
+00000000000000000000
+00000000000000000110
+00000000011100000000
+missing
+0=0 1=1 2=2 3=3 4=4 4=5 5=4 5=5 6=6 7=7 9=9 10=10 10=11 11=10 11=11 12=12 13=13 14=14 15=15 16=16 17=17 18=18 19=19 
+same text
+same double
+same number
+0 ac-ab-aca-aceayac-a+aa+aadba0a1a
+1 abc-ac-ab-abceabyab-a-aa+ababa0a1a2a
+2 ac-abc-aca-aceayac-a+aa+aadbca0a1a
+3 ab+ac-abca+ab2abxab+a-aa+abwabca0a1a2a
+4 ac+ab-ac-acdayac+a+aa+aadba
+5 abc+ac+ab-abcdabyab-a-aa+ababa
+6 ac+abc+ac-acdayac+a+aa+aadbcadba0a1a
+7 ab+ac+abc-ab2abxab+a-aa+abwabcaba0a1a2a
+o0 nmnonenull0
+o1 nmnonenull0
+o2 nmnone00
+o3 nmnone0
+o4 nmnone[object Object]0
+o5 bnmo0[object Object]
+o6 bcmof7[object Object]
+text,three,null,undefined,other,length,half,other,text,text called,t,called,called
+4
+6
+ReferenceError
+ReferenceError
+5
+fewthree fewthree0.1.2. three...! manylast...! none...! none...! last! manylast0...!

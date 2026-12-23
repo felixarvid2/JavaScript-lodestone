@@ -42,7 +42,7 @@ use crate::engine::code::function::metadata::ParameterEnvironmentLayout;
 use crate::engine::code::function::metadata::ParameterPatternCopy;
 use crate::engine::compiler::flow::lowered_max_stack;
 use crate::engine::compiler::optimize::{
-    apply_quickjs_late_throw_sites, fold_quickjs_constant_branches,
+    apply_quickjs_late_throw_sites, fold_quickjs_constant_branches, thread_conditions,
 };
 use crate::engine::compiler::relocation::relocate_lowered_instruction;
 use crate::engine::value::JsString;
@@ -1558,6 +1558,7 @@ fn lower_ops(
     }
     apply_quickjs_late_throw_sites(&code, &mut pc_sites)?;
     fold_quickjs_constant_branches(&mut code);
+    thread_conditions(&mut code);
     Ok(LoweredOps {
         code,
         pc_sites,

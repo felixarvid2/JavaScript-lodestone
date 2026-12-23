@@ -123,10 +123,6 @@ opcodes! {
     TypeOf: AB,
     ToPropertyKey: AB,
     IsUndefinedOrNull: AB,
-    IsUndefined: AB,
-    IsNull: AB,
-    TypeOfIsUndefined: AB,
-    TypeOfIsFunction: AB,
 
     // ---- binary operators: a = b op c ----
     Add: ABC,
@@ -167,7 +163,18 @@ opcodes! {
     Jmp: Jump,
     JTrue: AJump,
     JFalse: AJump,
-    JUndefinedOrNull: AJump,
+    /// The literal is 1 when an `IsHTMLDDA` object counts too (`a == null`).
+    JUndefinedOrNull: AShortJump,
+    JNotUndefinedOrNull: AShortJump,
+    /// `a === literal` for `null`, `undefined` or a boolean: the literal is
+    /// its [`Value::special`] payload.
+    ///
+    /// [`Value::special`]: crate::value::Value::special
+    JIs: AShortJump,
+    JIsNot: AShortJump,
+    /// `typeof a === literal`, a [`TypeName`].
+    JTypeIs: AShortJump,
+    JTypeIsNot: AShortJump,
     /// Stores the index of the next instruction in `a` as an `Int32` and
     /// jumps to `imm` (a `finally` block).
     Gosub: AJump,
@@ -269,7 +276,9 @@ opcodes! {
     StoreCell: AB,
     /// Throws `ReferenceError` naming key `imm` when cell `a` is in the TDZ.
     CheckCellInit: AKey,
-    /// `a` = the value of the running function's capture `imm`.
+    /// `a` = the value of the running function's capture `imm`. With `b` 1
+    /// the next instruction is the [`Opcode::CheckInit`] of `a`, which is
+    /// passed over when it would do nothing.
     LoadCaptured: ACapture,
     /// The running function's capture `imm` = `a`.
     StoreCaptured: ACapture,
@@ -632,4 +641,31 @@ impl Opcode {
                 | Opcode::ThrowInternal
         )
     }
+}
+
+/// A result of `typeof`, the literal of [`Opcode::JTypeIs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TypeName {
+    Undefined,
+    Object,
+    Boolean,
+    Number,
+    BigInt,
+    String,
+    Symbol,
+    Function,
+}
+
+impl TypeName {
+    pub const ALL: [(TypeName, &str); 8] = [
+        (TypeName::Undefined, "undefined"),
+        (TypeName::Object, "object"),
+        (TypeName::Boolean, "boolean"),
+        (TypeName::Number, "number"),
+        (TypeName::BigInt, "bigint"),
+        (TypeName::String, "string"),
+        (TypeName::Symbol, "symbol"),
+        (TypeName::Function, "function"),
+    ];
 }

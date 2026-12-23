@@ -82,6 +82,26 @@ pub(crate) fn is_html_dda(heap: &Heap, value: Value) -> bool {
         })
 }
 
+/// Whether `typeof value` is the [`TypeName`] numbered `name`.
+///
+/// [`TypeName`]: crate::bytecode::TypeName
+pub(crate) fn type_is(heap: &Heap, value: Value, name: i16) -> bool {
+    use crate::bytecode::TypeName;
+    let is = match value.kind() {
+        Kind::Number | Kind::Int32 => TypeName::Number,
+        Kind::Bool => TypeName::Boolean,
+        Kind::Undefined | Kind::Empty => TypeName::Undefined,
+        Kind::Null => TypeName::Object,
+        Kind::String => TypeName::String,
+        Kind::Symbol => TypeName::Symbol,
+        Kind::BigInt => TypeName::BigInt,
+        Kind::Object if is_html_dda(heap, value) => TypeName::Undefined,
+        Kind::Object if is_callable(heap, value) => TypeName::Function,
+        Kind::Object => TypeName::Object,
+    };
+    is as i16 == name
+}
+
 #[inline(never)]
 pub(crate) fn type_of(cx: &Cx<'_>, value: Value) -> Value {
     let names = &cx.realm.names;

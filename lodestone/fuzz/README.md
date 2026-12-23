@@ -20,6 +20,7 @@ gc-stress` build with `--gc-stress=1` (slow: use few batches; a timeout is not a
 | `g_async.py` | async functions, generators and async generators: order of microtasks |
 | `g_destr.py` | literals against assignment patterns (the parser guesses which) |
 | `g_dense.py` | string slices, dense array paths, typed element access |
+| `g_cond.py` | conditions in conditions (`&&`, `||`, `?:`, `?.`, `??`, `typeof`) in loops, `switch` and `try` |
 | `g_eval.py` | direct and indirect `eval`, `Function`, `with`; closures over their lexicals |
 
 ## test262 in other places, and compile times

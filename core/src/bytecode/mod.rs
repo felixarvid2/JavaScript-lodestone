@@ -23,7 +23,7 @@ use core::fmt;
 
 pub use self::builder::CodeBuilder;
 pub use self::disasm::disassemble;
-pub use self::opcode::{Format, Opcode};
+pub use self::opcode::{Format, Opcode, TypeName};
 #[cfg(feature = "static-code")]
 pub use self::static_code::Instructions;
 pub use self::validate::{ValidateError, ValidateErrorKind};
