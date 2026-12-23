@@ -687,6 +687,13 @@ impl CodeStore {
         &self.entry(id).expect("a unit of the code store").unit
     }
 
+    /// How a call of unit `id` completes without a frame, for tests: a plan
+    /// matches exact code, so a change of the lowering can lose one.
+    #[doc(hidden)]
+    pub fn call_plan(&self, id: CodeUnitId) -> alloc::string::String {
+        alloc::format!("{:?}", self.call_entry(id).1)
+    }
+
     #[inline]
     pub(crate) fn call_entry(&self, id: CodeUnitId) -> (&CodeUnit, &call_plan::CallPlan) {
         debug_assert!(!id.is_dynamic(), "a static call plan");
