@@ -1020,6 +1020,9 @@ fn string_units(string: &JsString) -> Vec<u16> {
 
 /// The most operands one `ConcatN` joins.
 const CONCAT_OPERANDS: usize = 16;
+/// The most fields of an object literal that go straight to their slots: past
+/// the dictionary threshold there is no shape to share.
+const MAX_LITERAL_FIELDS: usize = 48;
 
 /// Marks a capture index in the set of bindings a check has proven
 /// initialized since the last join point (a binding leaves the TDZ only
@@ -2082,9 +2085,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let literal = self.plain_literal(pc)?;
                 let dst = self.result_register()?;
                 let at = match literal {
-                    Some((count, _)) => {
-                        self.emit(|b| b.a_count(Opcode::NewObjectLit, dst, u32::from(count)))
-                    }
+                    Some((count, _)) => self.emit(|b| b.a_count(Opcode::NewObjectLit, dst, count)),
                     None => {
                         let slots = self.literal_slots(pc);
                         self.emit(|b| b.a_count(Opcode::NewObject, dst, slots))
@@ -3831,10 +3832,13 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         })
     }
 
-    /// Only a straight-line run of static, unique data definitions may
-    /// initialize slots directly. Nested value evaluation may call JS, but
-    /// nothing can observe the literal before its definitions complete.
-    fn plain_literal(&mut self, pc: usize) -> Result<Option<(u8, usize)>, LowerError> {
+    /// The static, unique data definitions a literal starts with initialize
+    /// its slots directly; what follows them (a spread, a method, a computed
+    /// or repeated key) is defined on the finished prefix. Evaluating a value
+    /// may branch and call JS, but its paths meet again before its
+    /// definition, and nothing can observe the literal before the prefix is
+    /// complete.
+    fn plain_literal(&mut self, pc: usize) -> Result<Option<(u32, usize)>, LowerError> {
         let Some(base) = self.analysis.depth[pc] else {
             return Ok(None);
         };
@@ -3846,57 +3850,46 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             if depth <= base {
                 break;
             }
-            if self.analysis.label[next] {
-                return Ok(None);
-            }
             let insn = &self.code[next];
             if depth == base + 2
                 && let Instruction::DefineField(name) = *insn
             {
                 fields.push((next, name));
-                if fields.len() > 16 {
-                    return Ok(None);
+                if fields.len() == MAX_LITERAL_FIELDS {
+                    break;
                 }
                 continue;
             }
+            // Anything else that takes the literal ends the prefix.
             let (popped, _) = insn.stack_effect();
             if popped as u32 >= depth - base {
-                if matches!(
-                    insn,
-                    Instruction::DefineFieldComputed
-                        | Instruction::DefineMethod { .. }
-                        | Instruction::DefineMethodComputed { .. }
-                        | Instruction::SetProto
-                        | Instruction::CopyDataProperties
-                        | Instruction::CopyDataPropertiesExcluded { .. }
-                ) {
-                    return Ok(None);
-                }
                 break;
             }
-        }
-        if fields.len() < 2 {
-            return Ok(None);
         }
         let mut keys = Vec::with_capacity(fields.len());
         for &(_, name) in &fields {
             let key = self.name_key(name)?;
             let oxide_core::heap::atom::KeyKind::String(atom) = key.kind() else {
-                return Ok(None);
+                break;
             };
             if keys.contains(&atom) {
-                return Ok(None);
+                break;
             }
             keys.push(atom);
+        }
+        fields.truncate(keys.len());
+        if fields.len() < 2 {
+            return Ok(None);
         }
         for (slot, &(at, _)) in fields.iter().enumerate() {
             self.literal_field_slots.insert(at, slot as u32);
         }
-        Ok(Some((fields.len() as u8, fields.last().unwrap().0)))
+        let slots = self.literal_slots(pc);
+        Ok(Some((slots, fields.last().unwrap().0)))
     }
 
     /// The `DefineField`s that fill the object literal created at `pc`: the
-    /// slot count `NewObject` reserves.
+    /// slot count `NewObject` and `NewObjectLit` reserve.
     fn literal_slots(&self, pc: usize) -> u32 {
         let Some(depth) = self.analysis.depth[pc] else {
             return 0;

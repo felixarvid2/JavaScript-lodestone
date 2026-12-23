@@ -40,6 +40,7 @@ pub mod radix;
 pub mod regexp;
 
 use core::fmt;
+pub(crate) use interp::pending_length_and_name;
 
 use crate::bytecode::{CodeStore, CodeUnitId, UnitRef};
 use crate::heap::Heap;

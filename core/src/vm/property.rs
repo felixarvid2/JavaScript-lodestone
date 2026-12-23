@@ -232,6 +232,14 @@ pub(crate) fn get_computed(cx: &mut Cx<'_>, receiver: Value, key: Value) -> Resu
             &format!("cannot read property of {base}"),
         ));
     }
+    if let (Some(string), Some(index)) = (receiver.as_string(), key.as_int32())
+        && let Ok(index) = usize::try_from(index)
+        && index < cx.heap.string_len(string)
+    {
+        let unit = cx.heap.string(string).repr().unit(index);
+        let unit = cx.heap.unit_atom(unit);
+        return unit.map(Value::string).map_err(|_| error::oom(cx.realm));
+    }
     let key = super::ops::to_property_key(cx, key)?;
     get(cx, receiver, key)
 }
@@ -250,10 +258,7 @@ pub(crate) fn get(cx: &mut Cx<'_>, receiver: Value, key: PropertyKey) -> Result<
                 }
                 KeyKind::Index(index) if (index as usize) < length => {
                     let unit = cx.heap.string(id).repr().unit(index as usize);
-                    let string = cx
-                        .heap
-                        .intern_units(&[unit])
-                        .map_err(|_| error::oom(cx.realm))?;
+                    let string = cx.heap.unit_atom(unit).map_err(|_| error::oom(cx.realm))?;
                     return Ok(Value::string(string));
                 }
                 _ => cx.realm.intrinsic(Intrinsic::StringPrototype),
@@ -1278,6 +1283,28 @@ pub(crate) fn for_in_start(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw
         Kind::Object => value.as_object(),
         _ => Some(super::object::to_object(cx, value)?),
     };
+    if let Some(object) = object
+        && let Some(count) = cx.heap.plain_shape(object).map(|shape| shape.count)
+    {
+        let mark = cx.heap.roots().mark();
+        cx.heap.roots().push(Value::object(object));
+        let iterator =
+            cx.heap
+                .alloc_object_with_elements(ObjectKind::ForInIterator, None, 4, 2 * count);
+        cx.heap.roots().truncate(mark);
+        let iterator = iterator.map_err(|error| error::heap_error(cx, error))?;
+        let heap = &mut *cx.heap;
+        let elements = heap.header(iterator).elements();
+        let mut shape = heap.shapes.get(heap.shape_of(object).0);
+        for index in (0..count).rev() {
+            heap.values.set(elements, 2 * index, shape.key.to_value());
+            heap.values.set(elements, 2 * index + 1, Value::TRUE);
+            let parent = shape.parent.expect("a property's shape has a parent");
+            shape = heap.shapes.get(parent.0);
+        }
+        start_for_in(heap, iterator, Value::object(object), count, FOR_IN_KEYS);
+        return Ok(Value::object(iterator));
+    }
     let mark = cx.heap.roots().mark();
     let result = (|| {
         let (mode, count, keys) = match object {
@@ -1318,15 +1345,19 @@ pub(crate) fn for_in_start(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw
                 .set(elements, 2 * index as u32 + 1, Value::bool(enumerable));
         }
         let level = object.map_or(Value::UNDEFINED, Value::object);
-        heap.set_raw_slot(iterator, 0, level);
-        heap.set_raw_slot(iterator, 1, Value::int32(count as i32));
-        heap.set_raw_slot(iterator, 2, Value::UNDEFINED);
-        heap.set_raw_slot(iterator, 3, Value::int32(mode));
-        heap.set_payload(iterator, 0);
+        start_for_in(heap, iterator, level, count, mode);
         Ok(Value::object(iterator))
     })();
     cx.heap.roots().truncate(mark);
     result
+}
+
+fn start_for_in(heap: &mut Heap, iterator: ObjectId, level: Value, count: u32, mode: i32) {
+    heap.set_raw_slot(iterator, 0, level);
+    heap.set_raw_slot(iterator, 1, Value::int32(count as i32));
+    heap.set_raw_slot(iterator, 2, Value::UNDEFINED);
+    heap.set_raw_slot(iterator, 3, Value::int32(mode));
+    heap.set_payload(iterator, 0);
 }
 
 /// A for-in enumeration of an own key snapshot.
@@ -1348,13 +1379,8 @@ fn fast_array_count(cx: &Cx<'_>, object: ObjectId) -> Option<u32> {
     {
         return None;
     }
-    for key in heap.own_keys(object) {
-        if let Some((_, flags)) = heap.lookup_own(object, key)
-            && flags.has(PropertyFlags::ENUMERABLE)
-            && !matches!(key.kind(), KeyKind::Symbol(_))
-        {
-            return None;
-        }
+    if heap.has_enumerable_named(object) {
+        return None;
     }
     let elements = heap.header(object).elements().len;
     let length = if kind == ObjectKind::Array {
@@ -1430,6 +1456,10 @@ fn level_keys(cx: &mut Cx<'_>, object: ObjectId) -> Result<Vec<(PropertyKey, boo
 fn has_own(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Result<bool, Throw> {
     if cx.heap.object_kind(object).is_exotic() {
         return Ok(super::object::get_own_property(cx, object, key)?.is_some());
+    }
+    // A pending closure's shape has its keys.
+    if matches!(key.kind(), KeyKind::String(_)) && cx.heap.lookup_own(object, key).is_some() {
+        return Ok(true);
     }
     super::object::materialize(cx, object)?;
     Ok(super::object::ordinary_get_own(cx, object, key).is_some())
@@ -1539,6 +1569,18 @@ fn for_in_next_level(
             let Some(prototype) = prototype.as_object() else {
                 return Ok(false);
             };
+            // The usual prototype has only methods.
+            let kind = cx.heap.object_kind(prototype);
+            if !kind.is_exotic()
+                && kind != ObjectKind::Arguments
+                && cx.heap.header(prototype).elements().len == 0
+            {
+                if cx.heap.has_enumerable_named(prototype) {
+                    break;
+                }
+                current = prototype;
+                continue;
+            }
             let mark = cx.heap.roots().mark();
             cx.heap.roots().push(Value::object(prototype));
             let keys = level_keys(cx, prototype);

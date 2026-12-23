@@ -183,7 +183,10 @@ pub struct Heap {
     /// Transition-tree roots by `(prototype index or NONE, kind)`. Weak.
     pub(crate) shape_roots: FxHashMap<(u32, ObjectKind), ShapeId>,
     /// One-entry cache in front of `shape_roots`; cleared by every collection.
-    pub(crate) last_root: Option<((u32, ObjectKind), ShapeId)>,
+    pub(crate) last_roots: [Option<(u32, ShapeId)>; ObjectKind::COUNT],
+    /// The atoms of the Latin-1 units, each found once between two
+    /// collections ([`Heap::unit_atom`]), or [`NONE`].
+    pub(crate) unit_atoms: [u32; 256],
     /// Weak in key and dependents.
     pub(crate) prototypes: FxHashMap<ObjectId, PrototypeInfo>,
     pub(crate) dependent_bytes: usize,
@@ -289,7 +292,8 @@ impl Heap {
             compiled: Default::default(),
             regexps: Default::default(),
             shape_roots: FxHashMap::default(),
-            last_root: None,
+            last_roots: [None; ObjectKind::COUNT],
+            unit_atoms: [NONE; 256],
             prototypes: FxHashMap::default(),
             dependent_bytes: 0,
             roots: Roots::default(),
@@ -1209,6 +1213,53 @@ impl Heap {
         Ok(function)
     }
 
+    /// [`Heap::alloc_closure`] with the cached pending shape of closures of
+    /// kind `cache`; `None` when there is none for `prototype`.
+    #[inline]
+    pub(crate) fn alloc_shaped_closure(
+        &mut self,
+        prototype: ObjectId,
+        cache: usize,
+        scope: Option<ScopeId>,
+        bytecode: BytecodeId,
+        flags: u8,
+    ) -> Result<Option<ObjectId>, HeapError> {
+        let need = Need {
+            objects: 1,
+            functions: 1,
+            ..Need::default()
+        };
+        let keep = scope.map_or(Value::UNDEFINED, |scope| Value::object(scope.object()));
+        self.safepoint(&need, &[Value::object(prototype), keep])?;
+        let Some(shape) = self.pending_closure_shapes[cache] else {
+            return Ok(None);
+        };
+        if self.shapes.get(shape.0).prototype != Some(prototype) {
+            return Ok(None);
+        }
+        debug_assert!(self.payloads.bytecode.is_live(bytecode.0));
+        let record = FunctionRecord {
+            scope: scope.map_or(NONE, |scope| scope.0),
+            bytecode: bytecode.0,
+            native: NONE,
+            home_object: NONE,
+            fields: NONE,
+            realm: self.realm,
+        };
+        let payload = self.payloads.functions.alloc(record, &mut self.gc.room);
+        let header = ObjectHeader::new(
+            ObjectKind::Function,
+            shape,
+            Range::EMPTY,
+            Range::EMPTY,
+            payload,
+            flags::EXTENSIBLE | flags::CALLABLE | flags,
+        );
+        Ok(Some(ObjectId(
+            self.objects.alloc(header, &mut self.gc.room),
+        )))
+    }
+
     /// A host function object: `native` indexes the runtime's native table.
     pub fn alloc_native_function(
         &mut self,
@@ -1249,14 +1300,6 @@ impl Heap {
         for (slot, &value) in values.iter().enumerate() {
             self.values.set(slots, slot as u32, value);
         }
-    }
-
-    /// Gives a new closure, allocated with no slots, a cached pending shape
-    /// (`MakeClosure`'s fast path).
-    pub(crate) fn apply_pending_shape(&mut self, function: ObjectId, shape: ShapeId) {
-        let header = self.objects.get_mut(function.0);
-        debug_assert_eq!(header.slots().len, 0);
-        header.shape = shape;
     }
 
     /// The function record of a `Function` object.
@@ -1623,6 +1666,23 @@ impl Heap {
     /// Intern a permanent name, borrowing its bytes when it is ASCII.
     pub fn intern_static(&mut self, text: &'static str) -> Result<StringId, HeapError> {
         self.intern_repr(StringRepr::from_static(text))
+    }
+
+    /// The atom of a string of one unit.
+    #[inline]
+    pub(crate) fn unit_atom(&mut self, unit: u16) -> Result<StringId, HeapError> {
+        if let Some(&cached) = self.unit_atoms.get(usize::from(unit))
+            && cached != NONE
+        {
+            let id = StringId(cached);
+            self.retain_atom(id);
+            return Ok(id);
+        }
+        let id = self.intern_repr(StringRepr::from_units(&[unit]))?;
+        if let Some(cached) = self.unit_atoms.get_mut(usize::from(unit)) {
+            *cached = id.0;
+        }
+        Ok(id)
     }
 
     pub fn intern_units(&mut self, units: &[u16]) -> Result<StringId, HeapError> {

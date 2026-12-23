@@ -485,6 +485,15 @@ pub struct Shape {
     pub width: u32,
     pub prototype: Option<ObjectId>,
     pub kind: ObjectKind,
+    /// Every property up to and including this node has the default
+    /// attributes and a string key that is no array index: the insertion
+    /// order is the order of the own keys, each has the slot of its position,
+    /// and reading them runs nothing.
+    /// False for a dictionary shape.
+    pub plain: bool,
+    /// Some property up to and including this node is enumerable and its key
+    /// is no symbol. Meaningless for a dictionary shape.
+    pub enumerable: bool,
     pub transitions: Transitions,
     /// Key → (slot, flags), built on the first lookup past
     /// [`TABLE_THRESHOLD`] properties.
@@ -505,6 +514,8 @@ impl Shape {
             width: 0,
             prototype,
             kind,
+            plain: true,
+            enumerable: false,
             transitions: Transitions::None,
             table: OnceCell::new(),
             validity: ValidityCellId(NONE),
@@ -570,8 +581,8 @@ impl Heap {
         need: &Need,
     ) -> ShapeId {
         let key = (prototype.map_or(NONE, |p| p.0), kind);
-        if let Some((cached, shape)) = self.last_root
-            && cached == key
+        if let Some((cached, shape)) = self.last_roots[kind as usize]
+            && cached == key.0
         {
             return shape;
         }
@@ -587,7 +598,7 @@ impl Heap {
         need: &Need,
     ) -> ShapeId {
         if let Some(&shape) = self.shape_roots.get(&key) {
-            self.last_root = Some((key, shape));
+            self.last_roots[kind as usize] = Some((key.0, shape));
             return shape;
         }
         if let Some(prototype) = prototype {
@@ -617,7 +628,7 @@ impl Heap {
         if cache {
             self.shape_roots.insert(key, shape);
         }
-        self.last_root = Some((key, shape));
+        self.last_roots[kind as usize] = Some((key.0, shape));
         shape
     }
 
@@ -632,6 +643,7 @@ impl Heap {
         }
         let mut shape = Shape::root(prototype, kind);
         shape.dictionary = Some(Box::new(dictionary));
+        shape.plain = false;
         ShapeId(self.shapes.alloc(shape, &mut self.gc.room))
     }
 
@@ -653,6 +665,13 @@ impl Heap {
         child.slot = parent.width;
         child.count = parent.count + 1;
         child.width = parent.width + flags.width();
+        let named = match key.kind() {
+            KeyKind::String(id) => self.strings.get(id.0).array_index == NONE,
+            KeyKind::Index(_) | KeyKind::Symbol(_) => false,
+        };
+        child.plain = parent.plain && named && flags == PropertyFlags::DEFAULT;
+        child.enumerable = parent.enumerable
+            || (flags.has(PropertyFlags::ENUMERABLE) && !matches!(key.kind(), KeyKind::Symbol(_)));
         let child = ShapeId(self.shapes.alloc(child, &mut self.gc.room));
         // A replay has already passed its safepoint for all the remaining
         // shapes. Never spend that reservation on a cache entry.
@@ -762,6 +781,87 @@ impl Heap {
         }
         entries.reverse();
         entries
+    }
+
+    /// The shape of `object` when its own properties are all of a
+    /// [plain](Shape::plain) shape: a copy or a listing of them runs no
+    /// JavaScript.
+    #[inline]
+    pub(crate) fn plain_shape(&self, object: ObjectId) -> Option<&Shape> {
+        let header = self.objects.get(object.0);
+        let shape = self.shapes.get(header.shape.0);
+        (shape.plain
+            && header.elements_log == u8::MAX
+            && !header.kind.is_exotic()
+            && !matches!(header.kind, ObjectKind::Array | ObjectKind::Arguments))
+        .then_some(shape)
+    }
+
+    /// The nodes of a transition shape that add its properties, the last one
+    /// first.
+    #[inline]
+    pub(crate) fn shape_nodes<'a>(&'a self, shape: &'a Shape) -> impl Iterator<Item = &'a Shape> {
+        let mut current = Some(shape);
+        core::iter::from_fn(move || {
+            let shape = current.filter(|shape| shape.count > 0)?;
+            current = shape.parent.map(|parent| self.shapes.get(parent.0));
+            Some(shape)
+        })
+    }
+
+    /// Whether `object` has a named own property, or one with an index key
+    /// outside its elements, that is enumerable. Symbols do not count.
+    pub(crate) fn has_enumerable_named(&self, object: ObjectId) -> bool {
+        let shape = self.shapes.get(self.objects.get(object.0).shape.0);
+        match &shape.dictionary {
+            None => shape.enumerable,
+            Some(dictionary) => dictionary.entries().any(|entry| {
+                entry.flags.has(PropertyFlags::ENUMERABLE)
+                    && !matches!(entry.key.kind(), KeyKind::Symbol(_))
+            }),
+        }
+    }
+
+    /// Gives `target` the shape of `source` and copies its values: every
+    /// property of a [plain](Heap::plain_shape) object at once. False, with
+    /// nothing done, unless `target` is an extensible object of the same kind
+    /// and prototype without properties. Both are rooted by the caller.
+    pub(crate) fn copy_plain_object(
+        &mut self,
+        target: ObjectId,
+        source: ObjectId,
+    ) -> Result<bool, HeapError> {
+        let (to, from) = (*self.objects.get(target.0), *self.objects.get(source.0));
+        let (empty, full) = (self.shapes.get(to.shape.0), self.shapes.get(from.shape.0));
+        if empty.count != 0
+            || empty.is_dictionary()
+            || !full.plain
+            || to.kind != from.kind
+            || empty.prototype != full.prototype
+            || !to.has(flags::EXTENSIBLE)
+            || to.has(flags::USED_AS_PROTOTYPE)
+        {
+            return Ok(false);
+        }
+        let width = full.width;
+        let mut slots = to.slots();
+        if width > slots.len {
+            let need = Need {
+                values: [width, 0],
+                ..Need::default()
+            };
+            self.safepoint(&need, &[Value::object(target), Value::object(source)])?;
+            slots = self.values.grow_slots(slots, width, &mut self.gc.room);
+        }
+        let from_slots = from.slots();
+        for slot in 0..width {
+            let value = self.values.get(from_slots, slot);
+            self.values.set(slots, slot, value);
+        }
+        let header = self.objects.get_mut(target.0);
+        header.set_slots(slots);
+        header.shape = from.shape;
+        Ok(true)
     }
 
     pub fn shape(&self, shape: ShapeId) -> &Shape {
@@ -1273,6 +1373,7 @@ impl Heap {
         dictionary.renewals += 1;
         self.shapes.adjust_extra(dictionary.owned_bytes(), 0);
         shape.dictionary = Some(dictionary);
+        shape.plain = false;
         let shape = ShapeId(self.shapes.alloc(shape, &mut self.gc.room));
         self.objects.get_mut(object.0).shape = shape;
         Ok(())

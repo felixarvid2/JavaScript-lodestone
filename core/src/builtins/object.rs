@@ -328,7 +328,11 @@ pub(super) fn assign(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         }
         let from = internal::to_object(cx, source)?;
         root(cx, Value::object(from));
-        internal::copy_own_enumerable(cx, from, &[], |cx, key, value| {
+        let done = internal::copy_plain(cx, target, from, &[], true)?;
+        if done == internal::ALL_COPIED {
+            continue;
+        }
+        internal::copy_own_enumerable(cx, from, &[], done, |cx, key, value| {
             internal::put(cx, target, key, value, true)
         })?;
     }
@@ -423,6 +427,39 @@ fn enumerable_own(cx: &mut Cx<'_>, site: CallSite, kind: Enumerate) -> Result<Va
     let value = site.arg(cx, 0);
     let object = internal::to_object(cx, value)?;
     root(cx, Value::object(object));
+    if let Some(shape) = cx.heap.plain_shape(object) {
+        let count = shape.count;
+        let prototype = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
+        let list = cx
+            .heap
+            .alloc_array(Some(prototype), count)
+            .map_err(|error| error::heap_error(cx, error))?;
+        let heap = &mut *cx.heap;
+        let elements = heap.header(list).elements();
+        let slots = heap.header(object).slots();
+        let mut shape = heap.shapes.get(heap.shape_of(object).0);
+        for index in (0..count).rev() {
+            let entry = match kind {
+                Enumerate::Values => heap.values.get(slots, index),
+                Enumerate::Keys | Enumerate::Entries => shape.key.to_value(),
+            };
+            heap.values.set(elements, index, entry);
+            let parent = shape.parent.expect("a property's shape has a parent");
+            shape = heap.shapes.get(parent.0);
+        }
+        heap.set_array_length(list, count);
+        if kind == Enumerate::Entries {
+            // Each key gives way to its entry. No JavaScript runs.
+            root(cx, Value::object(list));
+            for index in 0..count {
+                let key = cx.heap.values.get(elements, index);
+                let value = cx.heap.values.get(slots, index);
+                let entry = internal::array_from_list(cx, &[key, value])?;
+                cx.heap.values.set(elements, index, Value::object(entry));
+            }
+        }
+        return Ok(Value::object(list));
+    }
     let mut list = Vec::new();
     for key in internal::own_property_keys(cx, object)? {
         if matches!(key.kind(), KeyKind::Symbol(_)) {

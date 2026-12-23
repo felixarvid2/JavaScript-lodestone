@@ -927,7 +927,8 @@ impl Heap {
                 .retain(|dependent| objects.is_marked(dependent.0));
             true
         });
-        self.last_root = None;
+        self.last_roots = [None; ObjectKind::COUNT];
+        self.unit_atoms = [NONE; 256];
         let shapes = &mut self.shapes;
         self.shape_roots
             .retain(|_, shape| shapes.is_marked(shape.0));
