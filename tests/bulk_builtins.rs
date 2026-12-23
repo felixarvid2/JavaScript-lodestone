@@ -306,3 +306,31 @@ fn split_into_units_and_replace_one_occurrence() {
         "6005,xx[mid]y€,true,mid3000true,>xx,6000,true,aBBc,,baa",
     );
 }
+
+#[test]
+fn comparator_sorts_are_stable_on_runs() {
+    check(
+        "var by = (a, b) => a.k - b.k, r = [], seed = 1;
+         var random = n => (seed = seed * 48271 % 2147483647) % n;
+         var shapes = [i => i, i => -i, i => i % 7, i => -(i % 9), i => random(5),
+                       i => i < 500 ? i : 1000 - i, i => i >> 3, i => -(i >> 3), i => random(1000)];
+         for (var length of [0, 1, 2, 7, 8, 9, 17, 1000]) {
+           for (var shape of shapes) {
+             var a = Array.from({length}, (_, i) => ({k: shape(i), at: i}));
+             var s = a.toSorted(by);
+             a.sort(by);
+             var ok = s.every((x, i) => x === a[i]
+               && (!i || a[i - 1].k < x.k || a[i - 1].k === x.k && a[i - 1].at < x.at));
+             if (!ok || a.length !== length) r.push(length + ':' + shape);
+           }
+         }
+         var calls = 0, up = Array.from({length: 100}, (_, i) => i);
+         up.toSorted((a, b) => (calls++, b - a));
+         r.push(calls);
+         var mad = up.slice().sort(() => 1).sort(() => -1).sort(() => random(3) - 1);
+         r.push(mad.toSorted((a, b) => a - b).join() === up.join());
+         try { up.sort(() => { throw 1; }); } catch (e) { r.push(e, up[0], up[99]); }
+         r.join()",
+        "99,true,1,0,99",
+    );
+}
