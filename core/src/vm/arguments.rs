@@ -409,6 +409,12 @@ pub(crate) fn append_spread(
             next = end;
             return Ok(());
         }
+        if let Some(set) = super::iter::pristine_set(cx, source)
+            && let Some(end) = super::iter::append_set(cx, set, array, next)?
+        {
+            next = end;
+            return Ok(());
+        }
         let mut push = |cx: &mut Cx<'_>, value: Value| {
             error::tick(cx)?;
             let result = cx

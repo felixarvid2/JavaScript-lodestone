@@ -530,6 +530,17 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if !map.is_undefined() && !ops::is_callable(cx.heap, map) {
         return Err(error::type_error(cx, "not a function"));
     }
+    // `Array.from(set)` defines the set's entries on a new array.
+    if map.is_undefined()
+        && constructor == Value::object(cx.realm.intrinsic(Intrinsic::Array))
+        && let Some(set) = iter::pristine_set(cx, items)
+    {
+        let target = internal::array_create(cx, 0)?;
+        root(cx, Value::object(target));
+        if iter::append_set(cx, set, target, 0)?.is_some() {
+            return Ok(Value::object(target));
+        }
+    }
     let key = WellKnown::key(cx.realm.symbols.iterator);
     let using_iterator = internal::get_method(cx, items, key)?;
     if let Some(method) = using_iterator {

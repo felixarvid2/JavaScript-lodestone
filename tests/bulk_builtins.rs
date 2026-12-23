@@ -334,3 +334,34 @@ fn comparator_sorts_are_stable_on_runs() {
         "99,true,1,0,99",
     );
 }
+
+#[test]
+fn spread_and_array_from_of_sets() {
+    check(
+        "var s = new Set([1, 'a', undefined, 4, 5]), r = [];
+         s.delete(1); s.delete(4); s.add(1);
+         r.push([...s].join(), Array.from(s).join(), [0, ...s, 9].join(), [...new Set].length);
+         var a = Array.from(s); r.push(a.length, 2 in a, [, ...s].length);
+         r.join(';')",
+        "a,,5,1;a,,5,1;0,a,,5,1,9;0;4;true;5",
+    );
+    check(
+        "var s = new Set([1, 2]), r = [];
+         s[Symbol.iterator] = function* () { yield 8; };
+         r.push([...s].join(), Array.from(s).join());
+         var proto = Object.getPrototypeOf(new Set().values()), next = proto.next;
+         proto.next = function () { var x = next.call(this); if (!x.done) x.value *= 10; return x; };
+         s = new Set([1, 2]);
+         r.push([...s].join(), Array.from(s).join());
+         proto.next = next;
+         class A extends Array {}
+         var b = A.from(s);
+         r.push(b.constructor === A, b.join(), Array.from(s, x => -x).join());
+         var values = Set.prototype[Symbol.iterator];
+         Set.prototype[Symbol.iterator] = function () { return [7].values(); };
+         r.push([...s].join(), Array.from(s).join());
+         Set.prototype[Symbol.iterator] = values;
+         r.join(';')",
+        "8;8;10,20;10,20;true;1,2;-1,-2;7;7",
+    );
+}

@@ -55,6 +55,62 @@ pub(crate) fn is_pristine_array(cx: &mut Cx<'_>, value: Value) -> bool {
         })
 }
 
+/// The `Set` that iterating `value` walks, when nothing can tell it apart
+/// from reading its entries: its `@@iterator` and
+/// `%SetIteratorPrototype%.next` are this realm's intrinsic ones.
+pub(crate) fn pristine_set(cx: &mut Cx<'_>, value: Value) -> Option<ObjectId> {
+    use crate::builtins::Native;
+    use crate::heap::object::InternalTag;
+    let set = value.as_object()?;
+    if cx.heap.object_kind(set) != ObjectKind::Builtin
+        || cx.heap.internal_tag(set) != InternalTag::Set
+    {
+        return None;
+    }
+    let iterator = WellKnown::key(cx.realm.symbols.iterator);
+    let prototype = cx.realm.intrinsic(Intrinsic::SetIteratorPrototype);
+    let next = Names::key(cx.realm.names.next);
+    let intrinsic = |cx: &Cx<'_>, function: Option<Value>, native: Native| {
+        function.and_then(Value::as_object).is_some_and(|function| {
+            cx.heap.object_kind(function) == ObjectKind::Function
+                && cx.heap.is_current_native(function, native.index())
+        })
+    };
+    let values = property::known_data(cx, set, iterator);
+    if !intrinsic(cx, values, Native::SetValues) {
+        return None;
+    }
+    let next = property::known_data(cx, prototype, next);
+    intrinsic(cx, next, Native::SetIteratorNext).then_some(set)
+}
+
+/// Appends the entries of a set [`pristine_set`] named to `array` from
+/// `index`, and returns the index past them; `None` if there is no such
+/// index. Both objects are rooted.
+pub(crate) fn append_set(
+    cx: &mut Cx<'_>,
+    set: ObjectId,
+    array: ObjectId,
+    index: u32,
+) -> Result<Option<u32>, Throw> {
+    let length = cx.heap.table(set).len();
+    let Some(end) = u32::try_from(length)
+        .ok()
+        .and_then(|length| index.checked_add(length))
+    else {
+        return Ok(None);
+    };
+    error::tick_n(cx, length)?;
+    cx.heap
+        .reserve_elements(array, end)
+        .map_err(|error| error::heap_error(cx, error))?;
+    cx.heap.copy_set_keys(set, array, index);
+    if cx.heap.array_length(array) < end {
+        cx.heap.set_array_length(array, end);
+    }
+    Ok(Some(end))
+}
+
 /// `GetIterator(value, sync)`.
 pub(crate) fn get_iterator(cx: &mut Cx<'_>, value: Value) -> Result<Iter, Throw> {
     if is_pristine_array(cx, value) {
