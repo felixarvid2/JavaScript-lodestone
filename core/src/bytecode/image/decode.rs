@@ -147,9 +147,9 @@ impl<'a> ScriptImage<'a> {
     /// the running ones.
     pub fn install(mut self, cx: &mut NativeCx<'_>) -> Result<ObjectId, HeapError> {
         let count = self.code.len();
-        let (stored, first) = match &cx.code {
-            CodeView::Owned(code) => (code.units.len(), 0),
-            CodeView::Shared(code) => (code.late_len(), crate::bytecode::LATE),
+        let (stored, id): (_, fn(u32) -> CodeUnitId) = match &cx.code {
+            CodeView::Owned(code) => (code.units.len(), CodeUnitId),
+            CodeView::Shared(code) => (code.late_len(), crate::bytecode::LateUnits::id),
         };
         if stored
             .checked_add(count)
@@ -157,7 +157,7 @@ impl<'a> ScriptImage<'a> {
         {
             return Err(HeapError::OutOfMemory);
         }
-        let base = first | stored as u32;
+        let id = |index: usize| id((stored + index) as u32);
 
         // Use Hold, not Pin, while allocation can still fail. Every new atom
         // and constant is reachable during staging. None becomes permanent
@@ -165,7 +165,7 @@ impl<'a> ScriptImage<'a> {
         let defer_caches = cx.realm.lazy_image_caches;
         let mut compiler = cx.compiler(true);
         let mark = compiler.heap_mut().roots().mark();
-        let result = self.stage(&mut compiler, base, defer_caches);
+        let result = self.stage(&mut compiler, &id, defer_caches);
         compiler.heap_mut().roots().truncate(mark);
         drop(compiler);
         cx.heap.finish_installation();
@@ -200,7 +200,7 @@ impl<'a> ScriptImage<'a> {
     fn stage(
         &mut self,
         compiler: &mut Compiler<'_>,
-        base: u32,
+        id: &dyn Fn(usize) -> CodeUnitId,
         defer_caches: bool,
     ) -> Result<(ObjectId, Vec<StringId>), HeapError> {
         let mut wide = Vec::new();
@@ -265,7 +265,7 @@ impl<'a> ScriptImage<'a> {
             code.name_atom = code.name_atom.map(|id| atoms[id.0 as usize]);
             for child in &mut code.children {
                 children.push(last - child.index());
-                *child = CodeUnitId(base + child.index());
+                *child = id(child.index() as usize);
             }
             sites += code.ic_count as usize;
         }
@@ -278,7 +278,7 @@ impl<'a> ScriptImage<'a> {
             let (table, rest) = constants.split_at(unit.constant_count as usize);
             let (child, others) = links.split_at(unit.children.len());
             templates.push(BytecodeTemplate {
-                unit: CodeUnitId(base + index as u32),
+                unit: id(index),
                 constants: table,
                 children: child,
             });

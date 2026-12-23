@@ -109,6 +109,64 @@ fn entry_failed(
     Ok(Value::object(promise))
 }
 
+/// The loop's own calls: prepares the registers of `frame`, a call of
+/// `unit`, and publishes it. The heap is borrowed once and the window checked
+/// once. Polling, growth and receiver allocation are left to
+/// [`enter_plain_slow`].
+#[inline(always)]
+fn enter_plain(cx: &mut Cx<'_>, unit: &CodeUnit, frame: Frame, this: Value) -> Result<(), Throw> {
+    /// What the clearing writes at once.
+    const BLOCK: usize = 4;
+    const _: () = assert!(BLOCK <= SPAN);
+    let vm = &mut cx.heap.vm;
+    let base = frame.base as usize;
+    let argc = frame.argc as usize;
+    let parameters = unit.parameter_count as usize;
+    let count = unit.register_count as usize;
+    if vm.poll > 1
+        && unit.ic_base().is_some()
+        && (argc <= parameters || !unit.has(flags::ARGUMENTS))
+        && let Some(window) = vm.registers.get_mut(base..base + count + SPAN)
+        && vm.frames.len() < vm.frames.capacity()
+    {
+        let receiver = if this.is_undefined() && !unit.has(flags::STRICT) {
+            Value::object(cx.realm.global())
+        } else if this.as_object().is_some() || unit.has(flags::STRICT) {
+            this
+        } else {
+            return enter_plain_slow(cx, unit, frame, this);
+        };
+        vm.poll -= 1;
+        window[0] = receiver;
+        // The last block may reach past the frame, into registers that hold
+        // nothing.
+        let mut at = 1 + argc.min(parameters);
+        while at < count {
+            window[at..at + BLOCK].copy_from_slice(&[Value::UNDEFINED; BLOCK]);
+            at += BLOCK;
+        }
+        vm.top = (base + count) as u32;
+        vm.frames.push(frame);
+        return Ok(());
+    }
+    enter_plain_slow(cx, unit, frame, this)
+}
+
+#[cold]
+#[inline(never)]
+fn enter_plain_slow(
+    cx: &mut Cx<'_>,
+    unit: &CodeUnit,
+    frame: Frame,
+    this: Value,
+) -> Result<(), Throw> {
+    let (base, argc) = (frame.base as usize, frame.argc as usize);
+    let top = prepare_frame(cx, unit, base, argc, this, frame.function)?;
+    cx.heap.vm.frames.push(frame);
+    cx.heap.vm.top = top;
+    Ok(())
+}
+
 /// Admit a non-allocating entry before preparing its registers. Keeping all
 /// polling, growth and receiver allocation in the miss path avoids carrying
 /// call operands through helpers that can mutate the whole execution context.
@@ -3504,33 +3562,24 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                                 set!('dispatch, insn.a, value)
                                             }
                                         }
-                                        match prepare_frame(
-                                            cx,
-                                            next,
-                                            next_base,
-                                            insn.c as usize,
-                                            this,
-                                            object,
-                                        ) {
-                                            Ok(end) => {
-                                                let next_frame = Frame {
-                                                    unit: id,
-                                                    function: object,
-                                                    bytecode,
-                                                    base: (base + at) as u32,
-                                                    return_pc: pc as u32,
-                                                    return_dst: (base + insn.a as usize) as u32,
-                                                    argc: u32::from(insn.c),
-                                                    flags: 0,
-                                                };
-                                                cx.heap.vm.frames.push(next_frame);
-                                                cx.heap.vm.top = end;
+                                        let next_frame = Frame {
+                                            unit: id,
+                                            function: object,
+                                            bytecode,
+                                            base: next_base as u32,
+                                            return_pc: pc as u32,
+                                            return_dst: (base + insn.a as usize) as u32,
+                                            argc: u32::from(insn.c),
+                                            flags: 0,
+                                        };
+                                        match enter_plain(cx, next, next_frame, this) {
+                                            Ok(()) => {
                                                 if held.is_some() {
                                                     clear_dynamic_unit(&mut held);
                                                 }
                                                 unit = next;
                                                 code = &unit.code;
-                                                base = next_frame.base as usize;
+                                                base = next_base;
 
                                                 ic_base = unit.active_ic_base();
                                                 pc = 0;
@@ -3581,24 +3630,46 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         } else {
                             Value::UNDEFINED
                         };
-                        let frame = cx.heap.vm.frames.pop().expect("a returning frame");
                         // A plain call's frame (not an entry, a construction or
                         // a tail call) returns to the frame below, loaded once;
                         // the backtrace's `VIA_*` marks do not matter here.
-                        if frame.flags
-                            & (frame_flags::ENTRY
-                                | frame_flags::CONSTRUCT
-                                | frame_flags::TAIL
-                                | frame_flags::WALK)
-                            == 0
+                        // Its fields are read one by one: a load of the whole
+                        // frame would wait for the call's stores to finish.
+                        let vm = &mut cx.heap.vm;
+                        if let [.., caller, frame] = &vm.frames[..]
+                            && frame.flags
+                                & (frame_flags::ENTRY
+                                    | frame_flags::CONSTRUCT
+                                    | frame_flags::TAIL
+                                    | frame_flags::WALK)
+                                == 0
                         {
-                            break 'restore Resume {
+                            let resume = Resume {
                                 pc: frame.return_pc,
                                 dst: frame.return_dst,
                                 value,
                             };
+                            if caller.unit.is_dynamic() | held.is_some() {
+                                vm.frames.truncate(vm.frames.len() - 1);
+                                break 'restore resume;
+                            }
+                            unit = cx.static_code.get(caller.unit);
+                            code = &unit.code;
+                            base = caller.base as usize;
+                            ic_base = unit.active_ic_base();
+                            let end = frame_end(caller, unit);
+                            vm.frames.truncate(vm.frames.len() - 1);
+                            if end > vm.top {
+                                raise_top(cx, end);
+                            } else {
+                                vm.top = end;
+                            }
+                            pc = resume.pc as usize;
+                            regs = window!();
+                            regs[resume.dst as usize - base] = resume.value;
+                            continue 'dispatch;
                         }
-                        match finish_popped_return(cx, frame, value) {
+                        match finish_return(cx, value) {
                             Returned::Exit(value) => return value,
                             Returned::Resume(resume) => break 'restore resume,
                         }
