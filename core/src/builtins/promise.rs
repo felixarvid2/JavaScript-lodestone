@@ -136,7 +136,7 @@ pub(super) fn then(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let promise = this_promise(cx, &site)?;
     let (on_fulfilled, on_rejected) = (site.arg(cx, 0), site.arg(cx, 1));
     let constructor = species_constructor(cx, promise)?;
-    let capability = jobs::new_capability(cx, constructor)?;
+    let capability = jobs::then_capability(cx, constructor)?;
     jobs::perform_then(
         cx,
         promise,
@@ -230,6 +230,10 @@ pub(super) fn resolve_static(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
 pub(super) fn reject_static(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let constructor = site.this(cx);
     let reason = site.arg(cx, 0);
+    if let Some(promise) = jobs::own_promise(cx, constructor)? {
+        jobs::reject_promise(cx, promise, reason);
+        return Ok(Value::object(promise));
+    }
     let [promise, _, reject] = jobs::new_capability(cx, constructor)?;
     crate::vm::call(cx, reject, Value::UNDEFINED, &[reason])?;
     Ok(promise)

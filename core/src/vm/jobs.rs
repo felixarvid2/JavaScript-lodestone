@@ -447,14 +447,37 @@ pub(crate) fn perform_then(
     Ok(())
 }
 
+/// The promise of a capability of the intrinsic constructor, rooted, when
+/// `constructor` is that one. Its resolving functions would be known to
+/// nobody else and called once: the caller settles the promise itself.
+pub(crate) fn own_promise(cx: &mut Cx<'_>, constructor: Value) -> Result<Option<ObjectId>, Throw> {
+    if constructor != Value::object(cx.realm.intrinsic(Intrinsic::Promise)) {
+        return Ok(None);
+    }
+    let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
+    let promise = new_promise(cx, prototype)?;
+    root(cx, Value::object(promise));
+    Ok(Some(promise))
+}
+
+/// [`new_capability`] for a `then` record, which only [`reaction_job`] reads:
+/// an intrinsic promise has, for its two functions, the number of their
+/// realm.
+pub(crate) fn then_capability(cx: &mut Cx<'_>, constructor: Value) -> Result<[Value; 3], Throw> {
+    match own_promise(cx, constructor)? {
+        Some(promise) => Ok([
+            Value::object(promise),
+            Value::int32(cx.heap.realm as i32),
+            Value::UNDEFINED,
+        ]),
+        None => new_capability(cx, constructor),
+    }
+}
+
 /// `NewPromiseCapability(C)`: `[promise, resolve, reject]`, rooted. The
 /// intrinsic constructor is built directly.
 pub(crate) fn new_capability(cx: &mut Cx<'_>, constructor: Value) -> Result<[Value; 3], Throw> {
-    let intrinsic = cx.realm.intrinsic(Intrinsic::Promise);
-    if constructor == Value::object(intrinsic) {
-        let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
-        let promise = new_promise(cx, prototype)?;
-        root(cx, Value::object(promise));
+    if let Some(promise) = own_promise(cx, constructor)? {
         let (resolve, reject) = resolving_functions(cx, promise)?;
         return Ok([
             Value::object(promise),
@@ -510,6 +533,10 @@ pub(crate) fn promise_resolve(
         if value_constructor == constructor {
             return Ok(value);
         }
+    }
+    if let Some(promise) = own_promise(cx, constructor)? {
+        resolve_promise(cx, promise, value)?;
+        return Ok(Value::object(promise));
     }
     let [promise, resolve, _] = new_capability(cx, constructor)?;
     super::call(cx, resolve, Value::UNDEFINED, &[value])?;
@@ -578,10 +605,18 @@ pub(crate) fn run_numbered(cx: &mut Cx<'_>, number: u64) -> Result<(), Throw> {
 /// Runs one job.
 fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
     let mark = cx.heap.roots().mark();
-    let mut values = Vec::new();
-    job.trace(&mut values);
-    for value in values {
-        root(cx, value);
+    if let Job::Reaction {
+        record, argument, ..
+    } = &job
+    {
+        root(cx, Value::object(*record));
+        root(cx, *argument);
+    } else {
+        let mut values = Vec::new();
+        job.trace(&mut values);
+        for value in values {
+            root(cx, value);
+        }
     }
     let result = match job {
         Job::Reaction {
@@ -628,7 +663,8 @@ fn reaction_job(
     argument: Value,
     rejected: bool,
 ) -> Result<(), Throw> {
-    let slots = cx.heap.internal(record).slots.clone();
+    let mut slots = [Value::UNDEFINED; ASYNC + 1];
+    slots.copy_from_slice(&cx.heap.internal(record).slots);
     if let Some(awaiting) = slots[ASYNC].as_object() {
         return super::suspend::resume_await(cx, awaiting, argument, rejected);
     }
@@ -652,6 +688,17 @@ fn reaction_job(
     };
     if slots[CAPABILITY_PROMISE].is_undefined() {
         return Ok(());
+    }
+    if let Some(realm) = slots[CAPABILITY_RESOLVE].as_int32() {
+        let promise = slots[CAPABILITY_PROMISE].as_object().expect("a promise");
+        return match outcome {
+            Ok(value) => cx.in_realm(realm as u32, |cx| resolve_promise(cx, promise, value)),
+            Err(Throw(reason)) if error::catchable(cx) => {
+                cx.in_realm(realm as u32, |cx| reject_promise(cx, promise, reason));
+                Ok(())
+            }
+            Err(throw) => Err(throw),
+        };
     }
     match outcome {
         Ok(value) => {

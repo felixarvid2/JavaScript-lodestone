@@ -864,8 +864,8 @@ pub(crate) fn string_units(cx: &mut Cx<'_>, units: &[u16]) -> Result<Value, Thro
     if units.len() > string::MAX_STRING {
         return Err(vm_error::string_too_long(cx));
     }
-    let result = if units.len() == 1 {
-        cx.heap.intern_units(units)
+    let result = if let [unit] = *units {
+        cx.heap.unit_atom(unit)
     } else if units.is_empty() {
         return Ok(Value::string(cx.realm.names.empty));
     } else {
@@ -879,8 +879,8 @@ pub(crate) fn string_units(cx: &mut Cx<'_>, units: &[u16]) -> Result<Value, Thro
 /// A string value from a representation already canonical.
 pub(crate) fn string_repr(cx: &mut Cx<'_>, repr: StringRepr) -> Result<Value, Throw> {
     if repr.len() <= 1 {
-        let units: Vec<u16> = repr.units().collect();
-        return string_units(cx, &units);
+        let first = repr.units().next();
+        return string_units(cx, first.as_slice());
     }
     cx.heap
         .alloc_string_repr(repr)
@@ -974,6 +974,18 @@ pub(crate) fn define_name_length(
     name: Value,
     length: u32,
 ) -> Result<(), HeapError> {
+    // A new function takes the shape every other one got here.
+    let header = *heap.header(function);
+    let fresh = header.kind == ObjectKind::Function
+        && header.slots().len >= 2
+        && heap.shape(header.shape).count == 0;
+    if fresh
+        && let Some(shape) = heap.closure_shapes[0]
+        && heap.prototype_of_shape(shape) == heap.prototype_of(function)
+    {
+        heap.apply_closure_shape(function, shape, &[Value::int32(length as i32), name]);
+        return Ok(());
+    }
     let flags = PropertyFlags::data(false, false, true);
     let mark = heap.roots().mark();
     heap.roots().push(name);
@@ -986,6 +998,9 @@ pub(crate) fn define_name_length(
         )
         .and_then(|()| heap.add_property(function, Names::key(names.name), flags, name));
     heap.roots().truncate(mark);
+    if fresh && result.is_ok() && heap.closure_shapes[0].is_none() {
+        heap.closure_shapes[0] = Some(heap.shape_of(function));
+    }
     result
 }
 
