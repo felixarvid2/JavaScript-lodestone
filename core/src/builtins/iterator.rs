@@ -77,6 +77,20 @@ pub(crate) fn create_array_iterator(
         .map_err(|error| error::heap_error(cx, error))
 }
 
+/// The iterator of `array`'s values as it is once `index` elements are read.
+pub(crate) fn array_iterator_at(
+    cx: &mut Cx<'_>,
+    array: ObjectId,
+    index: u32,
+) -> Result<Value, Throw> {
+    let iterator = create_array_iterator(cx, Value::object(array), ArrayIterKind::Values)?;
+    if let Some(iterator) = iterator.as_object() {
+        cx.heap
+            .set_internal_slot(iterator, 1, crate::vm::number::number(f64::from(index)));
+    }
+    Ok(iterator)
+}
+
 fn array_iterator(cx: &mut Cx<'_>, site: CallSite, kind: ArrayIterKind) -> Result<Value, Throw> {
     let object = super::this_object(cx, &site)?;
     create_array_iterator(cx, Value::object(object), kind)

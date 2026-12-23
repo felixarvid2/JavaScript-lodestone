@@ -230,19 +230,36 @@ pub(crate) fn close(
     iter: &Iter,
     completion: Result<(), Throw>,
 ) -> Result<(), Throw> {
-    let Iter::Protocol { iterator, .. } = *iter else {
-        return completion;
-    };
     // An interrupt runs no `return`.
     if completion.is_err() && !super::error::catchable(cx) {
         return completion;
     }
+    let key = Names::key(cx.realm.names.return_);
+    let array = match *iter {
+        Iter::Array { array, index } => {
+            // Array iterators have no `return` unless a script gave them one.
+            let prototype = cx.realm.intrinsic(Intrinsic::ArrayIteratorPrototype);
+            if !may_have(cx, prototype, key) {
+                return completion;
+            }
+            Some((array, index))
+        }
+        Iter::Protocol { .. } => None,
+    };
     let mark = cx.heap.roots().mark();
     if let Err(Throw(thrown)) = completion {
         cx.heap.roots().push(thrown);
     }
     let result = (|| {
-        let key = Names::key(cx.realm.names.return_);
+        let iterator = match (iter, array) {
+            (Iter::Protocol { iterator, .. }, _) => *iterator,
+            (_, Some((array, index))) => {
+                let iterator = crate::builtins::array_iterator_at(cx, array, index)?;
+                cx.heap.roots().push(iterator);
+                iterator
+            }
+            (Iter::Array { .. }, None) => unreachable!(),
+        };
         let method = match object::get_method(cx, iterator, key) {
             Ok(method) => method,
             Err(throw) => return Err(throw),
@@ -258,6 +275,20 @@ pub(crate) fn close(
         Some(value) if value.as_object().is_none() => Err(error::type_error(cx, "not an object")),
         _ => Ok(()),
     }
+}
+
+/// Whether `object` or a prototype of it has `key`, or is an object whose own rules decide.
+fn may_have(cx: &Cx<'_>, object: ObjectId, key: crate::heap::atom::PropertyKey) -> bool {
+    let mut next = Some(object);
+    while let Some(object) = next {
+        if cx.heap.object_kind(object) == ObjectKind::Proxy
+            || cx.heap.lookup_own(object, key).is_some()
+        {
+            return true;
+        }
+        next = cx.heap.prototype_of(object);
+    }
+    false
 }
 
 /// IteratorToList(GetIterator(value)): every value of an iterable, rooted.
@@ -356,13 +387,25 @@ fn iter_op_rooted(cx: &mut Cx<'_>, frame: &Frame, insn: Insn) -> Result<(), Thro
                 registers[record + 1],
                 registers[record + 2],
             );
-            if mark.is_empty() || done == Value::TRUE {
-                return Ok(());
-            }
-            cx.heap.vm.registers[record + 2] = Value::TRUE;
-            let iter = Iter::Protocol {
-                iterator,
-                next: mark,
+            let iter = if mark.is_empty() {
+                let index = done.as_int32().unwrap_or(i32::MAX);
+                if index == i32::MAX {
+                    return Ok(());
+                }
+                cx.heap.vm.registers[record + 2] = Value::int32(i32::MAX);
+                Iter::Array {
+                    array: iterator.as_object().expect("an array"),
+                    index: index as u32,
+                }
+            } else {
+                if done == Value::TRUE {
+                    return Ok(());
+                }
+                cx.heap.vm.registers[record + 2] = Value::TRUE;
+                Iter::Protocol {
+                    iterator,
+                    next: mark,
+                }
             };
             if insn.op == Opcode::IterClose {
                 close(cx, &iter, Ok(()))?;
@@ -471,6 +514,8 @@ fn record_next(cx: &mut Cx<'_>, record: usize) -> Result<(Value, bool), Throw> {
         }
         let value = cx.heap.get_element(array, index);
         let value = if value.is_empty() {
+            // An iterator whose `next` throws is done.
+            cx.heap.vm.registers[record + 2] = Value::int32(i32::MAX);
             let key = object::index_key(cx, index)?;
             object::get_property(cx, array, key)?
         } else {

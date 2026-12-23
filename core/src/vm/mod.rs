@@ -168,6 +168,8 @@ pub struct VmStack {
     /// Nested re-entries allowed at most: the budget for a host whose stack
     /// the byte measure cannot see (a WebAssembly engine's machine stack).
     pub(crate) native_depth: u32,
+    /// The objects whose elements are being joined, outermost first.
+    pub(crate) joining: Vec<ObjectId>,
     /// The native calls in progress, innermost last: the frame count and
     /// instruction index of each call and the native it runs, for the
     /// backtrace's `at name (native)` lines and the positions of the frames
@@ -219,6 +221,7 @@ impl Default for VmStack {
             native_base: 0,
             native_budget: NATIVE_STACK_BUDGET,
             native_depth: u32::MAX,
+            joining: Vec::new(),
             natives: Vec::new(),
             walks: Vec::new(),
             frameless_native: false,

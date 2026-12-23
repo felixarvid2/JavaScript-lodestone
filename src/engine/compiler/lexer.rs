@@ -1586,14 +1586,6 @@ impl<'a> Lexer<'a> {
         }
 
         let legacy_leading_zero = leading_zero && integer_digits > 1;
-        if legacy_leading_zero && had_separator {
-            return Err(self.error_from(
-                start,
-                LexErrorKind::InvalidNumber,
-                "numeric separators are not allowed in legacy leading-zero literals",
-            ));
-        }
-
         let kind = if self.peek_char() == Some('n') {
             if is_float {
                 self.bump_char();
@@ -3244,6 +3236,19 @@ mod tests {
     }
 
     #[test]
+    fn a_fraction_after_a_leading_zero_can_have_separators() {
+        // DecimalIntegerLiteral has NonOctalDecimalIntegerLiteral, and only that part has none.
+        for source in ["08.1_2", "08e1_2"] {
+            let token = Lexer::new(source).next_token().unwrap();
+            assert_eq!(
+                token.span.end,
+                Position::new(source.len(), 1, 1 + source.len() as u32),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_malformed_numbers() {
         for source in [
             "0b2",
@@ -3255,8 +3260,9 @@ mod tests {
             "1.0n",
             "01n",
             "00_1",
-            "08.1_2",
-            "08e1_2",
+            "08_1",
+            "08_1.5",
+            "08.1_",
             "10instanceof",
             "1π",
             "1\u{0300}",

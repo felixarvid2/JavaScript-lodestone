@@ -845,6 +845,38 @@ fn to_property_key_of(cx: &mut Cx<'_>, key: Value, base: Value) -> Result<Proper
     ops::to_property_key(cx, key)
 }
 
+/// Whether the key of `base[key]` is not converted: the base throws first, and the conversion
+/// of an object would run script.
+fn throws_before_its_key(base: Value, key: Value) -> bool {
+    (base.is_null() || base.is_undefined()) && key.as_object().is_some()
+}
+
+/// `object[key] = value`, off the fast path.
+#[inline(never)]
+fn set_elem(
+    cx: &mut Cx<'_>,
+    object: Value,
+    key: Value,
+    value: Value,
+    strict: bool,
+) -> Result<(), Throw> {
+    if throws_before_its_key(object, key) {
+        return Err(error::type_error(cx, "value has no property"));
+    }
+    let key = ops::to_property_key(cx, key)?;
+    property::set(cx, object, key, value, strict)
+}
+
+/// `delete object[key]`.
+#[inline(never)]
+fn delete_elem(cx: &mut Cx<'_>, object: Value, key: Value, strict: bool) -> Result<bool, Throw> {
+    if throws_before_its_key(object, key) {
+        return Err(error::type_error(cx, "cannot convert to object"));
+    }
+    let key = ops::to_property_key(cx, key)?;
+    property::delete(cx, object, key, strict)
+}
+
 /// A call or construction from the loop of a callee that is not bytecode:
 /// a native, an exotic callable, or neither.
 #[inline(never)]
@@ -3187,9 +3219,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                 }
                             }
                         }
-                        ops::to_property_key(cx, key).and_then(|key| {
-                            property::set(cx, object, key, value, unit.has(flags::STRICT))
-                        })
+                        set_elem(cx, object, key, value, unit.has(flags::STRICT))
                     }
                     Opcode::DefineElem => {
                         let (object, key, value) = (reg!(insn.a), reg!(insn.b), reg!(insn.c));
@@ -3199,9 +3229,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
                     Opcode::DeleteElem => {
                         let (object, key) = (reg!(insn.b), reg!(insn.c));
-                        let result = ops::to_property_key(cx, key).and_then(|key| {
-                            property::delete(cx, object, key, unit.has(flags::STRICT))
-                        });
+                        let result = delete_elem(cx, object, key, unit.has(flags::STRICT));
                         write!('dispatch, insn.a, result.map(Value::bool))
                     }
 

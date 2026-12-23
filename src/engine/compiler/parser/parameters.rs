@@ -542,6 +542,7 @@ impl<'source> Parser<'source> {
                 self.emit_instruction(Instruction::GetLocalCheck(parameter_local))?;
                 self.emit_instruction(Instruction::PutLocal(body_local))?;
             }
+            self.emit(IrOp::ParameterVarCopies)?;
             self.emit(IrOp::ParameterInitializationEnd)?;
             let body_scope = self.current_ir().body_scope;
             let function = self.current_ir_mut();

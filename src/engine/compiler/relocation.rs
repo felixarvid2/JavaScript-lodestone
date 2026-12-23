@@ -45,14 +45,6 @@ pub(super) fn insert_hoist_fragment(
     }
     let shift = u32::try_from(fragment.len())
         .map_err(|_| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
-    for scoped in &mut function.scoped_functions {
-        if scoped.authored_closure >= at {
-            scoped.authored_closure = scoped
-                .authored_closure
-                .checked_add(fragment.len())
-                .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
-        }
-    }
     for operation in &mut function.ops {
         let Some(target) = ir_target_mut(&mut operation.op) else {
             continue;
@@ -79,12 +71,6 @@ pub(super) fn prepend_hoist_prefix(
     }
     let shift = u32::try_from(prefix.len())
         .map_err(|_| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
-    for scoped in &mut function.scoped_functions {
-        scoped.authored_closure = scoped
-            .authored_closure
-            .checked_add(prefix.len())
-            .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
-    }
     for operation in &mut function.ops {
         let Some(target) = ir_target_mut(&mut operation.op) else {
             continue;

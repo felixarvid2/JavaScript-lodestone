@@ -850,7 +850,7 @@ fn parameter_expression_binding_patterns_keep_their_scopes_and_lengths() {
         evaluate_in_context(
             "(function(){var saved;var body=(function([a],f=(saved=()=>a)){var read=()=>a;a=2;return read})([1]);return body()+'|'+saved()})()",
         ),
-        Value::String(JsString::from_static("2|1"))
+        Value::String(JsString::from_static("2|2"))
     );
     assert_eq!(
         evaluate_in_context(
@@ -950,7 +950,7 @@ fn parameter_expression_binding_arguments_and_duplicate_order_match_quickjs() {
 }
 
 #[test]
-fn parameter_expression_binding_cells_and_body_copies_survive_gc_independently() {
+fn parameter_expression_binding_cells_survive_gc_with_the_closures_of_both() {
     let (runtime, context) = test_context();
     drop(context
         .eval(
@@ -960,7 +960,7 @@ fn parameter_expression_binding_cells_and_body_copies_survive_gc_independently()
     runtime.run_gc().unwrap();
     assert_eq!(
         context.eval("bodyRead()+'|'+initializerRead()").unwrap(),
-        Value::String(JsString::from_static("2|1"))
+        Value::String(JsString::from_static("2|2"))
     );
 }
 
@@ -1133,7 +1133,7 @@ fn identifier_default_before_rest_uses_the_parameter_environment_abi() {
 }
 
 #[test]
-fn identifier_default_parameter_environment_matches_quickjs_tdz_and_body_split() {
+fn identifier_default_parameters_have_a_tdz_and_share_their_variables_with_the_body() {
     let (runtime, mut context) = test_context();
     for source in [
         "(function(a=b,b=2){return a})()",
@@ -1156,9 +1156,9 @@ fn identifier_default_parameter_environment_matches_quickjs_tdz_and_body_split()
                 return f();
             })()"#,
         ),
-        // Pinned QuickJS keeps body reads on the raw argument slot while the
-        // initializer closure retains the lexical parameter cell.
-        Value::String(JsString::from_static("2|1"))
+        // ECMA-262 FunctionDeclarationInstantiation: without a `var a` in the
+        // body, both read the one binding of the parameter.
+        Value::String(JsString::from_static("2|2"))
     );
 }
 

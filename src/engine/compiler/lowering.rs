@@ -187,7 +187,9 @@ fn build_scope_lifecycles(
                         lifecycle.tdz_locals.push(index);
                     }
                 }
-                if captured_locals[usize::from(index)] {
+                let goes_on = scope.kind == ScopeKind::Parameter
+                    && function.shared_parameter_locals.contains(&index);
+                if captured_locals[usize::from(index)] && !goes_on {
                     lifecycle.close_locals.push(index);
                 }
             }
@@ -221,7 +223,13 @@ pub(super) fn lower_detached_script(tree: FunctionTree) -> Result<DetachedByteco
     }
     let captured_locals = vec![false; function.locals.len()];
     let scope_lifecycles = build_scope_lifecycles(&function, &captured_locals)?;
-    let code = lower_ops(function.ops, &scope_lifecycles, function.operands)?.code;
+    let code = lower_ops(
+        function.ops,
+        &scope_lifecycles,
+        &function.parameter_var_copies,
+        function.operands,
+    )?
+    .code;
     let mut atom_strings = FxHashMap::<u32, Vec<JsString>>::default();
     let constants = function
         .constants
@@ -538,7 +546,12 @@ pub(super) fn lower_subtree(
                 parameter_initialization_end: None,
             }
         } else {
-            lower_ops(function.ops, &scope_lifecycles, function.operands)?
+            lower_ops(
+                function.ops,
+                &scope_lifecycles,
+                &function.parameter_var_copies,
+                function.operands,
+            )?
         };
         let parameter_initialization_end = lowered_ops.parameter_initialization_end;
         let parameter_pattern_end = has_pattern_parameters
@@ -1277,6 +1290,7 @@ fn elide_discarded_assignment_ops(operations: &mut [SpannedIrOp]) -> Vec<bool> {
 fn lower_ops(
     mut operations: Vec<SpannedIrOp>,
     scopes: &[ScopeLifecycle],
+    parameter_var_copies: &[(u16, u16)],
     mut operands: crate::engine::compiler::model::ir::operands::IrOperands,
 ) -> Result<LoweredOps, Error> {
     let elided = elide_discarded_assignment_ops(&mut operations);
@@ -1324,6 +1338,7 @@ fn lower_ops(
                 .close_locals
                 .len(),
             IrOp::GlobalSet(_) | IrOp::CapturedLexicalSet(_) => 2,
+            IrOp::ParameterVarCopies => 2 * parameter_var_copies.len(),
             IrOp::DynamicIdentifier { access, operand } => {
                 let data = operands
                     .dynamic
@@ -1412,6 +1427,14 @@ fn lower_ops(
                     .close_locals
                 {
                     code.push(Instruction::CloseLocal(index));
+                    pc_sites.push(None);
+                }
+            }
+            IrOp::ParameterVarCopies => {
+                for &(local, argument) in parameter_var_copies {
+                    code.push(Instruction::GetLocalCheck(local));
+                    pc_sites.push(None);
+                    code.push(Instruction::PutArg(argument));
                     pc_sites.push(None);
                 }
             }

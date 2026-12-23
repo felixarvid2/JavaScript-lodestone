@@ -222,6 +222,13 @@ pub(in crate::engine::compiler) struct FunctionIr {
     /// Parameter-scope BindingPattern leaves which must be copied into fresh
     /// FunctionRoot variables after every parameter expression has run.
     pub(in crate::engine::compiler) parameter_pattern_bindings: Vec<IrParameterPatternBinding>,
+    /// The locals of `parameter_scope` that are the variables of the body too: a parameter is
+    /// one binding for the initializers and the body, unless the body has a `var` of its name
+    /// (ECMA-262 FunctionDeclarationInstantiation). Known once the body is parsed.
+    pub(in crate::engine::compiler) shared_parameter_locals: Vec<u16>,
+    /// For the other named arguments, the local that the initializers used and the argument
+    /// that starts with its value.
+    pub(in crate::engine::compiler) parameter_var_copies: Vec<(u16, u16)>,
     /// Top-level formal initializers in source order. Pattern-leaf defaults
     /// create the argument scope but do not cut Function.length, so they are
     /// intentionally absent from this list.
@@ -504,6 +511,8 @@ impl FunctionIr {
             parameter_local_reservation_count: None,
             parameter_argument_locals: vec![None; parameter_count],
             parameter_pattern_bindings: Vec::new(),
+            shared_parameter_locals: Vec::new(),
+            parameter_var_copies: Vec::new(),
             parameter_default_sources: Vec::new(),
             pattern_parameter_initialization: false,
             locals,
@@ -645,6 +654,7 @@ impl FunctionIr {
             is_scoped_function: false,
             is_scoped_generator: false,
             is_catch_parameter: false,
+            is_redeclared: false,
             declaration_span,
         });
         self.scopes[storage_scope.index()].bindings.push(binding);

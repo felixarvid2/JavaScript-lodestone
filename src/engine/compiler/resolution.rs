@@ -123,6 +123,7 @@ pub(super) fn resolve_identifiers(tree: &mut FunctionTree) -> Result<(), Error> 
     }
 
     install_eval_variable_objects(tree)?;
+    share_parameters(tree)?;
     seed_global_declarations(tree)?;
     seed_module_bindings(tree)?;
     module::resolve_module_exports(tree)?;
@@ -247,6 +248,43 @@ pub(super) fn resolve_identifiers(tree: &mut FunctionTree) -> Result<(), Error> 
 /// resolving any identifier in sloppy authored function code which contains a
 /// syntactic direct-eval site. Keeping this as a separate prepass is essential:
 /// children authored before the eval call must resolve through the same object.
+/// Makes the body use the variables that the initializers of the parameters use, but for the
+/// names that the body declares itself.
+fn share_parameters(tree: &mut FunctionTree) -> Result<(), Error> {
+    for function in &mut tree.functions {
+        let Some(parameter_scope) = function.parameter_scope else {
+            continue;
+        };
+        for index in 0..function.scopes[parameter_scope.index()].bindings.len() {
+            let parameter = function.scopes[parameter_scope.index()].bindings[index];
+            let (name, storage) = {
+                let binding = &function.bindings[parameter.0];
+                (binding.name, binding.storage)
+            };
+            let BindingStorage::Local(local) = storage else {
+                return Err(Error::internal("a parameter has no local"));
+            };
+            let Some(body) = function.binding_id_in_scope(function.var_scope, name) else {
+                continue;
+            };
+            let binding = &mut function.bindings[body.0];
+            // The arguments object can be in the local of the body.
+            let arguments_object = function
+                .arguments_local
+                .is_some_and(|local| binding.storage == BindingStorage::Local(local));
+            if binding.is_redeclared || arguments_object {
+                if let BindingStorage::Argument(argument) = binding.storage {
+                    function.parameter_var_copies.push((local, argument));
+                }
+            } else {
+                binding.storage = BindingStorage::Local(local);
+                function.shared_parameter_locals.push(local);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn install_eval_variable_objects(tree: &mut FunctionTree) -> Result<(), Error> {
     let eval_object_name = tree
         .names

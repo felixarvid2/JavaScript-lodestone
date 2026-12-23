@@ -16,7 +16,7 @@ use alloc::{
 };
 
 use super::error;
-use super::ic::{IcEntry, IcKind, STRING_RECEIVER_TAG};
+use super::ic::{IcEntry, IcKind, Rare, STRING_RECEIVER_TAG};
 use super::{Cx, Throw};
 use crate::heap::Heap;
 use crate::heap::atom::{KeyKind, PropertyKey};
@@ -241,7 +241,65 @@ pub(crate) fn get_computed(cx: &mut Cx<'_>, receiver: Value, key: Value) -> Resu
         return unit.map(Value::string).map_err(|_| error::oom(cx.realm));
     }
     let key = super::ops::to_property_key(cx, key)?;
+    if let Some(object) = receiver.as_object()
+        && match key.kind() {
+            KeyKind::String(name) => name != cx.realm.names.length,
+            KeyKind::Symbol(_) => true,
+            KeyKind::Index(_) => false,
+        }
+    {
+        return get_named(cx, object, key);
+    }
     get(cx, receiver, key)
+}
+
+/// `object[key]` for a key that is no index and not `length`. An object of its own class or a
+/// host's has a long chain to walk for what is not its own; [`Heap::record_rare`] keeps the end
+/// of the walk.
+fn get_named(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Result<Value, Throw> {
+    let receiver = Value::object(object);
+    let heap = &*cx.heap;
+    if heap.object_kind(object).is_exotic() {
+        return get(cx, receiver, key);
+    }
+    match heap.lookup_own(object, key) {
+        Some((slot, property))
+            if !property.has(PropertyFlags::ACCESSOR) && !property.has(PropertyFlags::AUTOINIT) =>
+        {
+            return Ok(heap.get_slot(object, slot));
+        }
+        Some(_) => return get(cx, receiver, key),
+        None => {}
+    }
+    match heap.rare_entry(object, key) {
+        Some(Rare::Absent) => return Ok(Value::UNDEFINED),
+        Some(Rare::Accessor(getter, _)) => return call_getter(cx, getter, receiver),
+        None => {}
+    }
+    let found = lookup(heap, &cx.realm.names, object, key);
+    let far = heap
+        .prototype_of(object)
+        .and_then(|prototype| heap.prototype_of(prototype))
+        .is_some();
+    if far && !heap.is_dictionary(object) {
+        let end = match found {
+            Lookup::Miss if matches!(key.kind(), KeyKind::String(_)) => Some(None),
+            Lookup::Hit(Found::Accessor(..)) => inherited_accessor(heap, object, key).map(Some),
+            _ => None,
+        };
+        if let Some(end) = end {
+            // The key's atom may have no other holder.
+            let mark = cx.heap.roots().mark();
+            super::object::root_keys(cx, &[key]);
+            cx.heap.record_rare(object, key, end);
+            cx.heap.roots().truncate(mark);
+        }
+    }
+    match found {
+        Lookup::Hit(found) => value_of(cx, Some(found), receiver),
+        Lookup::Miss => Ok(Value::UNDEFINED),
+        Lookup::Exotic(holder) => super::object::get(cx, holder, key, receiver),
+    }
 }
 
 /// `receiver[key]` for any value.
@@ -319,7 +377,9 @@ fn read_missed(
         && let Some(object) = receiver.as_object()
     {
         let shape = cx.heap.shape_of(object).index();
-        if let Some(entry) = cx.heap.ics.mega_entry(shape, key.raw()) {
+        if let Some(entry) = cx.heap.ics.mega_entry(shape, key.raw())
+            && entry.w2 & super::ic::RARE == 0
+        {
             let heap = &*cx.heap;
             let hit = super::ic::get_hit(
                 &heap.objects,
@@ -352,6 +412,15 @@ fn read_missed(
                 return Ok(value);
             }
         }
+    }
+    if let Some(object) = receiver.as_object()
+        && let Some(rare) = cx.heap.rare_entry(object, key)
+    {
+        cx.heap.ics.count_poly_hit(IcKind::Get);
+        return match rare {
+            Rare::Absent => Ok(Value::UNDEFINED),
+            Rare::Accessor(getter, _) => call_getter(cx, getter, receiver),
+        };
     }
     let names = cx.realm.names;
     let named = matches!(key.kind(), KeyKind::String(id) if id != names.length)
@@ -406,7 +475,14 @@ fn read_missed(
             // A dictionary-mode prototype is cacheable: any change to it
             // clears the cell like any prototype's. A dictionary receiver is
             // while its shape changes with what the entry holds.
-            if property.has(PropertyFlags::ACCESSOR)
+            let accessor = property.has(PropertyFlags::ACCESSOR);
+            if accessor && named && !string {
+                let filled = cx.heap.record_rare(start, key, Some((holder, slot)));
+                cx.heap.ics.count_miss(site, filled);
+                let getter = cx.heap.get_slot(holder, slot);
+                return call_getter(cx, getter, receiver);
+            }
+            if accessor
                 || (!string && heap.is_dictionary(start) && !heap.may_cache_dictionary(start))
             {
                 break Err(Some(slot_value(heap, holder, slot, property)));
@@ -415,6 +491,12 @@ fn read_missed(
         }
         match heap.prototype_of(holder) {
             Some(prototype) => holder = prototype,
+            // Nothing would keep a symbol that no object has.
+            None if !string && named && matches!(key.kind(), KeyKind::String(_)) => {
+                let filled = cx.heap.record_rare(start, key, None);
+                cx.heap.ics.count_miss(site, filled);
+                return Ok(Value::UNDEFINED);
+            }
             None => break Err(None),
         }
     };
@@ -542,6 +624,10 @@ fn write_missed(
         cx.heap.ics.count_miss(site, false);
         return set(cx, receiver, key, value, strict);
     };
+    if let Some(Rare::Accessor(_, setter)) = cx.heap.rare_entry(object, key) {
+        cx.heap.ics.count_poly_hit(IcKind::Set);
+        return call_setter(cx, setter, receiver, value, strict);
+    }
     let heap = &*cx.heap;
     let header = *heap.header(object);
     let before = header.shape;
@@ -551,6 +637,15 @@ fn write_missed(
     // read-only property on the chain, decided before it runs: a setter may
     // itself add the key.
     let inherited_plain = own.is_none() && chain_allows_add(heap, object, key);
+    if own.is_none()
+        && !inherited_plain
+        && let Some(found) = inherited_accessor(heap, object, key)
+    {
+        let filled = cx.heap.record_rare(object, key, Some(found));
+        cx.heap.ics.count_miss(site, filled);
+        let setter = cx.heap.get_slot(found.0, found.1 + 1);
+        return call_setter(cx, setter, receiver, value, strict);
+    }
     set_on(cx, object, key, value, strict)?;
     let heap = &mut *cx.heap;
     let entry = match own {
@@ -611,6 +706,23 @@ fn chain_allows_add(heap: &Heap, object: ObjectId, key: PropertyKey) -> bool {
         current = heap.prototype_of(prototype);
     }
     true
+}
+
+/// The prototype of `object` that has `key` as an accessor, and its slot there.
+fn inherited_accessor(heap: &Heap, object: ObjectId, key: PropertyKey) -> Option<(ObjectId, u32)> {
+    let mut current = object;
+    loop {
+        if heap.object_kind(current).is_exotic() {
+            return None;
+        }
+        current = heap.prototype_of(current)?;
+        if let Some((slot, property)) = heap.lookup_own(current, key) {
+            let accessor = !heap.object_kind(current).is_exotic()
+                && property.has(PropertyFlags::ACCESSOR)
+                && !property.has(PropertyFlags::AUTOINIT);
+            return accessor.then_some((current, slot));
+        }
+    }
 }
 
 fn is_plain_data(property: PropertyFlags) -> bool {
@@ -763,6 +875,12 @@ pub(crate) fn set_on(
                 // conversion; a writable one goes through `ArraySetLength`.
                 if header.has(flags::LENGTH_READONLY) {
                     return read_only(cx, key, strict);
+                }
+                if let Some(length) = value.as_int32().and_then(|n| u32::try_from(n).ok())
+                    && !header.has(flags::SPARSE)
+                {
+                    heap.set_array_length(object, length);
+                    return Ok(());
                 }
                 let descriptor = super::object::Descriptor {
                     value: Some(value),

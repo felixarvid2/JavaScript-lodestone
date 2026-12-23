@@ -205,6 +205,8 @@ pub(in crate::engine::compiler) struct IrBinding {
     /// but `var` of the same name is explicitly permitted and resolves its
     /// initializer through this nearer cell.
     pub(in crate::engine::compiler) is_catch_parameter: bool,
+    /// A `var` or a function of the body has the name of this parameter.
+    pub(in crate::engine::compiler) is_redeclared: bool,
     pub(in crate::engine::compiler) declaration_span: Option<Span>,
 }
 
@@ -260,7 +262,6 @@ pub(in crate::engine::compiler) enum EvalDeclarationMode {
 pub(in crate::engine::compiler) struct IrScopedFunction {
     pub(in crate::engine::compiler) binding: BindingId,
     pub(in crate::engine::compiler) constant: u32,
-    pub(in crate::engine::compiler) authored_closure: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

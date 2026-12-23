@@ -204,3 +204,39 @@ fn subarray_pairs_and_typed_callbacks() {
         r#"{"k":2,"undefined":3,"z":4,"i":"j"};k,2 z,4;2,4,6;3"#,
     );
 }
+
+/// Shortening an array by its `length`: at once when every index is an element, and one by one
+/// where an index has attributes.
+#[test]
+fn array_length_writes() {
+    check(
+        "var a = [1, 2, 3, 4, 5], r = [];
+         a.length -= 2; r.push(a.join(), 3 in a);
+         a.length = 5; r.push(3 in a, a.length, Object.keys(a).join(''));
+         a.named = 1; a.length = 0; r.push(a.length, Object.keys(a).join());
+         a[4000000000] = 1; a[7] = 2; a.length = 8; r.push(a.length, 4000000000 in a, a[7]);
+         a.length = 7; r.push(7 in a);
+         r.join('|')",
+        "1,2,3|false|false|5|012|0|named|8|false|2|false",
+    );
+    check(
+        "'use strict';
+         var a = [1, 2, 3, 4], r = [];
+         Object.defineProperty(a, 1, { configurable: false });
+         try { a.length = 0 } catch (e) { r.push(e.name) }
+         r.push(a.length);
+         var f = Object.freeze([1, 2]);
+         try { f.length = 1 } catch (e) { r.push(e.name) }
+         r.push(f.length);
+         var o = Object.defineProperty([1, 2], 'length', { writable: false });
+         try { o.length = 2 } catch (e) { r.push(e.name) }
+         for (var bad of [-1, 1.5, 4294967296, NaN])
+           try { [].length = bad } catch (e) { r.push(e.name) }
+         var s = [1, 2, 3]; s.length = '1'; r.push(s.length);
+         s.length = { valueOf: () => 0 }; r.push(s.length);
+         class A extends Array {} ; var b = A.of(1, 2, 3); b.length = 1; r.push(b.join());
+         var h = [1, 2, 3], e = h[Symbol.iterator](); e.next(); h.length = 1; r.push(e.next().done);
+         r.join('|')",
+        "TypeError|2|TypeError|2|TypeError|RangeError|RangeError|RangeError|RangeError|1|0|1|true",
+    );
+}
