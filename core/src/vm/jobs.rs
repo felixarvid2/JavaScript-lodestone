@@ -16,6 +16,7 @@ use core::any::Any;
 use super::error;
 use super::object;
 use super::ops;
+use super::property;
 use super::{Cx, Throw};
 use crate::builtins::{Native, native_closure, native_data};
 use crate::heap::object::{InternalData, InternalTag, ObjectKind};
@@ -260,13 +261,13 @@ pub(crate) fn resolve_promise(
         reject_promise(cx, promise, error.0);
         return Ok(());
     }
-    let Some(object) = resolution.as_object() else {
+    if resolution.as_object().is_none() {
         fulfill_promise(cx, promise, resolution);
         return Ok(());
-    };
+    }
     let mark = cx.heap.roots().mark();
     root(cx, resolution);
-    let then = object::get_property(cx, object, Names::key(cx.realm.names.then));
+    let then = property::get_known(cx, resolution, Names::key(cx.realm.names.then));
     let result = match then {
         Err(Throw(thrown)) if error::catchable(cx) => {
             reject_promise(cx, promise, thrown);
@@ -527,9 +528,8 @@ pub(crate) fn promise_resolve(
     value: Value,
 ) -> Result<Value, Throw> {
     if is_promise(cx, value) {
-        let value_object = value.as_object().unwrap();
-        let value_constructor =
-            object::get_property(cx, value_object, Names::key(cx.realm.names.constructor))?;
+        let key = Names::key(cx.realm.names.constructor);
+        let value_constructor = property::get_known(cx, value, key)?;
         if value_constructor == constructor {
             return Ok(value);
         }

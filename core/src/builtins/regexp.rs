@@ -905,7 +905,7 @@ pub(super) fn test(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     {
         return Ok(Value::bool(builtin_match(cx, object, string)?.is_some()));
     }
-    let exec = property::get(cx, this, Names::key(cx.realm.names.exec))?;
+    let exec = property::get_known(cx, this, Names::key(cx.realm.names.exec))?;
     if ops::is_callable(cx.heap, exec) {
         root(cx, exec);
         let result = crate::vm::call(cx, exec, this, &[Value::string(string)])?;
@@ -1042,13 +1042,7 @@ pub(super) fn symbol_match(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
 
 /// `SpeciesConstructor(R, %RegExp%)`, rooted.
 fn species_constructor(cx: &mut Cx<'_>, object: ObjectId) -> Result<Value, Throw> {
-    species::constructor(
-        cx,
-        object,
-        Intrinsic::RegExpPrototype,
-        Intrinsic::RegExp,
-        Intrinsic::RegExp,
-    )
+    species::constructor(cx, object, Intrinsic::RegExp)
 }
 
 /// `RegExp.prototype[Symbol.matchAll](string)`.

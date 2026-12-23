@@ -1234,11 +1234,11 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 /// `IsConcatSpreadable(O)`.
 fn is_concat_spreadable(cx: &mut Cx<'_>, value: Value) -> Result<bool, Throw> {
-    let Some(object) = value.as_object() else {
+    if value.as_object().is_none() {
         return Ok(false);
-    };
+    }
     let key = WellKnown::key(cx.realm.symbols.is_concat_spreadable);
-    let spreadable = internal::get_property(cx, object, key)?;
+    let spreadable = crate::vm::property::get_known(cx, value, key)?;
     if !spreadable.is_undefined() {
         return Ok(ops::to_boolean(cx.heap, spreadable));
     }

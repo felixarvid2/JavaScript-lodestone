@@ -429,13 +429,7 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     }
     let len = typed::buffer(cx.heap, object).len();
     let (first, last) = range(cx, &site, len)?;
-    let constructor = species::constructor(
-        cx,
-        object,
-        Intrinsic::ArrayBufferPrototype,
-        Intrinsic::ArrayBuffer,
-        Intrinsic::ArrayBuffer,
-    )?;
+    let constructor = species::constructor(cx, object, Intrinsic::ArrayBuffer)?;
     if constructor != Value::object(cx.realm.intrinsic(Intrinsic::ArrayBuffer)) {
         return slice_into(cx, object, constructor, first, last - first);
     }
@@ -660,13 +654,7 @@ pub(super) fn shared_slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
     let object = this_buffer(cx, &site, InternalTag::SharedArrayBuffer)?;
     let len = typed::buffer(cx.heap, object).len();
     let (first, last) = range(cx, &site, len)?;
-    let constructor = species::constructor(
-        cx,
-        object,
-        Intrinsic::SharedArrayBufferPrototype,
-        Intrinsic::SharedArrayBuffer,
-        Intrinsic::SharedArrayBuffer,
-    )?;
+    let constructor = species::constructor(cx, object, Intrinsic::SharedArrayBuffer)?;
     if constructor != Value::object(cx.realm.intrinsic(Intrinsic::SharedArrayBuffer)) {
         return shared_slice_into(cx, object, constructor, first, last - first);
     }

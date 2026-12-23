@@ -243,17 +243,40 @@ impl Heap {
         if self.is_dictionary(object) && !self.may_cache_dictionary(object) {
             return false;
         }
-        let (what, holder, slot, cell) = match found {
-            Some((holder, slot)) if holder == object => {
-                (Cached::Own, NONE, slot | RARE, Ok(STATIC_CELL))
-            }
-            Some((holder, slot)) => (
-                Cached::Absent,
-                holder.index(),
-                slot | RARE,
-                self.validity_cell(object),
-            ),
-            None => (Cached::Absent, NONE, ABSENT, self.validity_cell(object)),
+        match found {
+            Some((holder, slot)) => self.record_slot(object, key, holder, slot | RARE),
+            None => self.record_slot(object, key, object, ABSENT),
+        }
+    }
+
+    /// Notes that `key` of `object` is the data property in `slot` of `holder`. `object` must be
+    /// rooted, as for [`Heap::record_rare`].
+    pub(crate) fn record_data(
+        &mut self,
+        object: ObjectId,
+        key: PropertyKey,
+        holder: ObjectId,
+        slot: u32,
+    ) -> bool {
+        if self.is_dictionary(object) && !self.may_cache_dictionary(object) {
+            return false;
+        }
+        self.record_slot(object, key, holder, slot)
+    }
+
+    fn record_slot(
+        &mut self,
+        object: ObjectId,
+        key: PropertyKey,
+        holder: ObjectId,
+        slot: u32,
+    ) -> bool {
+        let (what, holder, cell) = if slot == ABSENT {
+            (Cached::Absent, NONE, self.validity_cell(object))
+        } else if holder == object {
+            (Cached::Own, NONE, Ok(STATIC_CELL))
+        } else {
+            (Cached::Absent, holder.index(), self.validity_cell(object))
         };
         let Ok(cell) = cell else {
             return false;

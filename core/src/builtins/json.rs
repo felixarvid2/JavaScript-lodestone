@@ -1223,7 +1223,7 @@ impl Serializer {
         cx.heap.roots().push(value);
         if matches!(value.kind(), Kind::Object | Kind::BigInt) {
             let to_json = Names::key(cx.realm.names.to_json);
-            let method = property::get(cx, value, to_json)?;
+            let method = property::get_known(cx, value, to_json)?;
             if ops::is_callable(cx.heap, method) {
                 let name = super::object::key_string(cx, key)?;
                 cx.heap.roots().push(name);

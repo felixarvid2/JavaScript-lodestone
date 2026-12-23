@@ -302,6 +302,100 @@ fn get_named(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Result<Valu
     }
 }
 
+/// `receiver[key]` for a key the engine itself asks for (`@@iterator`, `then`, `toJSON`, ...), which
+/// lives as long as the runtime.
+#[inline]
+pub(crate) fn get_known(
+    cx: &mut Cx<'_>,
+    receiver: Value,
+    key: PropertyKey,
+) -> Result<Value, Throw> {
+    if let Some(object) = receiver.as_object()
+        && let Some(value) = known_data(cx, object, key)
+    {
+        return Ok(value);
+    }
+    get(cx, receiver, key)
+}
+
+/// `object[key]` for such a key when it is a data property of ordinary objects, or absent: a read
+/// that runs nothing. The shared table of megamorphic sites keeps where it is. `None` for the
+/// rest: the caller reads it with [`get`].
+#[inline]
+pub(crate) fn known_data(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Option<Value> {
+    let shape = cx.heap.shape_of(object).index();
+    if let Some(entry) = cx.heap.ics.mega_entry(shape, key.raw())
+        && entry.w2 & super::ic::RARE == 0
+    {
+        let heap = &*cx.heap;
+        let hit = super::ic::get_hit(
+            &heap.objects,
+            &heap.cells,
+            &heap.values,
+            &heap.strings,
+            entry,
+            Value::object(object),
+        );
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    known_data_missed(cx, object, key)
+}
+
+#[inline(never)]
+fn known_data_missed(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Option<Value> {
+    match cx.heap.rare_entry(object, key) {
+        Some(Rare::Absent) => return Some(Value::UNDEFINED),
+        Some(Rare::Accessor(..)) => return None,
+        None => {}
+    }
+    let heap = &*cx.heap;
+    let mut holder = object;
+    loop {
+        if heap.object_kind(holder).is_exotic() {
+            return None;
+        }
+        if let Some((slot, property)) = heap.lookup_own(holder, key) {
+            if property.has(PropertyFlags::ACCESSOR) || property.has(PropertyFlags::AUTOINIT) {
+                return None;
+            }
+            cx.heap.record_data(object, key, holder, slot);
+            return Some(cx.heap.get_slot(holder, slot));
+        }
+        let Some(prototype) = heap.prototype_of(holder) else {
+            cx.heap.record_rare(object, key, None);
+            return Some(Value::UNDEFINED);
+        };
+        holder = prototype;
+    }
+}
+
+/// The getter of `object[key]` for a key as [`get_known`] takes, when it is an accessor of
+/// ordinary objects: `undefined` if it has none.
+pub(crate) fn known_getter(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Option<Value> {
+    match cx.heap.rare_entry(object, key) {
+        Some(Rare::Accessor(getter, _)) => return Some(getter),
+        Some(Rare::Absent) => return None,
+        None => {}
+    }
+    let heap = &*cx.heap;
+    let mut holder = object;
+    loop {
+        if heap.object_kind(holder).is_exotic() {
+            return None;
+        }
+        if let Some((slot, property)) = heap.lookup_own(holder, key) {
+            if !property.has(PropertyFlags::ACCESSOR) || property.has(PropertyFlags::AUTOINIT) {
+                return None;
+            }
+            cx.heap.record_rare(object, key, Some((holder, slot)));
+            return Some(cx.heap.get_slot(holder, slot));
+        }
+        holder = heap.prototype_of(holder)?;
+    }
+}
+
 /// `receiver[key]` for any value.
 #[inline(never)]
 pub(crate) fn get(cx: &mut Cx<'_>, receiver: Value, key: PropertyKey) -> Result<Value, Throw> {

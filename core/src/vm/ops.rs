@@ -355,11 +355,7 @@ fn to_primitive_object(cx: &mut Cx<'_>, object: ObjectId, hint: Hint) -> Result<
     let names = cx.realm.names;
     // `@@toPrimitive` first (Date and Symbol prototypes have one).
     let key = crate::runtime::WellKnown::key(cx.realm.symbols.to_primitive);
-    let exotic = match property::lookup(cx.heap, &names, object, key) {
-        property::Lookup::Miss => Value::UNDEFINED,
-        property::Lookup::Hit(property::Found::Data(value)) => value,
-        _ => property::get(cx, Value::object(object), key)?,
-    };
+    let exotic = property::get_known(cx, Value::object(object), key)?;
     if !exotic.is_undefined() && !exotic.is_null() {
         if !is_callable(cx.heap, exotic) {
             return Err(error::type_error(cx, "not a function"));
@@ -391,7 +387,7 @@ pub(crate) fn ordinary_to_primitive(
         [names.value_of, names.to_string]
     };
     for name in order {
-        let method = property::get_value(cx, object, Names::key(name))?;
+        let method = property::get_known(cx, Value::object(object), Names::key(name))?;
         if is_callable(cx.heap, method) {
             let result = super::call(cx, method, Value::object(object), &[])?;
             if result.as_object().is_none() {
@@ -1018,11 +1014,7 @@ pub(crate) fn instance_of(cx: &mut Cx<'_>, x: Value, f: Value) -> Result<bool, T
     let handler = if plain_closure {
         Value::UNDEFINED
     } else {
-        match property::lookup(cx.heap, &cx.realm.names, function, key) {
-            property::Lookup::Hit(property::Found::Data(handler)) => handler,
-            property::Lookup::Miss => Value::UNDEFINED,
-            _ => property::get(cx, f, key)?,
-        }
+        property::get_known(cx, f, key)?
     };
     let intrinsic = plain_closure
         || handler.as_object().is_some_and(|handler| {
@@ -1085,17 +1077,7 @@ fn ordinary_instance_of(
         return super::object::ordinary_has_instance(cx, f, x);
     }
     let names = cx.realm.names;
-    // The constructor's own data `prototype` is read straight from its slot
-    // (measured on Earley-Boyer's `instanceof` tests).
-    let prototype = match cx.heap.lookup_own(function, Names::key(names.prototype)) {
-        Some((slot, flags))
-            if !flags.has(crate::shape::PropertyFlags::ACCESSOR)
-                && !flags.has(crate::shape::PropertyFlags::AUTOINIT) =>
-        {
-            cx.heap.get_slot(function, slot)
-        }
-        _ => property::get_value(cx, function, Names::key(names.prototype))?,
-    };
+    let prototype = property::get_known(cx, Value::object(function), Names::key(names.prototype))?;
     let Some(prototype) = prototype.as_object() else {
         return Err(error::type_error(
             cx,

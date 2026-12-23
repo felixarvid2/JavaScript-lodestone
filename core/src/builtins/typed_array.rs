@@ -361,13 +361,7 @@ fn create_from_constructor(
 fn species_of(cx: &mut Cx<'_>, exemplar: ObjectId) -> Result<Option<Value>, Throw> {
     let kind = kind_of(cx, exemplar);
     let default = constructor_intrinsic(kind);
-    let constructor = species::constructor(
-        cx,
-        exemplar,
-        prototype_intrinsic(kind),
-        default,
-        Intrinsic::TypedArray,
-    )?;
+    let constructor = species::constructor(cx, exemplar, default)?;
     Ok((constructor != Value::object(cx.realm.intrinsic(default))).then_some(constructor))
 }
 

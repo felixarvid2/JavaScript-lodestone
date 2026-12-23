@@ -1602,7 +1602,7 @@ pub(crate) fn get_method_or(
     key: PropertyKey,
     message: &str,
 ) -> Result<Option<Value>, Throw> {
-    let method = property::get(cx, value, key)?;
+    let method = property::get_known(cx, value, key)?;
     if method.is_undefined() || method.is_null() {
         return Ok(None);
     }
@@ -1624,7 +1624,7 @@ pub(crate) fn invoke(
         root(cx, arg);
     }
     let result = (|| {
-        let function = property::get(cx, value, key)?;
+        let function = property::get_known(cx, value, key)?;
         super::call(cx, function, value, args)
     })();
     cx.heap.roots().truncate(mark);

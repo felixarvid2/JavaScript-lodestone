@@ -29,54 +29,30 @@ pub(crate) enum Iter {
 
 /// Whether `value` iterates as an unmodified array: an `Array` whose
 /// `@@iterator` and `%ArrayIteratorPrototype%.next` are the intrinsic ones.
-pub(crate) fn is_pristine_array(cx: &Cx<'_>, value: Value) -> bool {
+pub(crate) fn is_pristine_array(cx: &mut Cx<'_>, value: Value) -> bool {
     let Some(array) = value.as_object() else {
         return false;
     };
-    if cx.heap.object_kind(array) != ObjectKind::Array {
-        return false;
-    }
-    let array_prototype = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
-    if cx.heap.prototype_of(array) != Some(array_prototype) {
-        return false;
-    }
-    let iterator = WellKnown::key(cx.realm.symbols.iterator);
-    if cx.heap.lookup_own(array, iterator).is_some() {
-        return false;
-    }
-    array_iteration_pristine(cx)
-}
-
-/// Whether `%Array.prototype%[@@iterator]` is `%Array.prototype.values%`
-/// and `%ArrayIteratorPrototype%.next` the intrinsic `next`: the
-/// conditions under which walking an array by index is unobservable.
-pub(crate) fn array_iteration_pristine(cx: &Cx<'_>) -> bool {
-    let heap = &*cx.heap;
     let values = cx.realm.intrinsic(Intrinsic::ArrayValues);
-    let array_prototype = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
-    if values == cx.realm.intrinsic(Intrinsic::ObjectPrototype) {
+    if cx.heap.object_kind(array) != ObjectKind::Array
         // Array iterators are not installed.
+        || values == cx.realm.intrinsic(Intrinsic::ObjectPrototype)
+    {
         return false;
     }
     let iterator = WellKnown::key(cx.realm.symbols.iterator);
-    match heap.lookup_own(array_prototype, iterator) {
-        Some((slot, flags))
-            if !flags.has(crate::shape::PropertyFlags::ACCESSOR)
-                && heap.get_slot(array_prototype, slot) == Value::object(values) => {}
-        _ => return false,
+    if property::known_data(cx, array, iterator) != Some(Value::object(values)) {
+        return false;
     }
     let iterator_prototype = cx.realm.intrinsic(Intrinsic::ArrayIteratorPrototype);
-    match heap.lookup_own(iterator_prototype, Names::key(cx.realm.names.next)) {
-        Some((slot, flags)) if !flags.has(crate::shape::PropertyFlags::ACCESSOR) => {
-            let next = heap.get_slot(iterator_prototype, slot);
-            next.as_object().is_some_and(|next| {
-                heap.object_kind(next) == ObjectKind::Function
-                    && heap.function_record(next).native
-                        == crate::builtins::Native::ArrayIteratorNext.index()
-            })
-        }
-        _ => false,
-    }
+    let next = Names::key(cx.realm.names.next);
+    property::known_data(cx, iterator_prototype, next)
+        .and_then(Value::as_object)
+        .is_some_and(|next| {
+            cx.heap.object_kind(next) == ObjectKind::Function
+                && cx.heap.function_record(next).native
+                    == crate::builtins::Native::ArrayIteratorNext.index()
+        })
 }
 
 /// `GetIterator(value, sync)`.
@@ -101,7 +77,7 @@ pub(crate) fn from_method(cx: &mut Cx<'_>, value: Value, method: Value) -> Resul
         return Err(error::type_error(cx, "not an object"));
     }
     cx.heap.roots().push(iterator);
-    let next = property::get(cx, iterator, Names::key(cx.realm.names.next))?;
+    let next = property::get_known(cx, iterator, Names::key(cx.realm.names.next))?;
     cx.heap.roots().push(next);
     Ok(Iter::Protocol { iterator, next })
 }
@@ -113,7 +89,7 @@ pub(crate) fn direct(cx: &mut Cx<'_>, iterator: Value) -> Result<Iter, Throw> {
         return Err(error::type_error(cx, "not an object"));
     }
     cx.heap.roots().push(iterator);
-    let next = property::get(cx, iterator, Names::key(cx.realm.names.next))?;
+    let next = property::get_known(cx, iterator, Names::key(cx.realm.names.next))?;
     cx.heap.roots().push(next);
     Ok(Iter::Protocol { iterator, next })
 }

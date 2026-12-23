@@ -122,13 +122,7 @@ fn this_promise(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
 
 /// `SpeciesConstructor(promise, %Promise%)`, rooted.
 fn species_constructor(cx: &mut Cx<'_>, promise: ObjectId) -> Result<Value, Throw> {
-    species::constructor(
-        cx,
-        promise,
-        Intrinsic::PromisePrototype,
-        Intrinsic::Promise,
-        Intrinsic::Promise,
-    )
+    species::constructor(cx, promise, Intrinsic::Promise)
 }
 
 /// `Promise.prototype.then(onFulfilled, onRejected)`.
