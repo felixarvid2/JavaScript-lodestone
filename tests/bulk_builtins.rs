@@ -447,3 +447,23 @@ fn freeze_and_seal_reflag_a_plain_object_at_once() {
          true;true;false;3;1;9;false;1;3;0",
     );
 }
+
+#[test]
+fn json_quotes_runs_and_escapes() {
+    check(
+        r#"var s = 'a"b\\c\b\t\n\f\r\u0000\u001f\u007f\u00e9 end', r = [];
+         r.push(JSON.stringify(s), JSON.stringify(s) === JSON.stringify([s]).slice(1, -1));
+         r.push(JSON.stringify('\ud83d\ude00\ud800x\udc00\u20ac"'));
+         r.push(JSON.stringify(['x\ud83d\ude00\ud800']), JSON.stringify(''));
+         var long = 'ab\n'.repeat(20000), q = JSON.stringify(long);
+         r.push(q.length, JSON.parse(q) === long);
+         String.prototype.toJSON = () => 'no';
+         r.push(JSON.stringify('s'), JSON.stringify('s', (k, v) => v + '!'),
+                JSON.stringify('s', ['a'], 2), JSON.stringify(new String('w')));
+         delete String.prototype.toJSON;
+         r.join(' ')"#,
+        "\"a\\\"b\\\\c\\b\\t\\n\\f\\r\\u0000\\u001f\u{7f}\u{e9} end\" true \
+         \"\u{1f600}\\ud800x\\udc00\u{20ac}\\\"\" [\"x\u{1f600}\\ud800\"] \"\" 80002 true \
+         \"s\" \"s!\" \"s\" \"no\"",
+    );
+}

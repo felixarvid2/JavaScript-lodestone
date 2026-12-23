@@ -10,6 +10,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::string::Text;
 use super::{Native, define, methods, to_string_tag};
 use crate::ErrorKind;
 use crate::PropertyKey;
@@ -963,6 +964,12 @@ pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     }
     let space = site.arg(cx, 2);
     serializer.gap = gap(cx, space)?;
+    if serializer.replacer.is_none()
+        && let Some(string) = value.as_string()
+        && cx.heap.string_is_one_byte(string)
+    {
+        return quote_one_byte(cx, string);
+    }
     let empty = Names::key(cx.realm.names.empty);
     // Only a replacer sees the object that holds the value.
     let holder = if serializer.replacer.is_some() {
@@ -1357,35 +1364,86 @@ impl Serializer {
 fn quote_chunk(out: &mut Vec<u16>, units: &[u16]) {
     let mut index = 0;
     while index < units.len() {
-        let unit = units[index];
-        index += 1;
-        let escape = match unit {
-            0x08 => "\\b",
-            0x09 => "\\t",
-            0x0a => "\\n",
-            0x0c => "\\f",
-            0x0d => "\\r",
-            0x22 => "\\\"",
-            0x5c => "\\\\",
-            0xd800..=0xdbff
-                if units
-                    .get(index)
-                    .is_some_and(|next| (0xdc00..=0xdfff).contains(next)) =>
-            {
-                out.push(unit);
-                out.push(units[index]);
-                index += 1;
-                continue;
-            }
-            0x00..=0x1f | 0xd800..=0xdfff => {
-                out.extend(format!("\\u{unit:04x}").encode_utf16());
-                continue;
-            }
-            _ => {
-                out.push(unit);
-                continue;
-            }
+        // The units that stand for themselves are copied in one run.
+        let plain = units[index..]
+            .iter()
+            .position(|&unit| unit < 0x20 || matches!(unit, 0x22 | 0x5c | 0xd800..=0xdfff))
+            .unwrap_or(units.len() - index);
+        out.extend_from_slice(&units[index..index + plain]);
+        index += plain;
+        let Some(&unit) = units.get(index) else {
+            break;
         };
-        out.extend(escape.encode_utf16());
+        index += 1;
+        match short_escape(unit) {
+            Some(escape) => out.extend(escape.encode_utf16()),
+            None => match units.get(index) {
+                Some(&next)
+                    if (0xd800..=0xdbff).contains(&unit)
+                        && (0xdc00..=0xdfff).contains(&next) =>
+                {
+                    out.extend([unit, next]);
+                    index += 1;
+                }
+                _ => out.extend(format!("\\u{unit:04x}").encode_utf16()),
+            },
+        }
     }
+}
+
+/// The two-character escape of `unit`, if it has one.
+fn short_escape(unit: u16) -> Option<&'static str> {
+    Some(match unit {
+        0x08 => "\\b",
+        0x09 => "\\t",
+        0x0a => "\\n",
+        0x0c => "\\f",
+        0x0d => "\\r",
+        0x22 => "\\\"",
+        0x5c => "\\\\",
+        _ => return None,
+    })
+}
+
+/// `JSON.stringify` of a one-byte string on its own: nothing is looked up,
+/// and the text stays one byte a unit.
+fn quote_one_byte(cx: &mut Cx<'_>, string: StringId) -> Result<Value, Throw> {
+    let length = cx.heap.string_len(string);
+    error::tick_n(cx, length >> 6)?;
+    // An escape takes six bytes at most.
+    let mut out = Vec::new();
+    let escaped = match cx.heap.string(string).repr().view() {
+        UnitSlice::OneByte(bytes) => bytes
+            .iter()
+            .filter(|&&byte| byte < 0x20 || byte == 0x22 || byte == 0x5c)
+            .count(),
+        UnitSlice::TwoByte(_) => unreachable!("a one-byte string"),
+    };
+    let size = length + 2 + 5 * escaped;
+    if size > ops::MAX_STRING_LEN {
+        return Err(error::string_too_long(cx));
+    }
+    error::reserve(cx, &mut out, size, &[Value::string(string)])?;
+    out.push(b'"');
+    let UnitSlice::OneByte(mut rest) = cx.heap.string(string).repr().view() else {
+        unreachable!("a one-byte string");
+    };
+    while !rest.is_empty() {
+        let plain = rest
+            .iter()
+            .position(|&byte| byte < 0x20 || byte == 0x22 || byte == 0x5c)
+            .unwrap_or(rest.len());
+        out.extend_from_slice(&rest[..plain]);
+        rest = &rest[plain..];
+        let Some((&byte, after)) = rest.split_first() else {
+            break;
+        };
+        rest = after;
+        match short_escape(u16::from(byte)) {
+            Some(escape) => out.extend_from_slice(escape.as_bytes()),
+            None => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
+        }
+    }
+    out.push(b'"');
+    Text::OneByte(out).finish(cx)
 }
