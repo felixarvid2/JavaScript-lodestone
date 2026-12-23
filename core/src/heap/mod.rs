@@ -833,6 +833,19 @@ impl Heap {
         }
     }
 
+    /// The elements of an array that stores every index below its length
+    /// (a hole among them is `Value::EMPTY`), for a bulk read; `None` for any
+    /// other object.
+    pub(crate) fn dense_elements(&self, array: ObjectId) -> Option<&[Value]> {
+        let header = self.objects.get(array.0);
+        if header.kind != ObjectKind::Array {
+            return None;
+        }
+        self.values
+            .slice(header.elements())
+            .get(..header.payload as usize)
+    }
+
     /// Stores an element, growing the dense range; indices skipped over become
     /// holes. An array's length follows. There is no sparse fallback here: the
     /// heap cap bounds a far index, and an object goes sparse only through

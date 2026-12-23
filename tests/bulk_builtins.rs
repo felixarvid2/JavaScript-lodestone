@@ -240,3 +240,45 @@ fn array_length_writes() {
         "TypeError|2|TypeError|2|TypeError|RangeError|RangeError|RangeError|RangeError|1|0|1|true",
     );
 }
+
+#[test]
+fn typed_arrays_from_arrays_of_numbers() {
+    check(
+        "var a = [1, 257, -1, 2.7, NaN];
+         [Uint8Array.from(a), new Uint8Array(a), Uint8ClampedArray.from(a),
+          Int16Array.from(a), Float64Array.from(a), Float32Array.from([0.1, -0])]
+           .map(t => t.constructor.name + ':' + t.join()).join(';')",
+        "Uint8Array:1,1,255,2,0;Uint8Array:1,1,255,2,0;Uint8ClampedArray:1,255,0,3,0;\
+         Int16Array:1,257,-1,2,0;Float64Array:1,257,-1,2.7,NaN;\
+         Float32Array:0.10000000149011612,0",
+    );
+    // A hole reads from the prototype, and another value is converted only
+    // after every element has been read.
+    check(
+        "var r = [];
+         Array.prototype[1] = 7;
+         r.push(Uint8Array.from([1, , 3]).join(), new Uint8Array([1, , 3]).join());
+         delete Array.prototype[1];
+         var a = [{ valueOf() { a[1] = 9; return 1; } }, 2];
+         r.push(Uint8Array.from(a).join(), a.join() === '[object Object],9');
+         var b = [1, 2], C = class extends Uint8Array {
+           constructor(n) { super(n); b[0] = 9; }
+         };
+         r.push(C.from(b).join(), C.from(b).constructor === C);
+         try { BigInt64Array.from([1]); } catch (e) { r.push(e.constructor.name); }
+         r.push(Uint8Array.from([1, 2], x => x * 3).join());
+         r.join(';')",
+        "1,7,3;1,7,3;1,2;true;1,2;true;TypeError;3,6",
+    );
+    check(
+        "var proto = Object.getPrototypeOf([].values()), next = proto.next, r = [];
+         proto.next = function () { var s = next.call(this); if (!s.done) s.value++; return s; };
+         r.push(Uint8Array.from([1, 2]).join(), new Uint8Array([1, 2]).join());
+         proto.next = next;
+         var a = [1, 2];
+         a[Symbol.iterator] = function* () { yield 8; };
+         r.push(Uint8Array.from(a).join(), new Uint8Array(a).join());
+         r.join(';')",
+        "2,3;2,3;8;8",
+    );
+}
