@@ -1601,6 +1601,43 @@ impl Heap {
         Ok(true)
     }
 
+    /// Makes every own property non-configurable, and every data property
+    /// non-writable when `frozen`, replaying the shape once instead of once
+    /// for each property. False for a dictionary or with a property yet to
+    /// be made: the caller reflags them one by one.
+    pub(crate) fn restrict_properties(
+        &mut self,
+        object: ObjectId,
+        frozen: bool,
+    ) -> Result<bool, HeapError> {
+        let header = *self.objects.get(object.0);
+        if header.has(flags::DICTIONARY) {
+            return Ok(false);
+        }
+        let mut entries = self.shape_entries(header.shape);
+        let mut changed = false;
+        for (_, flags, _) in &mut entries {
+            if flags.has(PropertyFlags::AUTOINIT) {
+                return Ok(false);
+            }
+            let mut kept = flags.0 & !PropertyFlags::CONFIGURABLE;
+            if frozen && !flags.has(PropertyFlags::ACCESSOR) {
+                kept &= !PropertyFlags::WRITABLE;
+            }
+            changed |= kept != flags.0;
+            flags.0 = kept;
+        }
+        if !changed {
+            return Ok(true);
+        }
+        let prototype = self.prototype_of(object);
+        self.replay_shape(object, prototype, &entries)?;
+        if header.has(flags::USED_AS_PROTOTYPE) {
+            self.invalidate(object);
+        }
+        Ok(true)
+    }
+
     /// Replaces an own property's flags and values, keeping its place in the
     /// key order. A change between data and accessor moves the object to
     /// dictionary mode. `values` are rooted for the call.

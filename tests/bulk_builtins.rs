@@ -423,3 +423,27 @@ fn typed_array_map_while_the_callback_changes_things() {
         "200,144,9,9;1,2;200,255;0;-1,-2;TypeError",
     );
 }
+
+#[test]
+fn freeze_and_seal_reflag_a_plain_object_at_once() {
+    check(
+        "var flags = o => Reflect.ownKeys(o).map(k => {
+           var d = Object.getOwnPropertyDescriptor(o, k);
+           return String(k) + ':' + ('value' in d ? +d.writable : 'a') + +d.enumerable + +d.configurable;
+         }).join(' ');
+         var y = Symbol('y'), make = () => {
+           var o = { a: 1, 2: 'two', get g() { return 3; }, [y]: 4 };
+           Object.defineProperty(o, 'h', { value: 5, writable: true });
+           return o;
+         };
+         var f = Object.freeze(make()), s = Object.seal(make()), r = [flags(f), flags(s)];
+         r.push(Object.isFrozen(f), Object.isSealed(s), Object.isFrozen(s), f.g);
+         f.a = 9; s.a = 9; r.push(f.a, s.a, delete s.a);
+         var proto = { p: 1 }, child = Object.create(proto), read = () => (child.p = 2, child.p);
+         var warm = Object.create(proto); warm.p = 3; Object.freeze(proto);
+         r.push(read(), warm.p, Object.keys(child).length);
+         r.join(';')",
+        "2:010 a:010 g:a10 h:000 Symbol(y):010;2:110 a:110 g:a10 h:100 Symbol(y):110;\
+         true;true;false;3;1;9;false;1;3;0",
+    );
+}

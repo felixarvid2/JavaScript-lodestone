@@ -1921,6 +1921,16 @@ pub(crate) fn set_integrity_level(
     if !prevent_extensions(cx, object)? {
         return Ok(false);
     }
+    // An ordinary object's elements are named properties by now, and the
+    // order its flags change in cannot be seen.
+    if cx.heap.object_kind(object) == ObjectKind::Ordinary
+        && cx
+            .heap
+            .restrict_properties(object, frozen)
+            .map_err(|error| heap_error(cx, error))?
+    {
+        return Ok(true);
+    }
     let mark = cx.heap.roots().mark();
     let result = (|| {
         let keys = own_property_keys(cx, object)?;
