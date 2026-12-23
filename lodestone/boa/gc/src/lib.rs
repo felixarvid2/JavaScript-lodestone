@@ -24,6 +24,13 @@ impl<'a, 'h> Tracer<'a, 'h> {
         Tracer(host)
     }
 
+    /// The number of the marking that runs, or nothing while the owners are
+    /// counted: what a datum leads to without owning it is only named when
+    /// marking.
+    pub fn marking(&self) -> Option<u64> {
+        (!self.0.counts()).then(|| self.0.collection())
+    }
+
     /// The engine's side, for the values `boa_engine` defines.
     pub fn host(&mut self) -> &mut HostTracer<'h> {
         self.0

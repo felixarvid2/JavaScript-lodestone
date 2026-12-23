@@ -21,7 +21,7 @@ use core::cell::Cell;
 use core::mem;
 
 use super::handle::{HandleTable, Rooted};
-use super::object::{Internal, InternalData, InternalTag, ObjectKind};
+use super::object::{Internal, InternalData, InternalTag, ObjectKind, flags};
 use super::{Heap, HeapError};
 use crate::value::{ObjectId, Value};
 
@@ -35,6 +35,10 @@ pub struct TracedData {
     pub(super) trace: TraceFn,
     /// The owners among traced data that this collection has met.
     pub(super) visits: Cell<u32>,
+    /// What the object was made with ([`Heap::host_object_changed`]).
+    prototype: Option<ObjectId>,
+    /// A weak collection, a `WeakRef` or a registry has had the object.
+    held_weakly: Cell<bool>,
 }
 
 impl core::fmt::Debug for TracedData {
@@ -117,6 +121,29 @@ impl HostTracer<'_> {
         self.heap.handles()
     }
 
+    /// Whether script could tell the host object of `rooted` from a new one
+    /// with the same data ([`Heap::host_object_changed`]). `false` for a
+    /// value of another heap.
+    pub fn changed(&self, rooted: &Rooted) -> bool {
+        rooted.belongs_to(self.heap.handles())
+            && rooted
+                .value()
+                .as_object()
+                .is_some_and(|object| self.heap.host_object_changed(object))
+    }
+
+    /// The datum leads to `rooted` without owning it, as a tree of the
+    /// embedder leads to the objects that stand for its nodes. No count
+    /// changes; while marking, the value stays alive with the datum.
+    pub fn reaches(&mut self, rooted: &Rooted) {
+        if let Pass::Mark(stack) = &mut self.pass
+            && rooted.belongs_to(self.heap.handles())
+            && rooted.value().is_heap()
+        {
+            stack.push(rooted.value());
+        }
+    }
+
     /// The datum owns a reference (an `Rc`) to the traced datum of `object`.
     pub fn datum(&mut self, object: ObjectId) {
         match &mut self.pass {
@@ -146,6 +173,8 @@ impl Heap {
             data,
             trace,
             visits: Cell::new(0),
+            prototype,
+            held_weakly: Cell::new(false),
         };
         let object = self.alloc_internal(
             ObjectKind::Builtin,
@@ -158,6 +187,38 @@ impl Heap {
         )?;
         self.traced_hosts.push(object);
         Ok(object)
+    }
+
+    /// Whether script has left something on a traced host object that a new
+    /// object with the same data would lack: a property, a private name,
+    /// another prototype, a bar to extensions, or a place in a weak
+    /// collection. An embedder that makes objects on demand may let the
+    /// others go and make them again.
+    pub fn host_object_changed(&self, object: ObjectId) -> bool {
+        let header = self.header(object);
+        if !header.kind.has_internal() {
+            return false;
+        }
+        let InternalData::Traced(datum) = &self.internal(object).data else {
+            return false;
+        };
+        let shape = self.shape(header.shape);
+        datum.held_weakly.get()
+            || shape.count > 0
+            || shape.is_dictionary()
+            || shape.prototype != datum.prototype
+            || !header.has(flags::EXTENSIBLE)
+            || header.elements().len > 0
+    }
+
+    /// Notes that something will refer to `value` weakly.
+    pub(crate) fn note_held_weakly(&self, value: Value) {
+        if let Some(object) = value.as_object()
+            && self.header(object).kind.has_internal()
+            && let InternalData::Traced(datum) = &self.internal(object).data
+        {
+            datum.held_weakly.set(true);
+        }
     }
 
     /// Pushes the roots among the handles and the traced data: all handles,

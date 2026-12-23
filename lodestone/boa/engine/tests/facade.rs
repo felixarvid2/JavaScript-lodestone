@@ -15,7 +15,7 @@ use boa_engine::{
     Context, JsData, JsNativeError, JsNativeErrorKind, JsResult, JsString, JsValue, NativeFunction,
     Source, js_string,
 };
-use boa_gc::{Finalize, Trace};
+use boa_gc::{Finalize, Gc, Trace, Tracer, WeakGc};
 
 fn eval(context: &mut Context<'_>, source: &str) -> JsValue {
     context
@@ -178,6 +178,83 @@ fn traced_host_data_lives_as_long_as_its_object() {
     context.collect_garbage();
     context.collect_garbage();
     assert!(dropped.get());
+}
+
+/// A tree with objects that stand for its nodes, made on demand: it leads to
+/// those that script changed, and owns none.
+#[derive(Default)]
+struct Tree(RefCell<Vec<WeakGc<Leaf>>>);
+
+#[derive(Trace, Finalize)]
+struct Leaf(RefCell<Option<JsObject>>);
+
+#[derive(Trace, Finalize, JsData)]
+struct LeafData(Gc<Leaf>);
+
+impl Finalize for Tree {}
+impl JsData for Tree {}
+impl Trace for Tree {
+    fn trace(&self, tracer: &mut Tracer<'_, '_>) {
+        if tracer.marking().is_none() {
+            return;
+        }
+        for leaf in self.0.borrow().iter().filter_map(WeakGc::upgrade) {
+            if let Some(object) = &*leaf.0.borrow()
+                && object.is_changed(tracer)
+            {
+                object.reach(tracer);
+            }
+        }
+    }
+
+    fn run_finalizer(&self) {}
+}
+
+#[test]
+fn a_tree_keeps_the_objects_script_has_changed() {
+    let mut context = Context::default();
+    let tree = Tree::default();
+    for name in [
+        "plain", "written", "key", "bent", "sealed", "hidden", "read",
+    ] {
+        let leaf = Gc::new(Leaf(RefCell::new(None)));
+        let object = JsObject::from_proto_and_data(None, LeafData(leaf.clone()));
+        *leaf.0.borrow_mut() = Some(object.clone());
+        tree.0.borrow_mut().push(WeakGc::new(&leaf));
+        context
+            .register_global_property(JsString::from(name), object, Attribute::all())
+            .unwrap();
+    }
+    let tree = JsObject::from_proto_and_data(None, tree);
+    context
+        .register_global_property(js_string!("tree"), tree.clone(), Attribute::all())
+        .unwrap();
+    eval(
+        &mut context,
+        "const map = new WeakMap;
+         written.x = {}; map.set(key, 1); Object.setPrototypeOf(bent, {}); map.has(read);
+         Object.preventExtensions(sealed);
+         class Bare { constructor(o) { return o } }
+         class Hidden extends Bare { #x = 1 }
+         new Hidden(hidden); read.x;
+         plain = written = key = bent = sealed = hidden = read = null",
+    );
+    let alive = |tree: &JsObject| -> Vec<bool> {
+        let tree = tree.downcast_ref::<Tree>().unwrap();
+        let leaves = tree.0.borrow();
+        leaves.iter().map(WeakGc::is_upgradable).collect()
+    };
+    context.collect_garbage();
+    context.collect_garbage();
+    let kept = [false, true, true, true, true, true, false];
+    assert_eq!(alive(&tree), kept);
+    // They go with the tree.
+    let leaves = tree.downcast_ref::<Tree>().unwrap().0.borrow().clone();
+    drop(tree);
+    eval(&mut context, "tree = null");
+    context.collect_garbage();
+    context.collect_garbage();
+    assert!(leaves.iter().all(|leaf| !leaf.is_upgradable()));
 }
 
 #[test]

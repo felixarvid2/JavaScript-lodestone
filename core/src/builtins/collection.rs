@@ -278,10 +278,14 @@ fn is_native(cx: &Cx<'_>, value: Value, native: Native) -> bool {
     })
 }
 
-/// `CanBeHeldWeakly(value)`: an object or a symbol not in the registry.
+/// `CanBeHeldWeakly(value)`: an object or a symbol not in the registry. Asked
+/// before something holds `value` so, which an embedder's object notes.
 fn can_be_held_weakly(cx: &Cx<'_>, value: Value) -> bool {
     match value.kind() {
-        Kind::Object => true,
+        Kind::Object => {
+            cx.heap.note_held_weakly(value);
+            true
+        }
         Kind::Symbol => {
             let symbol = value.as_symbol().unwrap();
             let registered = cx

@@ -271,6 +271,21 @@ impl<T> JsObject<T> {
         }
     }
 
+    /// Whether script left something on this host object that a new one with
+    /// the same data would lack: a property, another prototype, a place in a
+    /// weak collection.
+    pub fn is_changed(&self, tracer: &mut Tracer<'_, '_>) -> bool {
+        self.root().is_some_and(|root| tracer.host().changed(root))
+    }
+
+    /// Keeps the object alive along with the data being traced, which lead to
+    /// it but do not own it.
+    pub fn reach(&self, tracer: &mut Tracer<'_, '_>) {
+        if let Some(root) = self.root() {
+            tracer.host().reaches(root);
+        }
+    }
+
     pub(crate) fn class(&self) -> ObjectClass {
         match &self.repr {
             Repr::Live(live) => live.class,
