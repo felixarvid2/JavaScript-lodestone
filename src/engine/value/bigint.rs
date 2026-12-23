@@ -14,8 +14,8 @@ use super::primitive::is_ecmascript_whitespace;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
-use std::rc::Rc;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{FromPrimitive, One, ToPrimitive, Zero};
@@ -78,7 +78,7 @@ impl std::error::Error for BigIntError {}
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum BigIntRepr {
     Short(i64),
-    Heap(Rc<BigInt>),
+    Heap(Arc<BigInt>),
 }
 
 /// An ECMAScript BigInt using the same short/heap split as `QuickJS`.
@@ -96,7 +96,7 @@ impl JsBigInt {
     pub fn same_representation(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
             (BigIntRepr::Short(left), BigIntRepr::Short(right)) => left == right,
-            (BigIntRepr::Heap(left), BigIntRepr::Heap(right)) => Rc::ptr_eq(left, right),
+            (BigIntRepr::Heap(left), BigIntRepr::Heap(right)) => Arc::ptr_eq(left, right),
             (BigIntRepr::Short(_), BigIntRepr::Heap(_))
             | (BigIntRepr::Heap(_), BigIntRepr::Short(_)) => false,
         }
@@ -700,7 +700,7 @@ impl JsBigInt {
         if let Some(value) = value.to_i64() {
             Self(BigIntRepr::Short(value))
         } else {
-            Self(BigIntRepr::Heap(Rc::new(value)))
+            Self(BigIntRepr::Heap(Arc::new(value)))
         }
     }
 

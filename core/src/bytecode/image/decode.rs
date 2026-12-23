@@ -614,6 +614,9 @@ fn check_operands(image: &ImageUnit) -> Result<(), ImageError> {
             Opcode::NewObject | Opcode::NewObjectLit if insn.imm as usize > unit.code.len() => {
                 return Err(ImageError::Malformed);
             }
+            Opcode::ReserveIndices if insn.imm as usize / 8 > unit.code.len() => {
+                return Err(ImageError::Malformed);
+            }
             _ => {}
         }
         match IcKind::of(insn.op) {

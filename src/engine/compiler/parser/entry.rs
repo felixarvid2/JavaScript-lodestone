@@ -1,6 +1,6 @@
 //! Root compilation and consuming parser completion.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::engine::api::error::Error;
 use crate::engine::code::function::metadata::EvalCallerProfile;
@@ -68,7 +68,7 @@ impl<'source> Parser<'source> {
         source: &'source SourceText,
         filename: JsString,
         context: RootCompileContext,
-        lazy: Option<Rc<LazySource>>,
+        lazy: Option<Arc<LazySource>>,
     ) -> Result<FunctionTree<'source>, Error> {
         Self::parse_root(source.carrier(), Some(source), filename, context, lazy)
     }
@@ -78,7 +78,7 @@ impl<'source> Parser<'source> {
         source_text: Option<&'source SourceText>,
         filename: JsString,
         context: RootCompileContext,
-        lazy: Option<Rc<LazySource>>,
+        lazy: Option<Arc<LazySource>>,
     ) -> Result<FunctionTree<'source>, Error> {
         let mut thorough = false;
         let mut block_functions = BlockFunctions::default();

@@ -1,6 +1,6 @@
 //! Lower resolved IR to verified bytecode and source debug information.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::engine::compiler::lazy;
 use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
@@ -296,13 +296,13 @@ pub(super) fn lower_subtree(
         // The lazy functions of the source share the index.
         let known = lazy.as_ref().and_then(|lazy| lazy.checkpoints.get());
         Some(match known {
-            Some(checkpoints) => locator.with_checkpoints(Rc::clone(checkpoints)),
+            Some(checkpoints) => locator.with_checkpoints(Arc::clone(checkpoints)),
             None => {
                 let index = locator
                     .index()
                     .map_err(|error| Error::internal(error.to_string()))?;
                 if let Some(lazy) = &lazy {
-                    let _ = lazy.checkpoints.set(Rc::clone(index.checkpoints()));
+                    let _ = lazy.checkpoints.set(Arc::clone(index.checkpoints()));
                 }
                 index
             }

@@ -2042,6 +2042,10 @@ pub(super) fn sort(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let comparator = comparator(cx, &site)?;
     let object = this_object(cx, &site)?;
     let length = length_of(cx, object)?;
+    // ECMA-262: one element or none is sorted, and is not read.
+    if length < 2 {
+        return Ok(Value::object(object));
+    }
     let (slots, undefined) = sort_slots(cx, object, length, comparator)?;
     // 23.1.3.30 step 7: `Set` of every sorted index.
     let count = slots.len() as u64;

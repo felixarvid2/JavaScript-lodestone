@@ -16,7 +16,7 @@ use oxide_core::heap::Heap;
 use oxide_core::heap::string::{Latin1, StringRepr, UnitSlice};
 use oxide_core::value::Kind;
 use oxide_core::vm::INTERRUPT_INTERVAL;
-use oxide_core::{NativeCx, Runtime, RuntimeOptions, Throw, Value};
+use oxide_core::{NativeCx, Rooted, Runtime, RuntimeOptions, Throw, Value};
 
 use crate::builtins::promise::{OperationType, Promise};
 use crate::builtins_js::JsFunction;
@@ -52,6 +52,11 @@ pub(crate) struct Watch {
     stop: RefCell<Option<EngineError>>,
 }
 
+/// From how many units on a wide string is kept for the embedder's next use of
+/// it, and how many are.
+const LONG_WIDE: usize = 1024;
+const WIDE_KEPT: usize = 4;
+
 /// What a context and its host functions share.
 pub(crate) struct State {
     data: RefCell<Rc<DataMap>>,
@@ -62,6 +67,9 @@ pub(crate) struct State {
     pub loader: Rc<dyn ModuleLoader>,
     pub(crate) objects: OnceCell<Originals>,
     watch: Rc<Watch>,
+    /// The long wide strings the embedder passed last, and the heap's strings
+    /// of them: one it passes again is not another copy.
+    wide: RefCell<Vec<(Rc<[u16]>, Rooted)>>,
     /// The files of the frames that ran when what a hook hears of happened.
     pub past_stack: RefCell<Option<Vec<Option<String>>>>,
     /// The modules by path, for `import()`.
@@ -202,7 +210,13 @@ impl ContextBuilder {
             stop: RefCell::new(None),
         });
         let host = crate::host::SystemHost::new(Rc::clone(&watch));
-        let mut runtime = Runtime::with_host(RuntimeOptions::default(), Box::new(host))
+        // A page's own builtins and first scripts take more than the default
+        // heap: collecting on the way there frees next to nothing.
+        let options = RuntimeOptions {
+            min_heap: 4 << 20,
+            ..RuntimeOptions::default()
+        };
+        let mut runtime = Runtime::with_host(options, Box::new(host))
             .map_err(|error| JsNativeError::range().with_message(error.to_string()))?;
         quickjs_oxide::engine::api::embedder::install(&mut runtime);
         runtime.set_can_block(self.can_block);
@@ -217,6 +231,7 @@ impl ContextBuilder {
             objects: OnceCell::new(),
             modules: RefCell::default(),
             past_stack: RefCell::default(),
+            wide: RefCell::default(),
             watch,
         });
         crate::host::install(&mut runtime, &state);
@@ -304,8 +319,9 @@ impl RuntimeLimits {
         self.recursion.get()
     }
 
-    /// Stored, like the recursion limit: the engine bounds calls from native
-    /// code into script itself.
+    /// Only stored, not enforced: Boa 0.22's `RuntimeLimits` has no such
+    /// limit, and the engine bounds calls from native code into script by the
+    /// native stack they use, throwing a catchable `RangeError`.
     pub fn set_native_recursion_limit(&self, limit: usize) {
         self.native_recursion.set(limit);
     }
@@ -474,6 +490,9 @@ impl<'a> Context<'a> {
                 Units::Latin1(units) => self
                     .cx()
                     .new_string_repr(StringRepr::OneByte(Latin1::Shared(Rc::clone(units)))),
+                Units::Utf16(units) if units.len() >= LONG_WIDE => {
+                    return self.lower_long_wide(units);
+                }
                 Units::Utf16(units) => self.cx().new_string_units(units),
             },
             JsVariant::BigInt(value) => match self.cx().new_bigint(&value.0) {
@@ -488,6 +507,31 @@ impl<'a> Context<'a> {
         };
         let value = made.map_err(|error| self.heap_error(error))?;
         self.temp(value);
+        Ok(value)
+    }
+
+    #[inline(never)]
+    fn lower_long_wide(&mut self, units: &Rc<[u16]>) -> JsResult<Value> {
+        let state = Rc::clone(&self.state);
+        let mut wide = state.wide.borrow_mut();
+        if let Some(at) = wide.iter().position(|(kept, _)| Rc::ptr_eq(kept, units)) {
+            wide[..=at].rotate_right(1);
+            let value = wide[0].1.value();
+            self.temp(value);
+            return Ok(value);
+        }
+        // Units nobody else holds cannot be passed again.
+        wide.retain(|(kept, _)| Rc::strong_count(kept) > 1);
+        wide.truncate(WIDE_KEPT - 1);
+        let made = self.cx().new_string_units(units);
+        let value = made.map_err(|error| self.heap_error(error))?;
+        self.temp(value);
+        // A string seen once is not worth a root: the embedder that will pass
+        // it again still holds it.
+        if Rc::strong_count(units) > 1 {
+            let root = self.cx().root(value);
+            wide.insert(0, (Rc::clone(units), root));
+        }
         Ok(value)
     }
 
@@ -659,9 +703,23 @@ impl<'a> Context<'a> {
         })
     }
 
+    fn drop_unheld_wide(&self) {
+        self.state
+            .wide
+            .borrow_mut()
+            .retain(|(units, _)| Rc::strong_count(units) > 1);
+    }
+
     /// Runs a full collection.
     pub fn collect_garbage(&mut self) {
+        self.drop_unheld_wide();
         self.cx().run_gc();
+    }
+
+    /// Runs a full collection unless there is little to collect.
+    pub fn collect_garbage_if_worthwhile(&mut self) {
+        self.drop_unheld_wide();
+        self.cx().run_gc_if_worthwhile();
     }
 
     pub fn host_hooks(&self) -> Rc<dyn HostHooks> {

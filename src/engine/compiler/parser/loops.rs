@@ -9,6 +9,7 @@ use crate::engine::compiler::lexer::Punctuator;
 use crate::engine::compiler::lexer::TokenKind;
 use crate::engine::compiler::model::ir::IdentifierAccess;
 use crate::engine::compiler::model::ir::IdentifierReferenceAccess;
+use crate::engine::compiler::model::ir::IrConstant;
 use crate::engine::compiler::model::ir::IrOp;
 use crate::engine::compiler::model::ir::PrivateFieldAccess;
 use crate::engine::compiler::model::ir::SpannedIrOp;
@@ -28,6 +29,8 @@ use crate::engine::compiler::parser::diagnostics::IdentifierContext;
 use crate::engine::compiler::parser::diagnostics::source_offset;
 use crate::engine::compiler::relocation::relocate_ir_fragment;
 use crate::engine::compiler::stack_guard::ParserStackFrame;
+use crate::engine::value::JsString;
+use crate::engine::value::PrimitiveValue as Value;
 
 impl<'source> Parser<'source> {
     pub(in crate::engine::compiler) fn parse_while_statement(
@@ -351,6 +354,12 @@ impl<'source> Parser<'source> {
                     .var_initializer
                     .as_ref()
                     .ok_or_else(|| Error::internal("for-in var initializer lost its binding"))?;
+                // NamedEvaluation, as for any `var` initializer.
+                if let Some(definition) = self.take_anonymous_function_definition() {
+                    let name = JsString::try_from_utf8(self.names.name(initializer.name))?;
+                    let name = self.add_constant(IrConstant::Primitive(Value::String(name)))?;
+                    self.emit_anonymous_set_name(definition, Instruction::SetName(name))?;
+                }
                 self.emit_identifier_inherited(
                     initializer.name,
                     initializer.span,

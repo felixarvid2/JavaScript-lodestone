@@ -11,7 +11,7 @@ use crate::engine::value::{JsString, JsStringError, decode_quickjs_utf8};
 use std::collections::TryReserveError;
 use std::iter::FusedIterator;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const HIGH_SURROGATE_START: u16 = 0xd800;
 const LOW_SURROGATE_END: u16 = 0xdfff;
@@ -57,8 +57,8 @@ impl SurrogateMarker {
 pub struct SourceText {
     /// Present only when carrier substitution made `carrier.as_bytes()` differ
     /// from the original input.
-    raw: Option<Rc<[u8]>>,
-    carrier: Rc<str>,
+    raw: Option<Arc<[u8]>>,
+    carrier: Arc<str>,
     surrogates: Box<[SurrogateMarker]>,
     invalid_bytes: Box<[u32]>,
 }
@@ -277,10 +277,10 @@ impl SourceText {
 
     /// [`Self::raw_bytes`], shared.
     #[must_use]
-    pub fn shared_raw_bytes(&self) -> Rc<[u8]> {
+    pub fn shared_raw_bytes(&self) -> Arc<[u8]> {
         match &self.raw {
-            Some(raw) => Rc::clone(raw),
-            None => Rc::clone(&self.carrier).into(),
+            Some(raw) => Arc::clone(raw),
+            None => Arc::clone(&self.carrier).into(),
         }
     }
 

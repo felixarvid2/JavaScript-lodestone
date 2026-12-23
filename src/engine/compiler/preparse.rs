@@ -15,7 +15,7 @@
 //! The answers for the functions inside are kept in the [`Bodies`]
 //! table, so no function is walked once per level of nesting.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use oxide_core::FxHashMap;
 
@@ -41,7 +41,7 @@ pub(super) struct Body {
 
 /// The answers by the place where the function's parameters start: `None`
 /// for a function to compile at once.
-pub(super) type Bodies = FxHashMap<u32, Option<Rc<Body>>>;
+pub(super) type Bodies = FxHashMap<u32, Option<Arc<Body>>>;
 
 /// The walk gave up.
 struct GiveUp;
@@ -267,7 +267,7 @@ pub(super) fn walk<'s>(
     start: Position,
     context: LexContext,
     head: Head<'s>,
-) -> Option<Rc<Body>> {
+) -> Option<Arc<Body>> {
     let at = u32::try_from(start.byte_offset).ok()?;
     if let Some(known) = bodies.get(&at) {
         return known.clone();
@@ -629,7 +629,7 @@ impl<'s> Preparser<'s, '_> {
         let end = self.token.span.start;
         let lazy = has_body && !self.function.eager;
         let body = lazy.then(|| {
-            Rc::new(Body {
+            Arc::new(Body {
                 end,
                 free: self.lists.names[scope.names..]
                     .iter()

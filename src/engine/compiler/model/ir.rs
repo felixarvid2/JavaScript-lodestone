@@ -6,7 +6,7 @@ use crate::engine::code::bytecode::Instruction;
 use crate::engine::compiler::names::NameId;
 use crate::engine::value::{JsString, PrimitiveValue as Value};
 use crate::source::SourceOffset;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub(in crate::engine::compiler) type FunctionId = usize;
 
@@ -20,7 +20,7 @@ pub(in crate::engine::compiler) enum IrConstant {
     /// compile-once payload behind one verified constant index.
     RegExp {
         pattern: JsString,
-        program: Rc<oxide_regexp::CompiledRegExp>,
+        program: Arc<oxide_regexp::CompiledRegExp>,
     },
     /// Runtime-independent template-site payload. Publication materializes
     /// the two frozen realm-local Arrays once and replaces this structural

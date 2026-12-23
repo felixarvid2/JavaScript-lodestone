@@ -62,6 +62,10 @@ pub enum Store {
     Shared(Arc<SharedBytes>),
     /// An immutable asset. The heap switches this buffer to `Owned` on write.
     Static(&'static [u8]),
+    /// An immutable `ArrayBuffer`'s bytes, which nothing writes or takes.
+    /// A variant of its own, so that the inline element writes, which take
+    /// only `Owned` bytes, need no further test.
+    Immutable(Vec<u8>),
 }
 
 /// An `ArrayBuffer` or `SharedArrayBuffer` record.
@@ -108,9 +112,13 @@ impl Buffer {
         matches!(self.store, Store::Shared(_))
     }
 
+    pub fn is_immutable(&self) -> bool {
+        matches!(self.store, Store::Immutable(_))
+    }
+
     pub fn len(&self) -> usize {
         match &self.store {
-            Store::Owned(bytes) => bytes.len(),
+            Store::Owned(bytes) | Store::Immutable(bytes) => bytes.len(),
             Store::Shared(shared) => shared.len(),
             Store::Static(bytes) => bytes.len(),
         }
@@ -122,7 +130,7 @@ impl Buffer {
 
     pub fn owned_bytes(&self) -> usize {
         match &self.store {
-            Store::Owned(bytes) => bytes.capacity(),
+            Store::Owned(bytes) | Store::Immutable(bytes) => bytes.capacity(),
             Store::Shared(shared) => Self::shared_bytes(shared.capacity()),
             Store::Static(_) => 0,
         }
@@ -135,7 +143,9 @@ impl Buffer {
             return;
         }
         match &self.store {
-            Store::Owned(bytes) => out.copy_from_slice(&bytes[offset..offset + out.len()]),
+            Store::Owned(bytes) | Store::Immutable(bytes) => {
+                out.copy_from_slice(&bytes[offset..offset + out.len()]);
+            }
             Store::Static(bytes) => out.copy_from_slice(&bytes[offset..offset + out.len()]),
             Store::Shared(shared) => {
                 for (index, byte) in out.iter_mut().enumerate() {
@@ -158,7 +168,7 @@ impl Buffer {
         }
         match &mut self.store {
             Store::Owned(bytes) => bytes[offset..offset + data.len()].copy_from_slice(data),
-            Store::Static(_) => unreachable!("writable buffer required"),
+            Store::Static(_) | Store::Immutable(_) => unreachable!("writable buffer required"),
             Store::Shared(shared) => {
                 for (index, byte) in data.iter().enumerate() {
                     shared.byte(offset + index).store(*byte, Ordering::Relaxed);
@@ -175,7 +185,7 @@ impl Buffer {
         }
         match &mut self.store {
             Store::Owned(bytes) => bytes.copy_within(from..from + len, to),
-            Store::Static(_) => unreachable!("writable buffer required"),
+            Store::Static(_) | Store::Immutable(_) => unreachable!("writable buffer required"),
             Store::Shared(_) => {
                 let mut temporary = vec![0; len];
                 self.read(from, &mut temporary);
@@ -187,7 +197,7 @@ impl Buffer {
     /// Contiguous bytes, including static data (`None` for a shared buffer).
     pub fn owned_slice(&self) -> Option<&[u8]> {
         match &self.store {
-            Store::Owned(bytes) => Some(bytes),
+            Store::Owned(bytes) | Store::Immutable(bytes) => Some(bytes),
             Store::Static(bytes) => Some(bytes),
             Store::Shared(_) => None,
         }
@@ -196,7 +206,7 @@ impl Buffer {
     pub fn owned_slice_mut(&mut self) -> Option<&mut Vec<u8>> {
         match &mut self.store {
             Store::Owned(bytes) => Some(bytes),
-            Store::Shared(_) | Store::Static(_) => None,
+            Store::Shared(_) | Store::Static(_) | Store::Immutable(_) => None,
         }
     }
 
@@ -333,5 +343,23 @@ impl super::Heap {
             },
             keep,
         )
+    }
+
+    /// Admits `extra` bytes that are freed again before the operation ends:
+    /// they count against the cap, but are no garbage a collection could
+    /// free, so the trigger does not see them.
+    pub(crate) fn admit(
+        &mut self,
+        extra: usize,
+        keep: &[crate::value::Value],
+    ) -> Result<(), super::HeapError> {
+        if !self.gc.always_slow() {
+            return Ok(());
+        }
+        let need = super::Need {
+            extra,
+            ..Default::default()
+        };
+        self.safepoint_slow(&need, keep, 0)
     }
 }

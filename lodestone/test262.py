@@ -40,8 +40,14 @@ def url(path):
 
 @functools.lru_cache(maxsize=32)
 def fixtures(directory):
-    return {url(p.relative_to(ROOT)): contents(p.read_bytes())
-            for p in (ROOT / directory).glob("*_FIXTURE*")}
+    files = {p: p.read_bytes() for p in (ROOT / directory).glob("*_FIXTURE*")}
+    # A fixture may import a test beside it.
+    for data in list(files.values()):
+        for name in re.findall(rb"from '\./([\w.-]+\.js)'", data):
+            sibling = ROOT / directory / name.decode()
+            if sibling.is_file():
+                files.setdefault(sibling, sibling.read_bytes())
+    return {url(p.relative_to(ROOT)): contents(data) for p, data in files.items()}
 
 
 def contents(data):

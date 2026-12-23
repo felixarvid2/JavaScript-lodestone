@@ -464,7 +464,7 @@ impl Heap {
                 format_args!("{kind:?} shape root of prototype {prototype}"),
             );
         }
-        if let Some((_, shape)) = self.last_root {
+        for (_, shape) in self.last_roots.iter().flatten() {
             record(
                 &self.shapes,
                 "shape",

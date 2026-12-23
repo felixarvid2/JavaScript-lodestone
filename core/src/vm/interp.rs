@@ -374,17 +374,22 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
         }
         Opcode::NewRegExp => (insn.a, regexp::new_regexp(cx, frame.bytecode, insn.imm)?),
         Opcode::NewArrayK => (insn.a, new_array_constants(cx, frame.bytecode, insn)?),
-        Opcode::NewObjectLit => (insn.a, new_object_literal(cx, unit, insn)?),
         Opcode::InitField => {
             let object = reg(cx, insn.a);
             let value = reg(cx, insn.b);
             let id = object.as_object().expect("a literal object");
-            let slot = u32::from(insn.c);
-            if cx.heap.shape(cx.heap.shape_of(id)).width > slot {
-                cx.heap.set_slot(id, slot, value);
+            property::define(cx, id, insn.key(), value)?;
+            (insn.a, object)
+        }
+        Opcode::ReserveIndices => {
+            let object = reg(cx, insn.a);
+            let id = object.as_object().expect("a literal object");
+            if insn.c == 0 {
+                cx.heap.reserve_elements(id, insn.imm)
             } else {
-                property::define(cx, id, insn.key(), value)?;
+                cx.heap.reserve_sparse(id, insn.imm as usize)
             }
+            .map_err(|error| error::heap_error(cx, error))?;
             (insn.a, object)
         }
         Opcode::FinishObjectLit => {
@@ -1065,7 +1070,12 @@ pub(super) fn call_from_rust(
                 return Err(error::stack_overflow(cx));
             }
             let result = match enter(cx, &unit, frame) {
-                Ok(()) => run(cx),
+                Ok(()) => {
+                    // A stub replaces itself on its first instruction:
+                    // only the loop may hold the unit it runs.
+                    drop(unit);
+                    run(cx)
+                }
                 Err(throw) => entry_failed(cx, &unit, throw, false),
             };
             cx.heap.vm.leave_native();
@@ -1240,6 +1250,8 @@ pub(super) fn construct_from_rust(
             }
             let result = enter(cx, &unit, frame).and_then(|()| {
                 write_new_target(cx, base, &unit, new_target);
+                // As in `call_from_rust`.
+                drop(unit);
                 run(cx)
             });
             cx.heap.vm.leave_native();
@@ -1443,6 +1455,19 @@ fn closure_function(
 ) -> Result<ObjectId, Throw> {
     let (prototype, cache) = closure_kind(child_unit);
     let function_prototype = cx.realm.intrinsic(prototype);
+    let constructor = if child_unit.has(flags::CONSTRUCTOR) {
+        crate::heap::object::flags::CONSTRUCTOR
+    } else {
+        0
+    };
+    if let Some(function) = cx
+        .heap
+        .alloc_shaped_closure(function_prototype, cache, scope, child, constructor)
+        .map_err(|error| error::heap_error(cx, error))?
+    {
+        cx.heap.roots().push(Value::object(function));
+        return Ok(function);
+    }
     let function = cx
         .heap
         .alloc_closure(Some(function_prototype), scope, child)
@@ -1452,31 +1477,49 @@ fn closure_function(
         cx.heap
             .set_object_flag(function, crate::heap::object::flags::CONSTRUCTOR);
     }
-    match cx.heap.pending_closure_shapes[cache] {
-        Some(shape) if cx.heap.prototype_of_shape(shape) == Some(function_prototype) => {
-            cx.heap.apply_pending_shape(function, shape);
-        }
-        _ => {
-            let names = cx.realm.names;
-            let data = PropertyFlags::data(false, false, true);
-            let mut entries = vec![
-                (Names::key(names.length), data),
-                (Names::key(names.name), data),
-            ];
-            if child_unit.has(flags::PROTOTYPE) {
-                entries.push((
-                    Names::key(names.prototype),
-                    PropertyFlags::data(true, false, false),
-                ));
-            }
-            let shape = cx
-                .heap
-                .pending_closure_shape(function, &entries)
-                .map_err(|error| error::heap_error(cx, error))?;
-            cx.heap.pending_closure_shapes[cache] = Some(shape);
-        }
+    let names = cx.realm.names;
+    let data = PropertyFlags::data(false, false, true);
+    let mut entries = vec![
+        (Names::key(names.length), data),
+        (Names::key(names.name), data),
+    ];
+    if child_unit.has(flags::PROTOTYPE) {
+        entries.push((
+            Names::key(names.prototype),
+            PropertyFlags::data(true, false, false),
+        ));
     }
+    let shape = cx
+        .heap
+        .pending_closure_shape(function, &entries)
+        .map_err(|error| error::heap_error(cx, error))?;
+    cx.heap.pending_closure_shapes[cache] = Some(shape);
     Ok(function)
+}
+
+/// Another closure, over nothing, of the bytecode `function` is one of. It
+/// is the caller's to root.
+pub(crate) fn closure_again(cx: &mut Cx<'_>, function: ObjectId) -> Result<ObjectId, Throw> {
+    let bytecode = cx
+        .heap
+        .function_bytecode(function)
+        .expect("a bytecode function");
+    let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(Value::object(function));
+    let closure = closure_function(cx, bytecode, &unit, None);
+    cx.heap.roots().truncate(mark);
+    closure
+}
+
+/// The `length` and `name` a pending closure will have.
+pub(crate) fn pending_length_and_name(cx: &Cx<'_>, function: ObjectId) -> Option<[Value; 2]> {
+    if !cx.heap.is_pending_closure(function) {
+        return None;
+    }
+    let unit = cx.unit(cx.heap.bytecode_unit(cx.heap.function_bytecode(function)?));
+    let name = unit.name_atom.unwrap_or(cx.realm.names.empty);
+    Some([Value::int32(i32::from(unit.length)), Value::string(name)])
 }
 
 /// Gives a pending closure the values of its `length`, `name` and
@@ -3264,6 +3307,17 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         continue 'dispatch;
                     }
 
+                    Opcode::InitField => {
+                        let next = init_fields(cx.heap, base, code, pc - 1);
+                        regs = window!();
+                        if next >= pc {
+                            pc = next;
+                            continue 'dispatch;
+                        }
+                        let frame = current_frame!();
+                        rare_at(cx, &frame, unit, *insn, pc)
+                    }
+
                     // ---- rare forms, out of line ----
                     Opcode::DefineGetter
                     | Opcode::DefineSetter
@@ -3275,8 +3329,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::LoadNewTarget
                     | Opcode::NewRegExp
                     | Opcode::NewArrayK
-                    | Opcode::NewObjectLit
-                    | Opcode::InitField
                     | Opcode::FinishObjectLit
                     | Opcode::ForInStart
                     | Opcode::AppendSpread
@@ -3297,6 +3349,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::HasBinding
                     | Opcode::DeleteBinding
                     | Opcode::NewVarObject
+                    | Opcode::ReserveIndices
                     | Opcode::DefineVar
                     | Opcode::ThrowRedeclaration
                     | Opcode::ToTemplateString
@@ -3370,17 +3423,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
 
                     // ---- allocation ----
-                    Opcode::NewObject => {
-                        let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
-                        let slots = if insn.imm == 0 {
-                            MIN_OPEN_SLOTS
-                        } else {
-                            insn.imm
-                        };
-                        let object =
-                            cx.heap
-                                .alloc_object(ObjectKind::Ordinary, Some(prototype), slots);
-                        write!('dispatch, insn.a, object.map(Value::object).map_err(|error| error::heap_error(cx, error)))
+                    Opcode::NewObject | Opcode::NewObjectLit => {
+                        write!('dispatch, insn.a, new_object(cx, unit, *insn))
                     }
                     Opcode::NewArray => write!('dispatch, insn.a, new_array(cx, base, *insn)),
                     Opcode::MakeClosure => {
@@ -3659,21 +3703,59 @@ fn new_array_constants(cx: &mut Cx<'_>, bytecode: BytecodeId, insn: Insn) -> Res
     Ok(Value::object(array))
 }
 
-fn new_object_literal(cx: &mut Cx<'_>, unit: &CodeUnit, insn: Insn) -> Result<Value, Throw> {
-    let count = insn.imm;
+/// `NewObject` and `NewObjectLit`: the second gives the object the shape its
+/// literal had the last time, whose slots [`init_fields`] then fills.
+#[inline(never)]
+fn new_object(cx: &mut Cx<'_>, unit: &CodeUnit, insn: Insn) -> Result<Value, Throw> {
     let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+    let slots = if insn.imm == 0 {
+        MIN_OPEN_SLOTS
+    } else {
+        insn.imm
+    };
     let object = cx
         .heap
-        .alloc_object(ObjectKind::Ordinary, Some(prototype), count)
+        .alloc_object(ObjectKind::Ordinary, Some(prototype), slots)
         .map_err(|error| error::heap_error(cx, error))?;
-    // Allocation may collect and clear the weak shape. Read it afterwards.
-    let site = unit.active_ic_base() + insn.c as usize;
-    let entry = cx.heap.ics.entry(site);
-    if insn.c != FIELD_NO_SITE && entry.is_filled() {
-        cx.heap.objects.get_mut(object.0).shape = ShapeId(entry.w0);
-        cx.heap.ics.count_hit(IcKind::Literal);
+    if insn.op == Opcode::NewObjectLit && insn.c != FIELD_NO_SITE {
+        // Allocation may collect and clear the weak shape. Read it afterwards.
+        let entry = cx.heap.ics.entry(unit.active_ic_base() + insn.c as usize);
+        if entry.is_filled() {
+            cx.heap.objects.get_mut(object.0).shape = ShapeId(entry.w0);
+            cx.heap.ics.count_hit(IcKind::Literal);
+        }
     }
     Ok(Value::object(object))
+}
+
+/// The run of `InitField`s at `at` on an object that has its literal's shape
+/// already, with the `FinishObjectLit` that would publish that same shape.
+/// Returns the pc after what it did: `at` when the first field is still to be
+/// added.
+#[inline(never)]
+fn init_fields(heap: &mut Heap, base: usize, code: &[Insn], mut at: usize) -> usize {
+    let start = at;
+    let register = code[at].a;
+    let object = heap.vm.registers[base + register as usize]
+        .as_object()
+        .expect("a literal object");
+    let header = heap.objects.get(object.0);
+    let width = heap.shapes.get(header.shape.0).width;
+    let slots = header.slots();
+    while let Some(insn) = code.get(at)
+        && insn.a == register
+    {
+        match insn.op {
+            Opcode::InitField if u32::from(insn.c) < width => {
+                let value = heap.vm.registers[base + insn.b as usize];
+                heap.values.set(slots, u32::from(insn.c), value);
+            }
+            Opcode::FinishObjectLit if at > start => {}
+            _ => break,
+        }
+        at += 1;
+    }
+    at
 }
 
 /// How two numbers compare, as one of the [`LESS`], [`EQUAL`], [`GREATER`]
@@ -3953,6 +4035,26 @@ enum Returned {
 #[cold]
 #[inline(never)]
 fn enter_compiled(cx: &mut Cx<'_>, frame: &Frame, stub: &CodeUnit) -> Result<Returned, Throw> {
+    // Nothing names a dynamic stub once its function's record and the frame
+    // have switched, but the loop still runs it until this returns, and
+    // entering the compiled unit can allocate (an interrupt's error).
+    let pins = cx.heap.code.pin_mark();
+    if frame.unit.is_dynamic() {
+        cx.heap
+            .code
+            .pin(frame.unit)
+            .map_err(|err| error::heap_error(cx, err))?;
+    }
+    let result = enter_compiled_pinned(cx, frame, stub);
+    cx.heap.code.unpin(pins);
+    result
+}
+
+fn enter_compiled_pinned(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    stub: &CodeUnit,
+) -> Result<Returned, Throw> {
     let (base, argc) = (frame.base as usize, frame.argc as usize);
     super::compile::compile_stub(cx, frame.bytecode, stub, frame.unit.is_dynamic())?;
     let id = cx.heap.bytecode_unit(frame.bytecode);

@@ -514,6 +514,9 @@ opcodes! {
     InitField: ABKey,
     /// Publishes the completed shape at the NewObjectLit instruction `imm`.
     FinishObjectLit: AInt,
+    /// Makes room in the new object `a` for the index keys of its literal:
+    /// `imm` elements, or `imm` named properties when `c` is 1.
+    ReserveIndices: ACount,
     /// `a` = whether object environment `b` has a binding for key `imm`;
     /// `c` 1 for a `with` environment, which consults `Symbol.unscopables`.
     HasBinding: ABKey,

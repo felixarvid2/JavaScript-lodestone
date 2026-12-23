@@ -664,6 +664,26 @@ fn cmp_mag(a: &[u64], b: &[u64]) -> Ordering {
         .then_with(|| a.iter().rev().cmp(b.iter().rev()))
 }
 
+/// The most limbs of an operand of [`short_sum`] and [`short_product`]: far
+/// below every size limit, so neither can fail.
+pub(crate) const SHORT: usize = 32;
+
+/// `a + b` of short operands, each a sign and its limbs.
+pub(crate) fn short_sum(a: (bool, &[u64]), b: (bool, &[u64])) -> (bool, Vec<u64>) {
+    if a.0 == b.0 {
+        (a.0, add_mag(a.1, b.1))
+    } else if cmp_mag(a.1, b.1) == Ordering::Less {
+        (b.0, sub_mag(b.1, a.1))
+    } else {
+        (a.0, sub_mag(a.1, b.1))
+    }
+}
+
+/// `a * b` of short operands.
+pub(crate) fn short_product(a: (bool, &[u64]), b: (bool, &[u64])) -> (bool, Vec<u64>) {
+    (a.0 != b.0, mul_mag(a.1, b.1))
+}
+
 fn add_mag(a: &[u64], b: &[u64]) -> Vec<u64> {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let mut out = Vec::with_capacity(long.len() + 1);

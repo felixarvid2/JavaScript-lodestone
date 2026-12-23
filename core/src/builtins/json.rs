@@ -15,9 +15,10 @@ use crate::ErrorKind;
 use crate::PropertyKey;
 use crate::heap::HeapError;
 use crate::heap::object::{InternalTag, ObjectKind};
+use crate::heap::string::UnitSlice;
 use crate::runtime::{Intrinsic, Names};
 use crate::shape::PropertyFlags;
-use crate::value::{Kind, ObjectId, Value};
+use crate::value::{Kind, ObjectId, StringId, Value};
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
 use crate::vm::{Cx, Throw, error, number, ops, property};
@@ -259,13 +260,15 @@ impl Parser<'_> {
         }
         // QuickJS's budget runs out at a value nested this deep, a leaf
         // included (an empty innermost container is one value shallower).
+        // Running out is not a fault of the text: every stack overflow's
+        // error, not QuickJS's `SyntaxError`.
         if depth > MAX_DEPTH {
-            return self.syntax("stack overflow");
+            return Err(Failure::Throw(error::stack_overflow(cx)));
         }
         let value = match unit {
             0x7b | 0x5b => {
                 if !cx.heap.vm.enter_native() {
-                    return self.syntax("stack overflow");
+                    return Err(Failure::Throw(error::stack_overflow(cx)));
                 }
                 let result = if unit == 0x7b {
                     self.object(cx, depth)
@@ -947,15 +950,21 @@ pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     }
     let space = site.arg(cx, 2);
     serializer.gap = gap(cx, space)?;
-    let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
-    let wrapper = cx
-        .heap
-        .alloc_object(ObjectKind::Ordinary, Some(prototype), 1)
-        .map_err(|error| error::heap_error(cx, error))?;
-    cx.heap.roots().push(Value::object(wrapper));
     let empty = Names::key(cx.realm.names.empty);
-    internal::create_data_property(cx, wrapper, empty, value)?;
-    if !serializer.property(cx, wrapper, empty)? {
+    // Only a replacer sees the object that holds the value.
+    let holder = if serializer.replacer.is_some() {
+        let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+        let wrapper = cx
+            .heap
+            .alloc_object(ObjectKind::Ordinary, Some(prototype), 1)
+            .map_err(|error| error::heap_error(cx, error))?;
+        cx.heap.roots().push(Value::object(wrapper));
+        internal::create_data_property(cx, wrapper, empty, value)?;
+        Value::object(wrapper)
+    } else {
+        Value::UNDEFINED
+    };
+    if !serializer.property(cx, holder, empty, value)? {
         return Ok(Value::UNDEFINED);
     }
     serializer.room(cx, 0)?;
@@ -1059,6 +1068,28 @@ impl Serializer {
         Ok(())
     }
 
+    /// [`Serializer::quote`] of a string; a short one-byte one with nothing
+    /// to escape is copied as it is.
+    fn quote_string(&mut self, cx: &mut Cx<'_>, string: StringId) -> Result<(), Throw> {
+        const SHORT: usize = 256;
+        let length = cx.heap.string_len(string);
+        if length <= SHORT {
+            self.room(cx, length + 2)?;
+            if let UnitSlice::OneByte(bytes) = cx.heap.string(string).repr().view()
+                && !bytes
+                    .iter()
+                    .any(|&byte| byte < 0x20 || byte == 0x22 || byte == 0x5c)
+            {
+                self.out.push(0x22);
+                self.out.extend(bytes.iter().map(|&byte| u16::from(byte)));
+                self.out.push(0x22);
+                return Ok(());
+            }
+        }
+        let units = ops::try_units(cx, string)?;
+        self.quote(cx, &units)
+    }
+
     fn text(&mut self, text: &str) {
         self.out.extend(text.encode_utf16());
     }
@@ -1069,11 +1100,12 @@ impl Serializer {
     fn property(
         &mut self,
         cx: &mut Cx<'_>,
-        holder: ObjectId,
+        holder: Value,
         key: PropertyKey,
+        value: Value,
     ) -> Result<bool, Throw> {
         let mark = cx.heap.roots().mark();
-        let result = self.serialize(cx, holder, key, mark);
+        let result = self.serialize(cx, holder, key, value, mark);
         cx.heap.roots().truncate(mark);
         self.stack.clear();
         result
@@ -1082,12 +1114,13 @@ impl Serializer {
     fn serialize(
         &mut self,
         cx: &mut Cx<'_>,
-        holder: ObjectId,
+        holder: Value,
         key: PropertyKey,
+        value: Value,
         mark: crate::RootMark,
     ) -> Result<bool, Throw> {
         let mut levels: Vec<Level> = Vec::new();
-        match self.prepare(cx, holder, key)? {
+        match self.prepare(cx, holder, key, value)? {
             Prepared::Done(serialized) => return Ok(serialized),
             Prepared::Container(object, is_array) => {
                 levels.push(self.open(cx, object, is_array, mark)?);
@@ -1126,15 +1159,16 @@ impl Serializer {
             self.separator();
             if is_object {
                 let name = super::object::key_string(cx, member)?;
-                let units = ops::try_units(cx, name.as_string().unwrap())?;
-                self.quote(cx, &units)?;
+                self.quote_string(cx, name.as_string().unwrap())?;
                 self.out.push(0x3a);
                 if !self.gap.is_empty() {
                     self.out.push(0x20);
                 }
             }
             let child_mark = cx.heap.roots().mark();
-            match self.prepare(cx, object, member)? {
+            let holder = Value::object(object);
+            let value = internal::get(cx, object, member, holder)?;
+            match self.prepare(cx, holder, member, value)? {
                 Prepared::Done(serialized) => {
                     cx.heap.roots().truncate(child_mark);
                     let level = levels.last_mut().expect("a level");
@@ -1169,10 +1203,10 @@ impl Serializer {
     fn prepare(
         &mut self,
         cx: &mut Cx<'_>,
-        holder: ObjectId,
+        holder: Value,
         key: PropertyKey,
+        mut value: Value,
     ) -> Result<Prepared, Throw> {
-        let mut value = internal::get(cx, holder, key, Value::object(holder))?;
         cx.heap.roots().push(value);
         if matches!(value.kind(), Kind::Object | Kind::BigInt) {
             let to_json = Names::key(cx.realm.names.to_json);
@@ -1187,7 +1221,7 @@ impl Serializer {
         if let Some(replacer) = self.replacer {
             let name = super::object::key_string(cx, key)?;
             cx.heap.roots().push(name);
-            value = crate::vm::call(cx, replacer, Value::object(holder), &[name, value])?;
+            value = crate::vm::call(cx, replacer, holder, &[name, value])?;
             cx.heap.roots().push(value);
         }
         if let Some(object) = value.as_object() {
@@ -1221,12 +1255,13 @@ impl Serializer {
                 "false"
             }),
             Kind::String => {
-                let units = ops::try_units(cx, value.as_string().unwrap())?;
-                self.quote(cx, &units)?;
+                self.quote_string(cx, value.as_string().unwrap())?;
             }
             Kind::Int32 | Kind::Number => {
                 let number = value.as_f64().unwrap();
-                if number.is_finite() {
+                if let Some(digit) = value.as_int32().filter(|n| (0..10).contains(n)) {
+                    self.out.push(0x30 + digit as u16);
+                } else if number.is_finite() {
                     let text = number::to_string(number);
                     self.text(&text);
                 } else {

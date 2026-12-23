@@ -1,0 +1,19 @@
+var [1,2,4] get a,get b,get c
+array [1,5,[3,4]] 
+rest [1,2,{"0":4,"c":3}] get a,get b,keys,desc 0,get 0,desc c,get c
+nested rest [1,{"r":2},{"s":3}] 
+only rest {"a":1,"b":2} 
+computed [1,2,1,{"c":3}] get a,get b,keys,desc c,get c
+brackets [2,"b",{"d":6}] 
+quoted ["s",1,{"2":2}] 
+assign [1,{"b":2}] 
+members {"x":1,"rest":{"b":2}} 
+computed members {"x":1,"rest":{"b":2},"y":1,"z":2,"more":{"c":3}} 
+parameters [1,{"c":2},3,[4,5]] 
+with [{"r":{"c":2},"a":7},null,1,null] 
+eval [2,3] 
+symbol [2,true,[]] 
+null "TypeError" 
+global [1,{"h":2},1,true] 
+for-of [1,{"j":2}] 
+catch [1,{"n":2}] 

@@ -422,6 +422,16 @@ pub fn regexp_canonicalize_range_pairs(ranges: &[(u32, u32)], unicode: bool) -> 
             .map(|(start, end)| (*start, end.saturating_add(1)))
             .collect(),
     );
+    if ranges.last().is_none_or(|&(_, end)| end <= 0x80) {
+        // An ASCII class: at most 128 code points, none of which needs the
+        // mask of the others.
+        let points = ranges.iter().flat_map(|&(start, end)| start..end);
+        let mapped = points.map(|point| regexp_canonicalize(point, unicode));
+        return normalize_half_open_ranges(mapped.map(|point| (point, point + 1)).collect())
+            .into_iter()
+            .map(|(start, end)| (start, end - 1))
+            .collect();
+    }
     let mask = regexp_case_change_mask(unicode);
     let affected = intersect_half_open_ranges(&ranges, &mask);
     let unaffected = subtract_half_open_ranges(&ranges, &mask);
@@ -726,6 +736,24 @@ mod tests {
         assert_eq!(regexp_canonicalize(0xfb06, true), 0xfb05);
         assert_eq!(regexp_canonicalize(0x1fd3, true), 0x0390);
         assert_eq!(regexp_canonicalize(0x1fe3, true), 0x03b0);
+    }
+
+    /// An ASCII class takes a path of its own; one code point more takes the
+    /// general one.
+    #[test]
+    fn ascii_ranges_canonicalize_like_the_others() {
+        for unicode in [false, true] {
+            for start in 0..0x80 {
+                for end in start..0x80 {
+                    let mut general =
+                        regexp_canonicalize_range_pairs(&[(start, end), (0x4e00, 0x4e00)], unicode);
+                    assert_eq!(general.pop(), Some((0x4e00, 0x4e00)));
+                    let ascii = regexp_canonicalize_range_pairs(&[(start, end)], unicode);
+                    assert_eq!(ascii, general, "{start:x}-{end:x} {unicode}");
+                }
+            }
+            assert!(regexp_canonicalize_range_pairs(&[], unicode).is_empty());
+        }
     }
 
     #[test]

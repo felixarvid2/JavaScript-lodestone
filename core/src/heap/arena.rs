@@ -132,12 +132,16 @@ impl<T: Record> Arena<T> {
     pub fn alloc(&mut self, value: T, room: &mut Room) -> u32 {
         *self.extra.get_mut() += value.extra_bytes();
         self.live_count += 1;
-        if self.free_count != 0 {
-            let index = self.take_free();
-            self.records[index as usize] = value;
-            return index;
-        }
-        self.push(value, room)
+        // The growth step gets no `value`: handed to a call, a header would
+        // be put together byte by byte in memory and read back as words,
+        // which waits for the store buffer at every allocation.
+        let index = if self.free_count != 0 {
+            self.take_free()
+        } else {
+            self.push_vacant(room)
+        };
+        self.records[index as usize] = value;
+        index
     }
 
     /// The slots of word `word` that are not reusable: live, or quarantined.
@@ -168,8 +172,9 @@ impl<T: Record> Arena<T> {
         }
     }
 
+    /// One more record, vacant and marked live.
     #[inline(never)]
-    fn push(&mut self, value: T, room: &mut Room) -> u32 {
+    fn push_vacant(&mut self, room: &mut Room) -> u32 {
         let index = u32::try_from(self.records.len()).expect("arena index overflow");
         if self.records.len() == self.records.capacity() {
             let before = self.bytes_without_extra();
@@ -184,7 +189,7 @@ impl<T: Record> Arena<T> {
             self.quarantine.reserve_exact(words - self.quarantine.len());
             room.take(self.bytes_without_extra() - before);
         }
-        self.records.push(value);
+        self.records.push(T::vacant());
         let (word, mask) = bit(index);
         if word == self.live.len() {
             self.live.push(0);
@@ -210,7 +215,7 @@ impl<T: Record> Arena<T> {
         room.grown_capacity(self.records.capacity(), needed, unit)
     }
 
-    /// A record vector and its side bitmaps reserve together in `push`.
+    /// A record vector and its side bitmaps reserve together in `push_vacant`.
     pub(crate) fn growth_for(&self, count: usize, room: &Room) -> usize {
         let capacity = self.next_capacity(count, room);
         let growth = capacity - self.records.capacity();

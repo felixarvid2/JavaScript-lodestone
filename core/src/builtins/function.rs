@@ -2,7 +2,6 @@
 //! `call`, `apply`, `bind`, `toString` and `Symbol.hasInstance`, and
 //! `%ThrowTypeError%`. `new Function` compiles source through the compile host.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
@@ -268,7 +267,8 @@ pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     // proxy target answers with its trap.
     let prototype = internal::get_prototype_of(cx, target_object)?;
     cx.heap.roots().push(prototype);
-    let mut slots = vec![target, site.arg(cx, 0)];
+    let mut slots = Vec::with_capacity(site.argc.max(1) + 1);
+    slots.extend([target, site.arg(cx, 0)]);
     slots.extend((1..site.argc).map(|index| site.arg(cx, index)));
     let callable = cx.heap.header(target_object).flags & (flags::CALLABLE | flags::CONSTRUCTOR);
     let bound = cx
@@ -287,7 +287,11 @@ pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let names = cx.realm.names;
     let mut length = 0.0;
     let length_key = Names::key(names.length);
-    if internal::has_own_property(cx, target_object, length_key)? {
+    let pending = crate::vm::pending_length_and_name(cx, target_object);
+    if let Some([target_length, _]) = pending {
+        let target_length = target_length.as_int32().unwrap_or(0);
+        length = f64::from((target_length - site.argc.saturating_sub(1) as i32).max(0));
+    } else if internal::has_own_property(cx, target_object, length_key)? {
         let target_length = internal::get_property(cx, target_object, length_key)?;
         if let Some(number) = target_length.as_f64() {
             if number == f64::INFINITY {
@@ -298,12 +302,16 @@ pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             }
         }
     }
-    let name = internal::get_property(cx, target_object, Names::key(names.name))?;
-    let mut text: Vec<u16> = "bound ".encode_utf16().collect();
-    if let Some(name) = name.as_string() {
-        text.extend(cx.heap.string(name).repr().units());
-    }
-    let name = super::string_units(cx, &text)?;
+    let name = match pending {
+        Some([_, name]) => name,
+        None => internal::get_property(cx, target_object, Names::key(names.name))?,
+    };
+    cx.heap.roots().push(name);
+    let bound_prefix = cx
+        .heap
+        .intern_static("bound ")
+        .map_err(|error| error::heap_error(cx, error))?;
+    let name = ops::concat(cx, bound_prefix, name.as_string().unwrap_or(names.empty))?;
     cx.heap.roots().push(name);
     let property = PropertyFlags::data(false, false, true);
     let heap = &mut *cx.heap;

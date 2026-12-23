@@ -17,7 +17,7 @@ mod options;
 pub use options::{CompileOptions, DEFAULT_EVAL_FILENAME, EvalCompileContext};
 mod model;
 mod names;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use model::ir::function::FunctionTree;
 #[cfg(test)]
@@ -247,10 +247,18 @@ pub(crate) fn cached_script(
     filename: &str,
     debug_info: DebugInfoMode,
     lazy: bool,
-) -> Result<Rc<UnlinkedFunction>, Error> {
+) -> Result<Arc<UnlinkedFunction>, Error> {
     let kept = lazy && debug_info == DebugInfoMode::Full;
-    if kept && let Some(script) = cache::script(source, filename) {
+    if kept && let Some(script) = cache::script(source, Some(filename)) {
         return Ok(script);
+    }
+    if kept
+        && let Some(prepared) = ahead::take_prepared(source, filename, false)
+        && let cache::Compiled::Script(script) = &prepared.compiled
+    {
+        let compiled = prepared.compiled.clone();
+        cache::keep(&prepared.source, filename, compiled, prepared.lazy.as_ref());
+        return Ok(Arc::clone(script));
     }
     validate_source_length(source.len())?;
     let source = SourceText::try_from_raw_bytes(source)?;
@@ -258,9 +266,9 @@ pub(crate) fn cached_script(
     let context = RootCompileContext::Script;
     let tree = resolved_tree(&source, name, debug_info, context, lazy)?;
     let shared = tree.lazy.clone();
-    let script = Rc::new(lower_unlinked_tree(tree, debug_info)?);
+    let script = Arc::new(lower_unlinked_tree(tree, debug_info)?);
     if kept {
-        let compiled = cache::Compiled::Script(Rc::clone(&script));
+        let compiled = cache::Compiled::Script(Arc::clone(&script));
         cache::keep(&source, filename, compiled, shared.as_ref());
     }
     Ok(script)
@@ -273,10 +281,18 @@ pub(crate) fn cached_module(
     filename: &str,
     debug_info: DebugInfoMode,
     lazy: bool,
-) -> Result<Rc<UnlinkedModule>, Error> {
+) -> Result<Arc<UnlinkedModule>, Error> {
     let kept = lazy && debug_info == DebugInfoMode::Full;
     if kept && let Some(module) = cache::module(source, Some(filename)) {
         return Ok(module);
+    }
+    if kept
+        && let Some(prepared) = ahead::take_prepared(source, filename, true)
+        && let cache::Compiled::Module(module) = &prepared.compiled
+    {
+        let compiled = prepared.compiled.clone();
+        cache::keep(&prepared.source, filename, compiled, prepared.lazy.as_ref());
+        return Ok(Arc::clone(module));
     }
     let name = JsString::try_from_utf8(filename)?;
     let parsed = if kept {
@@ -295,9 +311,9 @@ pub(crate) fn cached_module(
         }
     };
     let shared = tree.lazy.clone();
-    let module = Rc::new(finish_unlinked_module_tree(tree, debug_info)?);
+    let module = Arc::new(finish_unlinked_module_tree(tree, debug_info)?);
     if kept {
-        let compiled = cache::Compiled::Module(Rc::clone(&module));
+        let compiled = cache::Compiled::Module(Arc::clone(&module));
         cache::keep(&source, filename, compiled, shared.as_ref());
     }
     Ok(module)
@@ -450,7 +466,7 @@ thread_local! {
 fn compile_regexp(
     pattern: &[u16],
     flags: &[u16],
-) -> Result<std::rc::Rc<oxide_regexp::CompiledRegExp>, oxide_regexp::CompileError> {
+) -> Result<std::sync::Arc<oxide_regexp::CompiledRegExp>, oxide_regexp::CompileError> {
     REGEXPS.with_borrow_mut(|programs| programs.compile(pattern, flags))
 }
 

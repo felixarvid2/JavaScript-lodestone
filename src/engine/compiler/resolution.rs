@@ -1723,7 +1723,11 @@ fn resolve_identifier_reference(
     };
     let path = resolve_identifier_path(tree, function_id, use_scope, name, span, fallback_access)?;
     let syntactic_with = has_authored_with_scope(tree, function_id, use_scope)?;
-    let (sources, late_sources) = if syntactic_with {
+    let early = syntactic_with
+        || tree.functions[function_id]
+            .early_references
+            .contains(&span.start.byte_offset);
+    let (sources, late_sources) = if early {
         (path.sources, Vec::new())
     } else {
         (Vec::new(), path.sources)

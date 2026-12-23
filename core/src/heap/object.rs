@@ -68,6 +68,8 @@ pub enum ObjectKind {
 }
 
 impl ObjectKind {
+    pub(crate) const COUNT: usize = ObjectKind::Free as usize + 1;
+
     /// Kinds whose `payload` indexes an [`Internal`] record.
     #[inline]
     pub const fn has_internal(self) -> bool {

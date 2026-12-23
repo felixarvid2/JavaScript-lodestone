@@ -361,6 +361,7 @@ fn a_stack_overflow_is_a_range_error() {
         "let a = []; for (let i = 0; i < 1e6; i++) a = [a]; String(a)",
         "const o = { toJSON() { return { o } } }; JSON.stringify(o)",
         "const p = new Proxy(function () {}, { apply() { return p() } }); p()",
+        "JSON.parse('['.repeat(1e6))",
     ] {
         let caught = format!("try {{ {source}; 'no error' }} catch (e) {{ e.constructor.name }}");
         assert_eq!(text(&mut context, &caught), "RangeError", "{source}");
@@ -440,10 +441,19 @@ fn a_host_function_stopped_by_the_deadline_stops_its_caller() {
 #[test]
 fn source_nested_too_deeply_is_a_syntax_error() {
     let mut context = Context::default();
-    for source in ["eval('['.repeat(1e6))", "JSON.parse('['.repeat(1e6))"] {
-        let caught = format!("try {{ {source} }} catch (e) {{ e.constructor.name }}");
-        assert_eq!(text(&mut context, &caught), "SyntaxError", "{source}");
-    }
+    let caught = "try { eval('['.repeat(1e6)) } catch (e) { e.constructor.name }";
+    assert_eq!(text(&mut context, caught), "SyntaxError");
+}
+
+/// The native recursion limit is only stored: the engine's own guard on the
+/// native stack bounds calls from native code into script.
+#[test]
+fn the_native_recursion_limit_is_stored_and_not_enforced() {
+    let mut context = Context::default();
+    context.runtime_limits_mut().set_native_recursion_limit(2);
+    assert_eq!(context.runtime_limits_mut().native_recursion_limit(), 2);
+    let nested = "function f(n) { return n ? [n - 1].map(f)[0] : 'done' } f(20)";
+    assert_eq!(text(&mut context, nested), "done");
 }
 
 #[test]
@@ -651,4 +661,80 @@ fn a_dropped_context_frees_rings_of_host_objects() {
     assert_eq!((finalized.get(), Rc::strong_count(&owned)), (0, 4));
     drop(context);
     assert_eq!((finalized.get(), Rc::strong_count(&owned)), (3, 1));
+}
+
+#[test]
+fn a_long_wide_string_passed_again_is_the_same_text() {
+    let mut context = Context::default();
+    let texts: Vec<_> = (0..6)
+        .map(|n| {
+            js_string!(format!(
+                "{n}: {} – é 🦀 {}",
+                "x".repeat(2000),
+                "y".repeat(n)
+            ))
+        })
+        .collect();
+    thread_local! {
+        static TEXTS: RefCell<Vec<boa_engine::JsString>> = const { RefCell::new(Vec::new()) };
+    }
+    TEXTS.set(texts.clone());
+    // More texts than are kept, each asked for several times, with
+    // collections between, and with texts nobody else holds.
+    let give = NativeFunction::from_fn_ptr(|_, args, context| {
+        let n = args[0].to_number(context)? as usize;
+        Ok(TEXTS.with_borrow(|texts| texts[n].clone()).into())
+    });
+    context
+        .register_global_builtin_callable(js_string!("give"), 1, give)
+        .unwrap();
+    for round in 0..3 {
+        for (n, expected) in texts.iter().enumerate() {
+            for _ in 0..3 {
+                let got = eval(&mut context, &format!("give({n})"));
+                assert_eq!(
+                    got.as_string().as_ref(),
+                    Some(expected),
+                    "round {round}, text {n}"
+                );
+            }
+            let length = eval(&mut context, &format!("(give({n}) + give({n})).length"));
+            assert_eq!(
+                length.to_number(&mut context).unwrap() as usize,
+                2 * expected.len()
+            );
+        }
+        let alone = js_string!(format!("{round}–{}", "z".repeat(3000)));
+        let got = context
+            .global_object()
+            .get(js_string!("String"), &mut context)
+            .and_then(|string| {
+                let string = string.as_callable().unwrap().clone();
+                string.call(&JsValue::undefined(), &[alone.into()], &mut context)
+            })
+            .unwrap();
+        assert_eq!(got.as_string().unwrap().len(), 3002);
+        context.collect_garbage();
+    }
+}
+
+#[test]
+fn text_becomes_the_same_units_however_wide_it_is() {
+    for text in [
+        "",
+        "plain",
+        "é",
+        "aé",
+        "éa",
+        "a–b",
+        "–",
+        "🦀",
+        "ab🦀🦀cd–é e",
+        "日本語 and ASCII 日本",
+    ] {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let made = js_string!(text);
+        assert_eq!(made.iter().collect::<Vec<_>>(), units, "{text}");
+        assert_eq!(made.to_std_string().unwrap(), text);
+    }
 }

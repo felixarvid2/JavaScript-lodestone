@@ -95,6 +95,12 @@ fn validate(
     Ok((object, kind, length))
 }
 
+/// `ValidateTypedArray`'s write access, before any argument converts.
+fn check_write(cx: &mut Cx<'_>, object: ObjectId) -> Result<(), Throw> {
+    let store = typed::view(cx.heap, object).1;
+    typed::check_mutable(cx, store)
+}
+
 fn detached(cx: &Cx<'_>, object: ObjectId) -> bool {
     let (_, store) = typed::view(cx.heap, object);
     typed::buffer(cx.heap, store).detached
@@ -199,6 +205,7 @@ fn read_modify_write(
 ) -> Result<Value, Throw> {
     let array = site.arg(cx, 0);
     let (object, kind, length) = validate(cx, array, false, false)?;
+    check_write(cx, object)?;
     let index = site.arg(cx, 1);
     let byte_index = index_in(cx, object, length, index)?;
     let value = site.arg(cx, 2);
@@ -238,6 +245,7 @@ pub(super) fn exchange(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
 pub(super) fn compare_exchange(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let array = site.arg(cx, 0);
     let (object, kind, length) = validate(cx, array, false, false)?;
+    check_write(cx, object)?;
     let index = site.arg(cx, 1);
     let byte_index = index_in(cx, object, length, index)?;
     let (expected, replacement) = (site.arg(cx, 2), site.arg(cx, 3));
@@ -264,6 +272,7 @@ pub(super) fn load(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 pub(super) fn store(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let array = site.arg(cx, 0);
     let (object, kind, length) = validate(cx, array, false, false)?;
+    check_write(cx, object)?;
     let index = site.arg(cx, 1);
     let byte_index = index_in(cx, object, length, index)?;
     let value = site.arg(cx, 2);
@@ -290,7 +299,7 @@ fn location(cx: &Cx<'_>, object: ObjectId, byte_index: usize) -> Option<WaitLoca
             alloc::sync::Arc::as_ptr(shared) as *const () as usize as u64,
             byte_index,
         )),
-        Store::Owned(_) | Store::Static(_) => None,
+        Store::Owned(_) | Store::Static(_) | Store::Immutable(_) => None,
     }
 }
 

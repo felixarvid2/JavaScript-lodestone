@@ -330,3 +330,31 @@ fn edge_check_reports_a_frame_running_another_functions_bytecode() {
     heap.vm.frames[0] = frame(functions[0], other, 1);
     heap.verify_edges();
 }
+
+// Under stress every safepoint may collect, whatever the trigger says.
+#[cfg(not(feature = "gc-stress"))]
+#[test]
+fn temporaries_count_toward_the_cap_but_not_toward_the_trigger() {
+    let mut heap = Heap::default();
+    let before = heap.gc.stats.collections;
+    for _ in 0..8 {
+        heap.admit(64 << 20, &[]).unwrap();
+    }
+    assert_eq!(heap.gc.stats.collections, before);
+    heap.gc.limits.max_bytes = heap.bytes() + (1 << 20);
+    assert_eq!(heap.admit(512 << 10, &[]), Ok(()));
+    assert_eq!(heap.admit(64 << 20, &[]), Err(HeapError::OutOfMemory));
+}
+
+#[test]
+fn a_growing_array_is_charged_for_what_it_keeps() {
+    let mut heap = Heap::default();
+    let array = heap.alloc_plain(ObjectKind::Array, None, 0, 0).unwrap();
+    heap.roots().push(Value::object(array));
+    heap.collect();
+    for index in 0..4096 {
+        heap.set_element(array, index, Value::TRUE).unwrap();
+    }
+    let elements = heap.objects.get(array.0).elements().len as usize;
+    assert!(heap.gc.allocated <= elements * size_of::<Value>());
+}

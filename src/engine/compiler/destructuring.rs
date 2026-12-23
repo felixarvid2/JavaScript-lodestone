@@ -59,7 +59,18 @@ enum ObjectBindingPropertyKey<'source> {
 pub(super) struct BindingPatternScan<'source> {
     following: Token<'source>,
     has_object_rest: bool,
+    has_computed_key: bool,
     has_assignment: bool,
+}
+
+/// What an object pattern leaves out of its rest, if it has one.
+enum ObjectRest {
+    None,
+    /// The keys so far, all fixed ones: the rest makes the object that names
+    /// them when it is reached.
+    Keys(Vec<u32>),
+    /// An object below the source gets each key where it is evaluated.
+    Object,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,6 +329,24 @@ impl DestructuringAssignmentReference {
                 | MemberReference::Super { site }
                 | MemberReference::Private { site, .. },
             ) => Ok(*site),
+        }
+    }
+}
+
+/// See [`Parser::binding_write`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BindingWrite {
+    Initialize,
+    Put,
+    Reference,
+}
+
+impl BindingWrite {
+    /// The write of a name without a Reference.
+    fn access(self) -> IdentifierAccess {
+        match self {
+            Self::Initialize => IdentifierAccess::Initialize,
+            Self::Put | Self::Reference => IdentifierAccess::Put,
         }
     }
 }
@@ -678,9 +707,12 @@ impl<'source> Parser<'source> {
     /// property at its own nesting level. QuickJS knows `has_ellipsis` before
     /// lowering the first property and therefore creates the exclusion object
     /// before any computed key or getter can run.
-    fn object_binding_has_rest(&self) -> bool {
-        self.binding_pattern_scan(Punctuator::LeftBrace)
-            .is_some_and(|scan| scan.has_object_rest)
+    fn object_binding_rest(&self) -> ObjectRest {
+        match self.binding_pattern_scan(Punctuator::LeftBrace) {
+            Some(scan) if scan.has_object_rest && scan.has_computed_key => ObjectRest::Object,
+            Some(scan) if scan.has_object_rest => ObjectRest::Keys(Vec::new()),
+            _ => ObjectRest::None,
+        }
     }
 
     /// QuickJS pre-scans the complete parenthesized FormalParameters before
@@ -904,6 +936,8 @@ impl<'source> Parser<'source> {
         let mut goal = LexicalGoal::Div;
         let mut regexp_allowed = true;
         let mut has_object_rest = false;
+        let mut has_computed_key = false;
+        let mut key_next = false;
         let mut has_assignment = false;
 
         loop {
@@ -932,6 +966,18 @@ impl<'source> Parser<'source> {
             {
                 has_object_rest = true;
             }
+            // A `[` where a key starts: after the pattern's `{` or a comma of
+            // its own.
+            let own = delimiters.as_slice() == [ForHeadDelimiter::Brace];
+            if own && key_next {
+                has_computed_key |=
+                    matches!(token.kind, TokenKind::Punctuator(Punctuator::LeftBracket));
+            }
+            key_next = match token.kind {
+                TokenKind::Punctuator(Punctuator::LeftBrace) => delimiters.is_empty(),
+                TokenKind::Punctuator(Punctuator::Comma) => own,
+                _ => false,
+            };
             if matches!(token.kind, TokenKind::Punctuator(Punctuator::Equal)) {
                 has_assignment = true;
                 *assignment_seen = true;
@@ -964,6 +1010,7 @@ impl<'source> Parser<'source> {
                         return Some(BindingPatternScan {
                             following: self.probe_token(&mut lexer, LexicalGoal::Div).ok()?,
                             has_object_rest,
+                            has_computed_key,
                             has_assignment,
                         });
                     }
@@ -976,6 +1023,7 @@ impl<'source> Parser<'source> {
                         return Some(BindingPatternScan {
                             following: self.probe_token(&mut lexer, LexicalGoal::Div).ok()?,
                             has_object_rest,
+                            has_computed_key,
                             has_assignment,
                         });
                     }
@@ -993,6 +1041,7 @@ impl<'source> Parser<'source> {
                         return Some(BindingPatternScan {
                             following: self.probe_token(&mut lexer, LexicalGoal::Div).ok()?,
                             has_object_rest,
+                            has_computed_key,
                             has_assignment,
                         });
                     }
@@ -1452,10 +1501,10 @@ impl<'source> Parser<'source> {
     /// References, matching QuickJS's unified destructuring lowering.
     fn parse_object_assignment_pattern(&mut self) -> Result<(), Error> {
         let pattern_span = self.current().span;
-        let has_rest = self.object_binding_has_rest();
+        let mut rest = self.object_binding_rest();
         self.expect_punctuator(Punctuator::LeftBrace)?;
         self.emit_instruction_at(Instruction::ToObject, source_offset(pattern_span)?)?;
-        if has_rest {
+        if matches!(rest, ObjectRest::Object) {
             // source exclusion -> exclusion source
             self.emit_instruction(Instruction::Object)?;
             self.emit_instruction(Instruction::Insert2)?;
@@ -1464,7 +1513,7 @@ impl<'source> Parser<'source> {
 
         while !self.is_punctuator(Punctuator::RightBrace) {
             if self.is_punctuator(Punctuator::Ellipsis) {
-                self.parse_object_assignment_rest(has_rest)?;
+                self.parse_object_assignment_rest(&rest)?;
                 break;
             }
 
@@ -1483,7 +1532,7 @@ impl<'source> Parser<'source> {
             }
 
             let computed_key_is_canonical =
-                self.emit_object_binding_exclusion(&property, has_rest)?;
+                self.emit_object_binding_exclusion(&property, &mut rest)?;
             let nested_pattern = if shorthand {
                 None
             } else {
@@ -1504,7 +1553,7 @@ impl<'source> Parser<'source> {
 
         self.expect_punctuator(Punctuator::RightBrace)?;
         self.emit_instruction(Instruction::Drop)?;
-        if has_rest {
+        if matches!(rest, ObjectRest::Object) {
             self.emit_instruction(Instruction::Drop)?;
         }
         self.anonymous_function_definition = None;
@@ -1660,13 +1709,13 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn parse_object_assignment_rest(&mut self, has_rest: bool) -> Result<(), Error> {
+    fn parse_object_assignment_rest(&mut self, rest: &ObjectRest) -> Result<(), Error> {
         self.advance()?;
         let target = self.parse_destructuring_assignment_reference()?;
         if !self.is_punctuator(Punctuator::RightBrace) {
             return Err(self.syntax_here("assignment rest property must be last"));
         }
-        if !has_rest {
+        if matches!(rest, ObjectRest::None) {
             return Err(Error::internal(
                 "object rest assignment was absent from its pattern skip-scan",
             ));
@@ -1674,19 +1723,7 @@ impl<'source> Parser<'source> {
 
         let reference_depth = target.depth();
         let target_site = target.site()?;
-        self.emit_instruction(Instruction::Object)?;
-        self.emit_instruction_at(
-            Instruction::CopyDataPropertiesExcluded {
-                target_depth: 0,
-                source_depth: reference_depth
-                    .checked_add(1)
-                    .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?,
-                excluded_depth: reference_depth
-                    .checked_add(2)
-                    .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?,
-            },
-            target_site,
-        )?;
+        self.emit_object_rest(rest, reference_depth, target_site)?;
         self.emit_destructuring_assignment_put(target)
     }
 
@@ -1856,11 +1893,8 @@ impl<'source> Parser<'source> {
             // assignment. Lexical bindings have a fixed cell and need no
             // reference operand.
             let reference_scope = self.current_ir().context.current_scope;
-            let parameter_lexical = declaration == ForAssignmentDeclaration::Var
-                && site == BindingSite::Parameter
-                && self.current_ir().parameter_scope.is_some();
-            let next_offset = if declaration == ForAssignmentDeclaration::Var && !parameter_lexical
-            {
+            let write = self.binding_write(declaration, site)?;
+            let next_offset = if write == BindingWrite::Reference {
                 self.emit_identifier_reference_inherited(
                     name,
                     token.span,
@@ -1899,7 +1933,7 @@ impl<'source> Parser<'source> {
                     self.patch_jump(has_value, has_value_target)?;
                 }
             }
-            if declaration == ForAssignmentDeclaration::Var && !parameter_lexical {
+            if write == BindingWrite::Reference {
                 self.emit_identifier_reference_inherited(
                     name,
                     token.span,
@@ -1912,12 +1946,7 @@ impl<'source> Parser<'source> {
                 // particular, a following normal IteratorClose failure keeps
                 // the preceding initializer marker instead of moving to the
                 // binding identifier.
-                self.emit_identifier_inherited(
-                    name,
-                    token.span,
-                    reference_scope,
-                    IdentifierAccess::Initialize,
-                )?;
+                self.emit_identifier_inherited(name, token.span, reference_scope, write.access())?;
             }
 
             if self.is_punctuator(Punctuator::RightBracket) {
@@ -1947,7 +1976,7 @@ impl<'source> Parser<'source> {
         site: BindingSite,
     ) -> Result<(), Error> {
         let pattern_span = self.current().span;
-        let has_rest = self.object_binding_has_rest();
+        let mut rest = self.object_binding_rest();
         self.expect_punctuator(Punctuator::LeftBrace)?;
         if site == BindingSite::Catch {
             // QuickJS emits no source marker for CatchParameter ToObject. A
@@ -1957,7 +1986,7 @@ impl<'source> Parser<'source> {
         } else {
             self.emit_instruction_at(Instruction::ToObject, source_offset(pattern_span)?)?;
         }
-        if has_rest {
+        if matches!(rest, ObjectRest::Object) {
             // source exclusion -> exclusion source
             self.emit_instruction(Instruction::Object)?;
             self.emit_instruction(Instruction::Insert2)?;
@@ -1966,7 +1995,7 @@ impl<'source> Parser<'source> {
 
         while !self.is_punctuator(Punctuator::RightBrace) {
             if self.is_punctuator(Punctuator::Ellipsis) {
-                self.parse_object_binding_rest(declaration, is_const, site, has_rest)?;
+                self.parse_object_binding_rest(declaration, is_const, site, &rest)?;
                 break;
             }
 
@@ -1986,7 +2015,7 @@ impl<'source> Parser<'source> {
             }
 
             let computed_key_is_canonical =
-                self.emit_object_binding_exclusion(&property, has_rest)?;
+                self.emit_object_binding_exclusion(&property, &mut rest)?;
 
             let nested_pattern = if shorthand {
                 None
@@ -2014,9 +2043,45 @@ impl<'source> Parser<'source> {
 
         self.expect_punctuator(Punctuator::RightBrace)?;
         self.emit_instruction(Instruction::Drop)?;
-        if has_rest {
+        if matches!(rest, ObjectRest::Object) {
             self.emit_instruction(Instruction::Drop)?;
         }
+        Ok(())
+    }
+
+    /// [exclusion] source reference{depth} -> … rest
+    fn emit_object_rest(
+        &mut self,
+        rest: &ObjectRest,
+        reference_depth: u8,
+        site: SourceOffset,
+    ) -> Result<(), Error> {
+        let source_depth = reference_depth
+            .checked_add(1)
+            .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
+        if let ObjectRest::Keys(keys) = rest {
+            self.emit_instruction(Instruction::Object)?;
+            for &key in keys {
+                self.emit_instruction(Instruction::Null)?;
+                self.emit_instruction(Instruction::DefineField(key))?;
+            }
+            self.emit_instruction(Instruction::Object)?;
+            let copy = Instruction::CopyDataPropertiesExcluded {
+                target_depth: 0,
+                source_depth: source_depth + 1,
+                excluded_depth: 1,
+            };
+            self.emit_instruction_at(copy, site)?;
+            self.emit_instruction(Instruction::Nip)?;
+            return Ok(());
+        }
+        self.emit_instruction(Instruction::Object)?;
+        let copy = Instruction::CopyDataPropertiesExcluded {
+            target_depth: 0,
+            source_depth,
+            excluded_depth: source_depth + 1,
+        };
+        self.emit_instruction_at(copy, site)?;
         Ok(())
     }
 
@@ -2026,13 +2091,17 @@ impl<'source> Parser<'source> {
     fn emit_object_binding_exclusion(
         &mut self,
         property: &ObjectBindingPropertyKey<'source>,
-        has_rest: bool,
+        rest: &mut ObjectRest,
     ) -> Result<bool, Error> {
-        if !has_rest {
+        if matches!(rest, ObjectRest::None) {
             return Ok(false);
         }
 
         match property {
+            ObjectBindingPropertyKey::Fixed { key, .. } if let ObjectRest::Keys(keys) = rest => {
+                keys.push(self.add_constant(IrConstant::Primitive(Value::String(key.clone())))?);
+                Ok(false)
+            }
             ObjectBindingPropertyKey::Fixed { key, token, .. } => {
                 // exclusion source -> source exclusion
                 self.emit_instruction(Instruction::Insert2)?;
@@ -2047,6 +2116,11 @@ impl<'source> Parser<'source> {
                 self.emit_instruction(Instruction::Insert2)?;
                 self.emit_instruction(Instruction::Drop)?;
                 Ok(false)
+            }
+            ObjectBindingPropertyKey::Computed { .. } if matches!(rest, ObjectRest::Keys(_)) => {
+                Err(Error::internal(
+                    "computed key was absent from its pattern skip-scan",
+                ))
             }
             ObjectBindingPropertyKey::Computed { span } => {
                 // exclusion source raw-key -> exclusion source key
@@ -2193,6 +2267,29 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
+    /// How a declared name takes its value from a pattern. A `var` is an
+    /// assignment: only a `with` around it can make the name something else,
+    /// and its Reference is resolved before the value is read.
+    fn binding_write(
+        &self,
+        declaration: ForAssignmentDeclaration,
+        site: BindingSite,
+    ) -> Result<BindingWrite, Error> {
+        let parameter_lexical =
+            site == BindingSite::Parameter && self.current_ir().parameter_scope.is_some();
+        if declaration != ForAssignmentDeclaration::Var || parameter_lexical {
+            return Ok(BindingWrite::Initialize);
+        }
+        let scope = self.current_ir().context.current_scope;
+        Ok(
+            if self.parser_scope_has_authored_with(self.current_function, scope)? {
+                BindingWrite::Reference
+            } else {
+                BindingWrite::Put
+            },
+        )
+    }
+
     fn parse_object_binding_leaf(
         &mut self,
         property: ObjectBindingPropertyKey<'source>,
@@ -2279,15 +2376,13 @@ impl<'source> Parser<'source> {
         }
 
         let reference_scope = self.current_ir().context.current_scope;
-        let parameter_lexical = declaration == ForAssignmentDeclaration::Var
-            && site == BindingSite::Parameter
-            && self.current_ir().parameter_scope.is_some();
+        let write = self.binding_write(declaration, site)?;
         if fixed_key.is_none() && !computed_key_is_canonical {
             // A leaf computed key is canonicalized before a sloppy `var`
             // Reference is prepared and before the property getter runs.
             self.emit_instruction(Instruction::ToPropKey)?;
         }
-        if declaration == ForAssignmentDeclaration::Var && !parameter_lexical {
+        if write == BindingWrite::Reference {
             self.emit_identifier_reference_inherited(
                 name,
                 token.span,
@@ -2310,7 +2405,7 @@ impl<'source> Parser<'source> {
         } else {
             self.emit_instruction_at(Instruction::GetArrayEl2, source_offset(property_span)?)?;
         }
-        if declaration == ForAssignmentDeclaration::Var && !parameter_lexical {
+        if write == BindingWrite::Reference {
             // ref source value -> source ref value
             self.emit_instruction(Instruction::Perm3)?;
         }
@@ -2332,7 +2427,7 @@ impl<'source> Parser<'source> {
             self.patch_jump(has_value, has_value_target)?;
         }
 
-        if declaration == ForAssignmentDeclaration::Var && !parameter_lexical {
+        if write == BindingWrite::Reference {
             self.emit_identifier_reference_inherited(
                 name,
                 token.span,
@@ -2341,12 +2436,7 @@ impl<'source> Parser<'source> {
             )?;
             self.emit_instruction(Instruction::Drop)?;
         } else {
-            self.emit_identifier_inherited(
-                name,
-                token.span,
-                reference_scope,
-                IdentifierAccess::Initialize,
-            )?;
+            self.emit_identifier_inherited(name, token.span, reference_scope, write.access())?;
         }
         if shorthand_binding {
             self.anonymous_function_definition = None;
@@ -2359,7 +2449,7 @@ impl<'source> Parser<'source> {
         declaration: ForAssignmentDeclaration,
         is_const: bool,
         site: BindingSite,
-        has_rest: bool,
+        rest: &ObjectRest,
     ) -> Result<(), Error> {
         let rest_span = self.current().span;
         self.advance()?;
@@ -2406,17 +2496,15 @@ impl<'source> Parser<'source> {
                 unreachable!("object binding declaration was validated before parsing rest")
             }
         }
-        if !has_rest {
+        if matches!(rest, ObjectRest::None) {
             return Err(Error::internal(
                 "object rest binding was absent from its pattern skip-scan",
             ));
         }
 
         let reference_scope = self.current_ir().context.current_scope;
-        let parameter_lexical = declaration == ForAssignmentDeclaration::Var
-            && site == BindingSite::Parameter
-            && self.current_ir().parameter_scope.is_some();
-        if declaration == ForAssignmentDeclaration::Var && !parameter_lexical {
+        let write = self.binding_write(declaration, site)?;
+        if write == BindingWrite::Reference {
             // QuickJS prepares a potentially dynamic sloppy-var Reference
             // before allocating/enumerating the rest object.
             self.emit_identifier_reference_inherited(
@@ -2426,22 +2514,9 @@ impl<'source> Parser<'source> {
                 IdentifierReferenceAccess::Prepare,
             )?;
         }
-        self.emit_instruction(Instruction::Object)?;
-        let (source_depth, excluded_depth) =
-            if declaration == ForAssignmentDeclaration::Var && !parameter_lexical {
-                (2, 3)
-            } else {
-                (1, 2)
-            };
-        self.emit_instruction_at(
-            Instruction::CopyDataPropertiesExcluded {
-                target_depth: 0,
-                source_depth,
-                excluded_depth,
-            },
-            source_offset(rest_span)?,
-        )?;
-        if declaration == ForAssignmentDeclaration::Var && !parameter_lexical {
+        let reference_depth = u8::from(write == BindingWrite::Reference);
+        self.emit_object_rest(rest, reference_depth, source_offset(rest_span)?)?;
+        if write == BindingWrite::Reference {
             self.emit_identifier_reference_inherited(
                 name,
                 token.span,
@@ -2450,12 +2525,7 @@ impl<'source> Parser<'source> {
             )?;
             self.emit_instruction(Instruction::Drop)?;
         } else {
-            self.emit_identifier_inherited(
-                name,
-                token.span,
-                reference_scope,
-                IdentifierAccess::Initialize,
-            )?;
+            self.emit_identifier_inherited(name, token.span, reference_scope, write.access())?;
         }
         Ok(())
     }

@@ -618,6 +618,10 @@ pub(crate) fn add(cx: &mut Cx<'_>, x: Value, y: Value) -> Result<Value, Throw> {
     if let (Some(a), Some(b)) = (x.as_string(), y.as_string()) {
         return concat(cx, a, b);
     }
+    // Two BigInts convert to nothing, and are read before the result is made.
+    if x.as_bigint().is_some() && y.as_bigint().is_some() {
+        return numeric(cx, Arith::Add, x, y);
+    }
     scoped(cx, |cx| {
         let px = to_primitive(cx, x, Hint::Default)?;
         root(cx, px);
@@ -639,6 +643,9 @@ pub(crate) fn arith(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Va
     if op == Arith::Add {
         return add(cx, x, y);
     }
+    if x.as_bigint().is_some() && y.as_bigint().is_some() {
+        return numeric(cx, op, x, y);
+    }
     scoped(cx, |cx| {
         let a = to_numeric(cx, x)?;
         root(cx, a);
@@ -655,6 +662,11 @@ fn numeric(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Value, Thro
     match (a.as_bigint().is_some(), b.as_bigint().is_some()) {
         (false, false) => Ok(number_op(op, a.as_f64().unwrap(), b.as_f64().unwrap())),
         (true, true) => {
+            if matches!(op, Arith::Add | Arith::Sub | Arith::Mul)
+                && let Some(result) = short_big(cx, op, a, b)
+            {
+                return result;
+            }
             let (a, b) = (big(cx.heap, a), big(cx.heap, b));
             // Products and quotients take the product of the lengths.
             cx.heap.vm.work(match op {
@@ -682,6 +694,35 @@ fn numeric(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Value, Thro
         }
         _ => Err(mixed(cx, op)),
     }
+}
+
+/// `+`, `-` and `*` of short BigInts, from the operands where they are: one
+/// allocation, the result's. `None` for longer ones.
+#[inline]
+fn short_big(cx: &mut Cx<'_>, op: Arith, a: Value, b: Value) -> Option<Result<Value, Throw>> {
+    let x = cx.heap.bigint(a.as_bigint()?);
+    let y = cx.heap.bigint(b.as_bigint()?);
+    let (m, n) = (x.limbs.len(), y.limbs.len());
+    if m > crate::vm::bigint::SHORT || n > crate::vm::bigint::SHORT {
+        return None;
+    }
+    let left = (x.negative, &*x.limbs);
+    let (negative, limbs) = match op {
+        Arith::Mul => crate::vm::bigint::short_product(left, (y.negative, &y.limbs)),
+        Arith::Sub => crate::vm::bigint::short_sum(left, (!y.negative, &y.limbs)),
+        _ => crate::vm::bigint::short_sum(left, (y.negative, &y.limbs)),
+    };
+    cx.heap
+        .vm
+        .work(if op == Arith::Mul { m * n } else { m + n });
+    let result = cx
+        .heap
+        .alloc_bigint_boxed(negative, limbs.into_boxed_slice());
+    Some(
+        result
+            .map(Value::bigint)
+            .map_err(|error| heap_error(cx, error)),
+    )
 }
 
 pub(crate) fn number_op(op: Arith, a: f64, b: f64) -> Value {

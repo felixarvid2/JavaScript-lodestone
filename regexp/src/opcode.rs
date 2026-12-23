@@ -63,6 +63,8 @@ pub enum Instruction {
     LineEnd {
         multiline: bool,
     },
+    /// `\Z`: the end of the input, or one line terminator sequence before it.
+    BufferEndBeforeTerminator,
     WordBoundary {
         inverted: bool,
         ignore_case: bool,

@@ -389,6 +389,26 @@ pub(crate) fn append_spread(
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(source);
     let result = (|| {
+        let pristine = super::iter::is_pristine_array(cx, source);
+        if pristine
+            && let Some(length) = fast_array_length(cx, source)
+            && let Some(end) = next.checked_add(length)
+        {
+            // Every element is there: one copy.
+            error::tick_n(cx, length as usize)?;
+            cx.heap
+                .reserve_elements(array, end)
+                .map_err(|error| error::heap_error(cx, error))?;
+            let source = source.as_object().expect("an array");
+            let from = cx.heap.header(source).elements();
+            let to = cx.heap.header(array).elements();
+            cx.heap.values.copy(from, 0, to, next, length);
+            if cx.heap.array_length(array) < end {
+                cx.heap.set_array_length(array, end);
+            }
+            next = end;
+            return Ok(());
+        }
         let mut push = |cx: &mut Cx<'_>, value: Value| {
             error::tick(cx)?;
             let result = cx
@@ -398,7 +418,7 @@ pub(crate) fn append_spread(
             next += 1;
             result
         };
-        if super::iter::is_pristine_array(cx, source) {
+        if pristine {
             let mut iter = super::iter::get_iterator(cx, source)?;
             while let Some(value) = super::iter::step(cx, &mut iter)? {
                 push(cx, value)?;

@@ -15,8 +15,8 @@
 //! `eval`) has more to it than a capture. A tree where a stub reads one is
 //! compiled again without stubs.
 
-use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::engine::api::error::Error;
 use crate::engine::code::bytecode::{DefineMethodKind, Instruction};
@@ -58,12 +58,12 @@ pub(crate) struct LazySource {
     source: SourceText,
     filename: JsString,
     debug_info: DebugInfoMode,
-    bodies: RefCell<Bodies>,
-    lists: RefCell<Lists>,
+    bodies: Mutex<Bodies>,
+    lists: Mutex<Lists>,
     /// Whether the functions compiled stay with their stubs.
-    kept: Cell<bool>,
+    kept: AtomicBool,
     /// The source's coordinate checkpoints.
-    pub(super) checkpoints: OnceCell<Rc<[LineColumn]>>,
+    pub(super) checkpoints: OnceLock<Arc<[LineColumn]>>,
 }
 
 impl LazySource {
@@ -71,20 +71,20 @@ impl LazySource {
         source: &SourceText,
         filename: &JsString,
         debug_info: DebugInfoMode,
-    ) -> Rc<Self> {
-        Rc::new(Self {
+    ) -> Arc<Self> {
+        Arc::new(Self {
             source: source.clone(),
             filename: filename.clone(),
             debug_info,
-            bodies: RefCell::default(),
-            lists: RefCell::default(),
-            kept: Cell::new(false),
-            checkpoints: OnceCell::new(),
+            bodies: Mutex::default(),
+            lists: Mutex::default(),
+            kept: AtomicBool::new(false),
+            checkpoints: OnceLock::new(),
         })
     }
 
     pub(super) fn keep_functions(&self) {
-        self.kept.set(true);
+        self.kept.store(true, Ordering::Relaxed);
     }
 
     pub(super) fn rename(&mut self, filename: JsString) {
@@ -121,15 +121,15 @@ pub(super) struct LazyStub {
 /// A function that is not compiled yet.
 #[derive(Debug)]
 pub(crate) struct LazyFunction {
-    shared: Rc<LazySource>,
+    shared: Arc<LazySource>,
     stub: LazyStub,
     /// The stub's captures; `None` for a global, read by its name.
     captures: Box<[Option<EvalRootBinding<JsString>>]>,
     /// Which captures are initialized wherever the function is created, set
     /// when the code around it is lowered.
-    initialized: OnceCell<Box<[bool]>>,
+    initialized: OnceLock<Box<[bool]>>,
     /// The function, if another runtime may want it.
-    compiled: OnceCell<Rc<UnlinkedFunction>>,
+    compiled: OnceLock<Arc<UnlinkedFunction>>,
 }
 
 impl LazyFunction {
@@ -156,7 +156,7 @@ impl<'source> Parser<'source> {
         context: LexContext,
         options: FunctionDefinitionOptions,
         header_name: Option<(&str, usize, bool)>,
-    ) -> Option<Rc<Body>> {
+    ) -> Option<Arc<Body>> {
         if options.class_constructor {
             return None;
         }
@@ -202,7 +202,7 @@ impl<'source> Parser<'source> {
         function_span: Span,
         context: LexContext,
         asynchronous: bool,
-    ) -> Option<Rc<Body>> {
+    ) -> Option<Arc<Body>> {
         let parent = &self.functions[self.current_function];
         if parent.super_call_allowed || parent.arguments_forbidden {
             return None;
@@ -215,7 +215,7 @@ impl<'source> Parser<'source> {
         function_span: Span,
         context: LexContext,
         head: Head<'source>,
-    ) -> Option<Rc<Body>> {
+    ) -> Option<Arc<Body>> {
         let lazy = self.lazy.as_ref()?;
         if self.whole_first && self.functions.len() == 1 {
             return None;
@@ -226,8 +226,8 @@ impl<'source> Parser<'source> {
         }
         let body = preparse::walk(
             &self.lexer,
-            &mut lazy.bodies.borrow_mut(),
-            &mut lazy.lists.borrow_mut(),
+            &mut lazy.bodies.lock().unwrap_or_else(PoisonError::into_inner),
+            &mut lazy.lists.lock().unwrap_or_else(PoisonError::into_inner),
             self.current().span.start,
             context,
             head,
@@ -374,11 +374,11 @@ pub(super) fn finish_stub(tree: &mut FunctionTree, function: FunctionId) -> Resu
 
 /// The stub as its unit keeps it.
 pub(super) fn lazy_function(
-    shared: &Rc<LazySource>,
+    shared: &Arc<LazySource>,
     stub: LazyStub,
     variables: &[ClosureVariable],
     constants: &[IrConstant],
-) -> Result<Rc<LazyFunction>, Error> {
+) -> Result<Arc<LazyFunction>, Error> {
     let captures = variables
         .iter()
         .map(|variable| {
@@ -408,12 +408,12 @@ pub(super) fn lazy_function(
             }))
         })
         .collect::<Result<_, _>>()?;
-    Ok(Rc::new(LazyFunction {
-        shared: Rc::clone(shared),
+    Ok(Arc::new(LazyFunction {
+        shared: Arc::clone(shared),
         stub,
         captures,
-        initialized: OnceCell::new(),
-        compiled: OnceCell::new(),
+        initialized: OnceLock::new(),
+        compiled: OnceLock::new(),
     }))
 }
 
@@ -443,7 +443,7 @@ fn parse_lazy(lazy: &LazyFunction, thorough: bool) -> Result<Parser<'_>, Error> 
         RootCompileContext::Eval(EvalCompileContext::direct(false, bindings)),
         Some(stub.parameters),
     )?;
-    parser.lazy = Some(Rc::clone(shared));
+    parser.lazy = Some(Arc::clone(shared));
     parser.lookahead.get_mut().thorough = thorough;
     parser.whole_first = true;
     parser.functions[0].strict = stub.context.strict;
@@ -489,13 +489,13 @@ fn parse_lazy(lazy: &LazyFunction, thorough: bool) -> Result<Parser<'_>, Error> 
 }
 
 /// A stub's function.
-pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<Rc<UnlinkedFunction>, Error> {
+pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<Arc<UnlinkedFunction>, Error> {
     if let Some(function) = lazy.compiled.get() {
-        return Ok(Rc::clone(function));
+        return Ok(Arc::clone(function));
     }
-    let function = Rc::new(compile(lazy)?);
-    if lazy.shared.kept.get() {
-        let _ = lazy.compiled.set(Rc::clone(&function));
+    let function = Arc::new(compile(lazy)?);
+    if lazy.shared.kept.load(Ordering::Relaxed) {
+        let _ = lazy.compiled.set(Arc::clone(&function));
     }
     Ok(function)
 }

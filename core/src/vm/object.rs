@@ -30,7 +30,7 @@ use super::{Cx, Throw, module, typed};
 use crate::heap::atom::{KeyKind, PropertyKey};
 use crate::heap::object::{InternalTag, NONE, ObjectKind, flags};
 use crate::runtime::{Intrinsic, Names, WellKnown};
-use crate::shape::PropertyFlags;
+use crate::shape::{DICTIONARY_THRESHOLD, PropertyFlags};
 use crate::value::{Kind, ObjectId, ScopeId, Value};
 
 /// A property descriptor: every field optional, as `ToPropertyDescriptor`
@@ -201,8 +201,11 @@ pub(crate) fn get_own_attributes(
             Ok(ordinary_get_own(cx, object, key))
         }
         ObjectKind::TypedArray => match typed::numeric_index(cx.heap, key) {
-            Some(index) => Ok(typed::get_element(cx, object, index)?
-                .map(|value| Descriptor::data(value, true, true, true))),
+            Some(index) => {
+                let mutable = !typed::immutable(cx.heap, object);
+                Ok(typed::get_element(cx, object, index)?
+                    .map(|value| Descriptor::data(value, mutable, true, mutable)))
+            }
             None => Ok(ordinary_get_own(cx, object, key)),
         },
         ObjectKind::ModuleNamespace => {
@@ -240,7 +243,7 @@ fn string_index(
     let unit = repr.unit(index as usize);
     let text = cx
         .heap
-        .intern_units(&[unit])
+        .unit_atom(unit)
         .map_err(|error| heap_error(cx, error))?;
     Ok(Some(Descriptor::data(
         Value::string(text),
@@ -313,6 +316,14 @@ pub(crate) fn define_own_property(
             ordinary_define(cx, object, key, descriptor)
         }
         ObjectKind::TypedArray => match typed::numeric_index(cx.heap, key) {
+            Some(index) if typed::immutable(cx.heap, object) => {
+                if typed::valid_index(cx.heap, object, index).is_none() {
+                    return Ok(false);
+                }
+                // Nothing about an element changes, its value included.
+                let current = get_own_property(cx, object, key)?;
+                Ok(compatible(cx, false, descriptor, current.as_ref()))
+            }
             Some(index) => {
                 if typed::valid_index(cx.heap, object, index).is_none()
                     || descriptor.configurable == Some(false)
@@ -924,6 +935,10 @@ pub(crate) fn set(
             },
             ObjectKind::TypedArray => match typed::numeric_index(cx.heap, key) {
                 Some(index) => {
+                    // Refused before the value converts.
+                    if typed::immutable(cx.heap, current) {
+                        return Ok(false);
+                    }
                     if receiver == Value::object(current) {
                         typed::set_element(cx, current, index, value)?;
                         return Ok(true);
@@ -1968,6 +1983,12 @@ pub(crate) fn enumerable_own_keys(
     cx: &mut Cx<'_>,
     object: ObjectId,
 ) -> Result<Vec<PropertyKey>, Throw> {
+    if let Some(shape) = cx.heap.plain_shape(object) {
+        let mut keys: Vec<PropertyKey> = cx.heap.shape_nodes(shape).map(|node| node.key).collect();
+        keys.reverse();
+        root_keys(cx, &keys);
+        return Ok(keys);
+    }
     let mut keys = Vec::new();
     for key in own_property_keys(cx, object)? {
         error::tick(cx)?;
@@ -1989,14 +2010,15 @@ pub(crate) fn enumerable_own_keys(
 /// its turn, so a key an earlier Get deleted or made non-enumerable is
 /// skipped, then the Get of `from` and `store` into the target. (QuickJS's
 /// `JS_CopyDataProperties` snapshots an ordinary object's enumerable keys
-/// and reads each one regardless.)
+/// and reads each one regardless.) The first `skip` keys are done already.
 pub(crate) fn copy_own_enumerable(
     cx: &mut Cx<'_>,
     from: ObjectId,
     excluded: &[PropertyKey],
+    skip: usize,
     mut store: impl FnMut(&mut Cx<'_>, PropertyKey, Value) -> Result<(), Throw>,
 ) -> Result<(), Throw> {
-    for key in own_property_keys(cx, from)? {
+    for key in own_property_keys(cx, from)?.into_iter().skip(skip) {
         error::tick(cx)?;
         if excluded.contains(&key) {
             continue;
@@ -2009,6 +2031,86 @@ pub(crate) fn copy_own_enumerable(
         store(cx, key, value)?;
     }
     Ok(())
+}
+
+/// What [`copy_plain`] returns when no key is left.
+pub(crate) const ALL_COPIED: usize = usize::MAX;
+
+/// The part of `CopyDataProperties` (or, with `set`, `Object.assign`) that
+/// runs no JavaScript: copies the properties of a
+/// [plain](crate::shape::Shape::plain) object to an ordinary one for as long
+/// as each is a new or a default data property there. Returns how many of the
+/// own keys of `from` are done, or [`ALL_COPIED`]. Both are rooted by the
+/// caller.
+pub(crate) fn copy_plain(
+    cx: &mut Cx<'_>,
+    target: ObjectId,
+    from: ObjectId,
+    excluded: &[PropertyKey],
+    set: bool,
+) -> Result<usize, Throw> {
+    let heap = &mut *cx.heap;
+    let Some(shape) = heap.plain_shape(from) else {
+        return Ok(0);
+    };
+    let header = heap.header(target);
+    if header.kind != ObjectKind::Ordinary || !header.has(flags::EXTENSIBLE) || target == from {
+        return Ok(0);
+    }
+    // The shape has at most DICTIONARY_THRESHOLD properties. It stays the
+    // source's throughout, so its keys live.
+    let none = Names::key(cx.realm.names.length);
+    let mut entries = [(none, 0); DICTIONARY_THRESHOLD as usize];
+    let count = shape.count as usize;
+    for (entry, node) in entries[..count]
+        .iter_mut()
+        .rev()
+        .zip(heap.shape_nodes(shape))
+    {
+        *entry = (node.key, node.slot);
+    }
+    let entries = &entries[..count];
+    // A setter or a read-only property up the chain of the target answers an
+    // assignment.
+    let inherited = |heap: &crate::Heap, key| {
+        let mut current = heap.prototype_of(target);
+        while let Some(object) = current {
+            let kind = heap.object_kind(object);
+            if kind.is_exotic() || kind == ObjectKind::Array {
+                return true;
+            }
+            if let Some((_, property)) = heap.lookup_own(object, key) {
+                return !(property.has(PropertyFlags::WRITABLE)
+                    && !property.has(PropertyFlags::ACCESSOR));
+            }
+            current = heap.prototype_of(object);
+        }
+        false
+    };
+    if excluded.is_empty()
+        && !(set && entries.iter().any(|&(key, _)| inherited(heap, key)))
+        && heap
+            .copy_plain_object(target, from)
+            .map_err(|error| heap_error(cx, error))?
+    {
+        return Ok(ALL_COPIED);
+    }
+    for (done, &(key, slot)) in entries.iter().enumerate() {
+        if excluded.contains(&key) {
+            continue;
+        }
+        let heap = &mut *cx.heap;
+        let value = heap.get_slot(from, slot);
+        match heap.lookup_own(target, key) {
+            Some((slot, PropertyFlags::DEFAULT)) => heap.set_slot(target, slot, value),
+            Some(_) => return Ok(done),
+            None if set && inherited(heap, key) => return Ok(done),
+            None => heap
+                .add_property(target, key, PropertyFlags::DEFAULT, value)
+                .map_err(|error| heap_error(cx, error))?,
+        }
+    }
+    Ok(ALL_COPIED)
 }
 
 /// `CopyDataProperties(target, source, excluded)`.
@@ -2025,7 +2127,11 @@ pub(crate) fn copy_data_properties(
     let result = (|| {
         let from = to_object(cx, source)?;
         root(cx, Value::object(from));
-        copy_own_enumerable(cx, from, excluded, |cx, key, value| {
+        let done = copy_plain(cx, target, from, excluded, false)?;
+        if done == ALL_COPIED {
+            return Ok(());
+        }
+        copy_own_enumerable(cx, from, excluded, done, |cx, key, value| {
             create_data_property(cx, target, key, value).map(|_| ())
         })
     })();

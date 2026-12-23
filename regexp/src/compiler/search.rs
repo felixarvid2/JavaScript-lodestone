@@ -332,7 +332,14 @@ fn atom_facts(atom: &Atom, modifiers: ModifierState, unicode: bool) -> Facts {
             result.anchored = !modifiers.multiline;
             result.exact = None;
         }
-        Atom::LineEnd | Atom::WordBoundary { .. } | Atom::LookAround { .. } => {
+        Atom::BufferStart => {
+            result.anchored = true;
+            result.exact = None;
+        }
+        Atom::LineEnd
+        | Atom::BufferEnd { .. }
+        | Atom::WordBoundary { .. }
+        | Atom::LookAround { .. } => {
             result.exact = None;
         }
         Atom::BackReference { .. } => {

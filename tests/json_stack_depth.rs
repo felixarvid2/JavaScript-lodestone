@@ -87,18 +87,18 @@ fn parse_and_reviver_budgets_throw_catchable_errors() {
         assert_eq!(outcome("[", "0", "]", PARSE_DEPTH, ""), "OK");
         assert_eq!(
             outcome("[", "0", "]", PARSE_DEPTH + 1, ""),
-            "SyntaxError:stack overflow@10893"
+            "InternalError:stack overflow@undefined"
         );
         // An empty innermost container is one value shallower.
         assert_eq!(outcome("[", "", "]", PARSE_DEPTH + 1, ""), "OK");
         assert_eq!(
             outcome("[", "", "]", PARSE_DEPTH + 2, ""),
-            "SyntaxError:stack overflow@10893"
+            "InternalError:stack overflow@undefined"
         );
         assert_eq!(outcome("{\"a\":", "0", "}", PARSE_DEPTH, ""), "OK");
         assert_eq!(
             outcome("{\"a\": ", "0", "}", PARSE_DEPTH + 1, ""),
-            "SyntaxError:stack overflow@65353"
+            "InternalError:stack overflow@undefined"
         );
 
         assert_eq!(outcome("[", "0", "]", REVIVER_DEPTH, reviver), "OK");
@@ -119,7 +119,7 @@ fn deep_json_never_aborts_and_the_runtime_recovers() {
             for depth in [PARSE_DEPTH + 1, 1_000_000] {
                 let thrown = parse_outcome(&mut context, "[", "0", "]", depth, "");
                 assert!(
-                    thrown.starts_with("SyntaxError:stack overflow@"),
+                    thrown.starts_with("InternalError:stack overflow@"),
                     "depth {depth} on a {size}-byte thread: {thrown}"
                 );
             }

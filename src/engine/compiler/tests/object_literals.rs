@@ -198,6 +198,8 @@ fn object_literal_super_references_authenticate_home_object_and_quickjs_stack_fo
                     Instruction::GetLocal(_),
                     Instruction::GetSuper
                 ]
+                    // A computed key is read before the prototype.
+                    | [Instruction::Swap, Instruction::GetSuper, Instruction::Swap]
             )
         })
     }));

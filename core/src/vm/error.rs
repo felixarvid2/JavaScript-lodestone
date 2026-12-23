@@ -905,7 +905,7 @@ pub(crate) fn scratch(cx: &mut Cx<'_>, bytes: usize, keep: &[Value]) -> Result<(
         return Ok(());
     }
     cx.heap
-        .charge(bytes, keep)
+        .admit(bytes, keep)
         .map_err(|error| heap_error(cx, error))
 }
 

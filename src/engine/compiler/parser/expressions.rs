@@ -1206,7 +1206,13 @@ impl<'source> Parser<'source> {
                 "identifier Reference marker did not point to a getter",
             ));
         };
-        let object_environment = self.parser_scope_has_authored_with(function_id, *scope)?;
+        // The Reference is resolved before the right side runs: a `with`
+        // object, or the variables a sloppy direct `eval` on the right adds,
+        // must not change which binding it names. (A call has no right side.)
+        let with = self.parser_scope_has_authored_with(function_id, *scope)?;
+        let early =
+            !with && reference_access != IdentifierReferenceAccess::Call && self.eval_ahead();
+        let object_environment = with || early;
         let span_id = *span;
         let reference = IdentifierReference {
             name: *name,
@@ -1214,6 +1220,10 @@ impl<'source> Parser<'source> {
             scope: *scope,
             object_environment,
         };
+        if early {
+            let start = reference.span.start.byte_offset;
+            self.current_ir_mut().early_references.push(start);
+        }
         let function = self.current_ir_mut();
         function.context.last_identifier_reference = None;
         if object_environment {
@@ -1328,7 +1338,9 @@ impl<'source> Parser<'source> {
                 "identifier Reference operation disappeared",
             ));
         };
-        let object_environment = self.parser_scope_has_authored_with(function_id, *scope)?;
+        let with = self.parser_scope_has_authored_with(function_id, *scope)?;
+        let early = !with && self.eval_ahead();
+        let object_environment = with || early;
         let span_id = *span;
         let reference = IdentifierReference {
             name: *name,
@@ -1336,6 +1348,10 @@ impl<'source> Parser<'source> {
             scope: *scope,
             object_environment,
         };
+        if early {
+            let start = reference.span.start.byte_offset;
+            self.current_ir_mut().early_references.push(start);
+        }
         let function = self.current_ir_mut();
         function.context.last_identifier_reference = None;
         if object_environment {
@@ -1361,6 +1377,23 @@ impl<'source> Parser<'source> {
                 })?;
         }
         Ok(Some(reference))
+    }
+
+    /// Whether sloppy code names `eval` near here, past an assignment
+    /// operator. A guess in one direction only: a wrong "yes" costs an
+    /// assignment a few instructions. An `eval` further off than this is
+    /// missed, and its new variable takes the assignment.
+    fn eval_ahead(&self) -> bool {
+        const REACH: usize = 256;
+        if self.current_ir().strict {
+            return false;
+        }
+        let source = self.lexer.source().as_bytes();
+        let start = self.current().span.start.byte_offset;
+        let end = source.len().min(start + REACH);
+        source
+            .get(start..end)
+            .is_some_and(|text| text.windows(4).any(|word| word == b"eval"))
     }
 
     /// Remove the final getter while leaving its already-evaluated base/key

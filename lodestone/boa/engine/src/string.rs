@@ -328,12 +328,34 @@ impl Default for JsString {
     }
 }
 
+/// The code units of `text`, whose long stretches of ASCII are copied and not
+/// decoded.
+fn wide_units(text: &str) -> Vec<u16> {
+    let mut units = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let ascii = rest
+            .bytes()
+            .position(|byte| !byte.is_ascii())
+            .unwrap_or(rest.len());
+        units.extend(rest.as_bytes()[..ascii].iter().map(|&byte| u16::from(byte)));
+        rest = &rest[ascii..];
+        let wide = rest
+            .bytes()
+            .position(|byte| byte.is_ascii())
+            .unwrap_or(rest.len());
+        units.extend(rest[..wide].encode_utf16());
+        rest = &rest[wide..];
+    }
+    units
+}
+
 impl From<&str> for JsString {
     fn from(text: &str) -> Self {
         if text.is_ascii() {
             JsString(Units::Latin1(text.as_bytes().into()))
         } else {
-            JsString::from(text.encode_utf16().collect::<Vec<u16>>().as_slice())
+            JsString::from(wide_units(text).as_slice())
         }
     }
 }

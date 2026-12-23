@@ -261,6 +261,7 @@ fn class_op_rooted(
             );
             let target = private_target(cx, target)?;
             let key = private_name(cx, name)?;
+            check_stampable(cx, target)?;
             object::materialize(cx, target)?;
             if cx.heap.lookup_own(target, key).is_some() {
                 return Err(error::type_error(
@@ -595,9 +596,22 @@ fn ensure_brand(cx: &mut Cx<'_>, home: ObjectId) -> Result<Value, Throw> {
     Ok(Value::symbol(brand))
 }
 
+/// A non-extensible object takes no new private element
+/// (`PrivateFieldAdd`, `PrivateMethodOrAccessorAdd`).
+fn check_stampable(cx: &mut Cx<'_>, target: ObjectId) -> Result<(), Throw> {
+    if object::is_extensible(cx, target)? {
+        return Ok(());
+    }
+    Err(error::type_error(
+        cx,
+        "cannot add a private element to a non-extensible object",
+    ))
+}
+
 fn add_brand(cx: &mut Cx<'_>, home: ObjectId, target: ObjectId) -> Result<(), Throw> {
     let brand = ensure_brand(cx, home)?;
     let key = private_key(brand);
+    check_stampable(cx, target)?;
     object::materialize(cx, target)?;
     if cx.heap.lookup_own(target, key).is_some() {
         return Err(error::type_error(cx, "private method is already present"));

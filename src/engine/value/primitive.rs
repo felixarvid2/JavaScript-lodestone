@@ -1,11 +1,12 @@
+#[cfg(test)]
 use std::cell::Cell;
-use std::cell::RefCell;
 use std::collections::TryReserveError;
 use std::fmt;
 
 use std::hash::{Hash, Hasher};
 use std::iter::FusedIterator;
-use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, Weak};
 
 use crate::engine::api::error::{Error, ErrorKind, NativeErrorMessage};
 use crate::engine::value::bigint::JsBigInt;
@@ -14,7 +15,7 @@ use crate::engine::value::bigint::JsBigInt;
 /// values. Compact Latin-1/UTF-16 leaves and bounded ropes mirror QuickJS's
 /// current representation while preserving lone surrogates.
 #[derive(Clone)]
-pub struct JsString(Rc<StringRepr>);
+pub struct JsString(Arc<StringRepr>);
 
 /// Non-owning handle to a String value ([`JsString::downgrade`]): `upgrade`
 /// recovers the same string while another handle keeps it alive.
@@ -103,14 +104,15 @@ pub fn fail_next_trim_reservation_for_test() {
 }
 
 struct StringRepr {
-    content_hash: Cell<Option<u32>>,
+    /// The hash plus one, or zero while it is not known.
+    content_hash: AtomicU64,
     data: StringData,
 }
 
 impl StringRepr {
-    fn allocate(data: StringData) -> Rc<Self> {
-        Rc::new(Self {
-            content_hash: Cell::new(None),
+    fn allocate(data: StringData) -> Arc<Self> {
+        Arc::new(Self {
+            content_hash: AtomicU64::new(0),
             data,
         })
     }
@@ -133,7 +135,13 @@ struct RopeRepr {
     /// QuickJS rewrites a shared rope to `flat + empty` after ToString while
     /// retaining its tag and cached depth. The state transition releases the
     /// old children and preserves that exact observable performance shape.
-    state: RefCell<RopeState>,
+    state: RwLock<RopeState>,
+}
+
+impl RopeRepr {
+    fn state(&self) -> RwLockReadGuard<'_, RopeState> {
+        self.state.read().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 enum RopeState {
@@ -311,7 +319,7 @@ impl Iterator for Utf16Units {
                 StringData::Latin1(_) | StringData::Utf16(_) => {
                     self.current_flat = Some((node, 0));
                 }
-                StringData::Rope(rope) => match &*rope.state.borrow() {
+                StringData::Rope(rope) => match &*rope.state() {
                     RopeState::Tree { left, right } => {
                         self.push(right.clone());
                         self.push(left.clone());
@@ -342,7 +350,7 @@ impl Iterator for Utf16Units {
             }
             match node.0.data() {
                 StringData::Latin1(_) | StringData::Utf16(_) => self.current_flat = Some((node, 0)),
-                StringData::Rope(rope) => match &*rope.state.borrow() {
+                StringData::Rope(rope) => match &*rope.state() {
                     RopeState::Tree { left, right } => {
                         self.push(right.clone());
                         self.push(left.clone());
@@ -456,28 +464,29 @@ impl JsString {
 
     #[must_use]
     pub fn downgrade(&self) -> WeakJsString {
-        WeakJsString(Rc::downgrade(&self.0))
+        WeakJsString(Arc::downgrade(&self.0))
     }
 
     #[must_use]
     pub fn same_representation(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     /// The address of the representation, which [`Self::same_representation`]
     /// compares; it identifies the string while a clone of it is alive.
     #[must_use]
     pub(crate) fn address(&self) -> usize {
-        Rc::as_ptr(&self.0).addr()
+        Arc::as_ptr(&self.0).addr()
     }
 
     #[must_use]
     pub fn content_hash(&self) -> u32 {
-        if let Some(hash) = self.0.content_hash.get() {
-            return hash;
+        if let Some(known) = self.0.content_hash.load(Ordering::Relaxed).checked_sub(1) {
+            return known as u32;
         }
         let hash = self.quickjs_hash(0);
-        self.0.content_hash.set(Some(hash));
+        let known = u64::from(hash) + 1;
+        self.0.content_hash.store(known, Ordering::Relaxed);
         hash
     }
 
@@ -710,7 +719,7 @@ impl JsString {
         match self.0.data() {
             StringData::Latin1(units) => units.get(index).copied().map(u16::from),
             StringData::Utf16(units) => units.get(index).copied(),
-            StringData::Rope(rope) => match &*rope.state.borrow() {
+            StringData::Rope(rope) => match &*rope.state() {
                 RopeState::Linearized { flat } => flat.code_unit_at(index),
                 RopeState::Tree { left, right } => {
                     if index < left.len() {
@@ -835,7 +844,7 @@ impl JsString {
                 .expect("String flat-leaf traversal stack contained a hole");
             match node.0.data() {
                 StringData::Latin1(_) | StringData::Utf16(_) => visitor(&node),
-                StringData::Rope(rope) => match &*rope.state.borrow() {
+                StringData::Rope(rope) => match &*rope.state() {
                     RopeState::Tree { left, right } => {
                         assert!(
                             stack_len + 2 <= stack.len(),
@@ -868,7 +877,7 @@ impl JsString {
     }
 
     fn rope_children(rope: &RopeRepr) -> (Self, Self) {
-        match &*rope.state.borrow() {
+        match &*rope.state() {
             RopeState::Tree { left, right } => (left.clone(), right.clone()),
             RopeState::Linearized { flat } => (flat.clone(), Self::from_static("")),
         }
@@ -920,7 +929,7 @@ impl JsString {
             len,
             is_wide: left.is_wide() || right.is_wide(),
             depth,
-            state: RefCell::new(RopeState::Tree { left, right }),
+            state: RwLock::new(RopeState::Tree { left, right }),
         }))))
     }
 
@@ -948,7 +957,7 @@ impl JsString {
                 .expect("String rope rebalance stack contained a hole");
             match node.0.data() {
                 StringData::Rope(rope) => {
-                    match &*rope.state.borrow() {
+                    match &*rope.state() {
                         RopeState::Tree { left, right } => {
                             assert!(
                                 pending_len + 2 <= pending.len(),
@@ -1013,7 +1022,7 @@ impl JsString {
         let StringData::Rope(rope) = self.0.data() else {
             return self.clone();
         };
-        if let RopeState::Linearized { flat } = &*rope.state.borrow() {
+        if let RopeState::Linearized { flat } = &*rope.state() {
             return flat.clone();
         }
         let flattened = if rope.is_wide {
@@ -1029,7 +1038,7 @@ impl JsString {
                 .collect::<Vec<_>>();
             Self(StringRepr::allocate(StringData::Latin1(units)))
         };
-        *rope.state.borrow_mut() = RopeState::Linearized {
+        *rope.state.write().unwrap_or_else(PoisonError::into_inner) = RopeState::Linearized {
             flat: flattened.clone(),
         };
         flattened
@@ -1402,10 +1411,10 @@ impl JsString {
             return Ok(false);
         }
 
-        if let Some(repr) = Rc::get_mut(&mut self.0) {
+        if let Some(repr) = Arc::get_mut(&mut self.0) {
             // Only this exclusive mutation can change code units. Shared rope
             // linearization preserves content and therefore preserves its hash.
-            repr.content_hash.set(None);
+            *repr.content_hash.get_mut() = 0;
             match (&mut repr.data, other.0.data()) {
                 (StringData::Latin1(left), StringData::Latin1(right)) => {
                     reserve(left, right.len())?;
@@ -1641,7 +1650,7 @@ fn encode_quickjs_utf8(output: &mut [u8; 4], code_point: u32) -> usize {
 
 impl PartialEq for JsString {
     fn eq(&self, other: &Self) -> bool {
-        if Rc::ptr_eq(&self.0, &other.0) {
+        if Arc::ptr_eq(&self.0, &other.0) {
             return true;
         }
         if self.len() != other.len() {
@@ -1792,6 +1801,8 @@ mod tests {
 
     use std::hash::{Hash, Hasher};
     use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
 
     use super::{
         JsString, JsStringError, PrimitiveValue, StringData, StringRepr, number_to_string,
@@ -1805,7 +1816,7 @@ mod tests {
             flat.content_hash(),
             JsString::from_static("abc").content_hash()
         );
-        assert!(flat.0.content_hash.get().is_some());
+        assert_ne!(flat.0.content_hash.load(Ordering::Relaxed), 0);
         assert!(
             flat.try_concat_in_place(&JsString::from_static("def"))
                 .unwrap()
@@ -1847,42 +1858,48 @@ mod tests {
     fn owned_concat_preserves_aliases_width_identity_and_rope_content() {
         let empty = JsString::from_static("");
         let narrow = JsString::from_owned_latin1(b"abc".to_vec());
-        assert!(Rc::ptr_eq(&empty.try_concat(&narrow).unwrap().0, &narrow.0));
-        assert!(Rc::ptr_eq(&narrow.try_concat(&empty).unwrap().0, &narrow.0));
-        let identity = Rc::as_ptr(&narrow.0);
+        assert!(Arc::ptr_eq(
+            &empty.try_concat(&narrow).unwrap().0,
+            &narrow.0
+        ));
+        assert!(Arc::ptr_eq(
+            &narrow.try_concat(&empty).unwrap().0,
+            &narrow.0
+        ));
+        let identity = Arc::as_ptr(&narrow.0);
         let grown = narrow.concat_owned(&JsString::from_static("d")).unwrap();
-        assert_eq!(Rc::as_ptr(&grown.0), identity);
+        assert_eq!(Arc::as_ptr(&grown.0), identity);
         assert_eq!(grown.to_string(), "abcd");
         let alias = grown.clone();
         let copied = grown.concat_owned(&JsString::from_static("e")).unwrap();
         assert_eq!(alias.to_string(), "abcd");
         assert_eq!(copied.to_string(), "abcde");
-        assert!(!Rc::ptr_eq(&alias.0, &copied.0));
+        assert!(!Arc::ptr_eq(&alias.0, &copied.0));
         let wide = JsString::from_owned_utf16(vec![0xd800]);
-        let identity = Rc::as_ptr(&wide.0);
+        let identity = Arc::as_ptr(&wide.0);
         let wide = wide.concat_owned(&JsString::from_static("x")).unwrap();
-        assert_eq!(Rc::as_ptr(&wide.0), identity);
+        assert_eq!(Arc::as_ptr(&wide.0), identity);
         assert_eq!(wide.utf16_units().collect::<Vec<_>>(), vec![0xd800, 120]);
         let wide = wide
             .concat_owned(&JsString::from_owned_utf16(vec![0xdc00]))
             .unwrap();
-        assert_eq!(Rc::as_ptr(&wide.0), identity);
+        assert_eq!(Arc::as_ptr(&wide.0), identity);
         let widened = JsString::from_static("a").concat_owned(&wide).unwrap();
         assert_eq!(
             widened.utf16_units().collect::<Vec<_>>(),
             vec![97, 0xd800, 120, 0xdc00]
         );
         let weak_owner = JsString::from_owned_latin1(b"weak".to_vec());
-        let weak = Rc::downgrade(&weak_owner.0);
-        let identity = Rc::as_ptr(&weak_owner.0);
+        let weak = Arc::downgrade(&weak_owner.0);
+        let identity = Arc::as_ptr(&weak_owner.0);
         let weak_result = weak_owner
             .concat_owned(&JsString::from_static("!"))
             .unwrap();
-        assert_ne!(Rc::as_ptr(&weak_result.0), identity);
+        assert_ne!(Arc::as_ptr(&weak_result.0), identity);
         assert!(weak.upgrade().is_none());
         let suffix = JsString::from_static("xy");
         let mut owned = JsString::from_owned_latin1(b"start".to_vec());
-        let identity = Rc::as_ptr(&owned.0);
+        let identity = Arc::as_ptr(&owned.0);
         let mut reference = owned.clone();
         // Release the temporary alias before beginning owned append.
         reference = reference.try_concat(&suffix).unwrap();
@@ -1891,7 +1908,7 @@ mod tests {
             owned = owned.concat_owned(&suffix).unwrap();
             reference = reference.try_concat(&suffix).unwrap();
         }
-        assert_eq!(Rc::as_ptr(&owned.0), identity);
+        assert_eq!(Arc::as_ptr(&owned.0), identity);
         assert!(owned.is_flat());
         for _ in 0..8900 {
             owned = owned.concat_owned(&suffix).unwrap();
@@ -1916,9 +1933,9 @@ mod tests {
         ] {
             let mut left = JsString::from_owned_latin1(vec![b'a'; left_len]);
             let right = JsString::from_owned_latin1(vec![b'b'; right_len]);
-            let identity = Rc::as_ptr(&left.0);
+            let identity = Arc::as_ptr(&left.0);
             assert_eq!(left.try_concat_in_place(&right).unwrap(), expected_in_place);
-            assert_eq!(Rc::as_ptr(&left.0), identity);
+            assert_eq!(Arc::as_ptr(&left.0), identity);
             if expected_in_place {
                 assert!(left.is_flat());
                 assert_eq!(left.len(), left_len + right_len);
@@ -2493,7 +2510,7 @@ mod tests {
             panic!("513-unit right fringe did not remain nested");
         };
         let (unmerged_left, _) = JsString::rope_children(no_tail_merge_rope);
-        assert!(Rc::ptr_eq(&unmerged_left.0, &threshold_rope.0));
+        assert!(Arc::ptr_eq(&unmerged_left.0, &threshold_rope.0));
 
         let left_513_rope = right_513.try_concat(&flat_8192).unwrap();
         let no_head_merge = one.try_concat(&left_513_rope).unwrap();
@@ -2502,7 +2519,7 @@ mod tests {
             panic!("513-unit left fringe did not remain nested");
         };
         let (_, unmerged_right) = JsString::rope_children(no_head_merge_rope);
-        assert!(Rc::ptr_eq(&unmerged_right.0, &left_513_rope.0));
+        assert!(Arc::ptr_eq(&unmerged_right.0, &left_513_rope.0));
 
         let right_rope = short_512.try_concat(&right_513).unwrap();
         assert_eq!(right_rope.depth(), 1);
@@ -2519,12 +2536,12 @@ mod tests {
         let large_flat = JsString::try_from_utf8(&"q".repeat(8193)).unwrap();
         let empty_plus_flat = empty.try_concat(&large_flat).unwrap();
         assert!(empty_plus_flat.is_flat());
-        assert!(Rc::ptr_eq(&empty_plus_flat.0, &large_flat.0));
+        assert!(Arc::ptr_eq(&empty_plus_flat.0, &large_flat.0));
         let rope = large_flat.try_concat(&one).unwrap();
         let empty_plus_rope = empty.try_concat(&rope).unwrap();
-        assert!(Rc::ptr_eq(&empty_plus_rope.0, &rope.0));
+        assert!(Arc::ptr_eq(&empty_plus_rope.0, &rope.0));
         let rope_plus_empty = rope.try_concat(&empty).unwrap();
-        assert!(Rc::ptr_eq(&rope_plus_empty.0, &rope.0));
+        assert!(Arc::ptr_eq(&rope_plus_empty.0, &rope.0));
 
         let cached_flat = rope.linearize();
         assert!(cached_flat.is_flat());
@@ -2638,7 +2655,7 @@ mod tests {
             Err(JsStringError::TooLong)
         ));
         let exact_plus_empty = exact_max.try_concat(&JsString::from_static("")).unwrap();
-        assert!(Rc::ptr_eq(&exact_plus_empty.0, &exact_max.0));
+        assert!(Arc::ptr_eq(&exact_plus_empty.0, &exact_max.0));
     }
 
     #[test]

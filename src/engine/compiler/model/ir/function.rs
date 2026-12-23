@@ -105,6 +105,9 @@ pub(in crate::engine::compiler) struct FunctionIr {
     pub(in crate::engine::compiler) lazy: Option<Box<lazy::LazyStub>>,
     /// Completed body boundary, retained for suspension metadata validation.
     pub(in crate::engine::compiler) body_parsed: bool,
+    /// Where the assignment targets start whose Reference is resolved before
+    /// the right side because it names `eval`.
+    pub(in crate::engine::compiler) early_references: Vec<usize>,
     /// Parent function plus the scope which was current at this function's
     /// definition. This is QuickJS `parent` + `parent_scope_level` as one
     /// invariant-preserving typed link.
@@ -476,6 +479,7 @@ impl FunctionIr {
             super_call_allowed: super_capabilities.super_call_allowed,
             super_allowed: super_capabilities.super_allowed,
             arguments_forbidden: false,
+            early_references: Vec::new(),
             source,
             function_name: options.function_name,
             private_name_binding: options.private_name_binding,
@@ -835,7 +839,7 @@ pub(in crate::engine::compiler) struct FunctionTree<'source> {
     /// A buffer identifier resolution reuses for ancestor paths.
     pub(in crate::engine::compiler) path_scratch: Vec<FunctionId>,
     /// What the tree's lazy functions share, when it may have some.
-    pub(in crate::engine::compiler) lazy: Option<std::rc::Rc<lazy::LazySource>>,
+    pub(in crate::engine::compiler) lazy: Option<std::sync::Arc<lazy::LazySource>>,
     /// Whether a stub reads a name it cannot capture: the source is to be
     /// compiled again without stubs.
     pub(in crate::engine::compiler) needs_whole: bool,

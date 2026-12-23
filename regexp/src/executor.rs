@@ -1327,6 +1327,11 @@ where
                     fail_branch!();
                 }
             }
+            Instruction::BufferEndBeforeTerminator => {
+                if !at_final_terminator(input, state.position, unicode) {
+                    fail_branch!();
+                }
+            }
             Instruction::WordBoundary {
                 inverted,
                 ignore_case,
@@ -1605,6 +1610,26 @@ const fn is_high_surrogate(unit: u16) -> bool {
 
 const fn is_low_surrogate(unit: u16) -> bool {
     unit >= 0xdc00 && unit <= 0xdfff
+}
+
+/// Whether `position` is the end of `input`, or one line terminator sequence
+/// (a `<CR><LF>` counts as one) short of it.
+#[cold]
+#[inline(never)]
+fn at_final_terminator<T: Copy + Into<u16>>(input: &[T], position: usize, unicode: bool) -> bool {
+    if position == input.len() {
+        return true;
+    }
+    let Some((first, next)) = read_character(input, position, unicode) else {
+        return false;
+    };
+    if !is_line_terminator(first) {
+        return false;
+    }
+    next == input.len()
+        || first == 0x0d
+            && read_character(input, next, unicode)
+                .is_some_and(|(second, end)| second == 0x0a && end == input.len())
 }
 
 const fn is_line_terminator(character: u32) -> bool {

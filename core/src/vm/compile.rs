@@ -19,6 +19,7 @@ use super::native::CallSite;
 use super::{Cx, Throw, error, ops};
 use crate::ErrorKind;
 use crate::bytecode::{CodeStore, CodeUnit, CodeUnitId, Units, ValidateError, validate};
+use crate::heap::compiled::Compiled;
 use crate::heap::hash::FxHashMap;
 use crate::heap::{AtomMode, BytecodeTemplate, Heap, HeapError};
 use crate::runtime::{Intrinsic, Realm};
@@ -525,6 +526,21 @@ pub(crate) fn compile_named(
     let Some(compile) = cx.host.compile else {
         return Err(super::object::unsupported(cx, "eval"));
     };
+    let key = match kind {
+        CompileKind::IndirectEval => Some(&[0][..]),
+        CompileKind::Function => Some(&[1][..]),
+        // A descriptor is never one byte.
+        CompileKind::DirectEval(descriptor) => Some(descriptor),
+        _ => None,
+    };
+    let key = key.filter(|_| filename == "<input>" && Compiled::keeps(source));
+    let realm = cx.heap.realm;
+    if let Some(key) = key
+        && let Some(kept) = cx.heap.compiled.get(realm, key, source)
+    {
+        cx.heap.vm.work(source.len());
+        return super::interp::closure_again(cx, kept);
+    }
     // The front end's trees are not charged while they are built: a source
     // the cap could not hold is refused before it starts.
     let bytes = source.len().saturating_mul(SOURCE_BYTES);
@@ -539,9 +555,14 @@ pub(crate) fn compile_named(
         &mut Compiler::new(cx.heap, cx.static_code, cx.realm),
         &request,
     );
-    match result {
-        Ok(function) => Ok(function),
-        Err(failure) => Err(throw_failure(cx, failure)),
+    match (result, key) {
+        (Ok(function), Some(key)) => {
+            // Kept as compiled; the caller gets a closure of its own.
+            cx.heap.compiled.insert(realm, key, source, function);
+            super::interp::closure_again(cx, function)
+        }
+        (Ok(function), None) => Ok(function),
+        (Err(failure), _) => Err(throw_failure(cx, failure)),
     }
 }
 

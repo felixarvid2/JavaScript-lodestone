@@ -1,0 +1,81 @@
+a=1 b=3 c=undefined d=2 h=5
+a=1 b=7 c=3
+a=1 b=2
+a=3 b=5
+a=1 b=2 p=1 q=2 c=3
+a=9 b=2 p=1 q=2
+a=1 b=2 m=m() { return super.toString; } c=3
+a=3 b=2 g~ c=4
+a=3 b=2 c=4
+0=zero 1=one a=1 b=2 c=4
+a=1 b=2 c1=3 d=4
+a=1 b=2 c=3
+true
+70 0 47 48 49 69
+70 0 47 48 49 69
+70 0 47 48 49 69
+a=x0 b=y c=3
+a=x1 b=y c=3
+a=x2 b=y c=3
+{"depth":3,"inner":{"depth":2,"inner":{"depth":1,"inner":{"depth":0,"inner":null,"last":1},"last":1},"last":1},"last":1}
+threw 0
+a=1 b=1 c=2
+threw 1
+a=1 b=1 c=2
+threw 2
+a=1 b=1 c=2
+p=1 q=2
+p=1 q=3 r=4
+x=1
+0=7 1=8
+1=one 2=two b=1 a=2
+b=1 a=3 Symbol(Symbol.iterator)=2
+g=5 h=6
+q=2 p=1
+a=1 c=3 d=4
+b=2
+a=1 b=2
+own=2
+k0=0 k1=1 k2=2 k3=3 k4=4 k5=5 k6=6 k7=7 k8=8 k9=9 k10=10 k11=11 k12=12 k13=13 k14=14 k15=15 k16=16 k17=17 k18=18 k19=19 k20=20 k21=21 k22=22 k23=23 k24=24 k25=25 k26=26 k27=27 k28=28 k29=29 k30=30 k31=31 k32=32 k33=33 k34=34 k35=35 k36=36 k37=37 k38=38 k39=39 k40=40 k41=41 k42=42 k43=43 k44=44 k45=45 k46=46 k47=47 k48=48 k49=49 k50=50 k51=51 k52=52 k53=53 k54=54 k55=55 k56=56 k57=57 k58=58 k59=59 k60=60 k61=61 k62=62 k63=63 k64=64 k65=65 k66=66 k67=67 k68=68 k69=69 z=1
+p=1 q=2 | p=10 s=1
+b=2 c=3
+d=5
+p=1 q=2
+p=1 q=2
+q=2 z=2 p=1
+a=1
+0=1 length=3!e!c a=1
+p=1
+q~ p=1
+2,2,2,own2,own2,own2
+c=3
+TypeError 
+TypeError q=1!w!c
+TypeError q=1!w!e!c p=1
+TypeError p=1
+x=1 y=2
+p=1 q=2
+[["p","q"],[1,2],[["p",1],["q",2]]]
+[[],[],[]]
+[["1","2","b","a"],["one","two",1,2],[["1","one"],["2","two"],["b",1],["a",2]]]
+[["0","2"],[1,3],[["0",1],["2",3]]]
+[["0","1","2"],["s","t","r"],[["0","s"],["1","t"],["2","r"]]]
+[["g","h"],[4,5],[["g",4],["h",5]]]
+[[],[],[]]
+[[],[],[]]
+[[],[],[]]
+3 2 q,2,3
+a,b  own,up up
+a,c
+0,1 0,1  0,x 
+a,3
+a  0,1
+a,b  own,up up
+a,c
+0,1 0,1  0,x 
+a,3
+a  0,1
+a,late 0,extra,late late
+a 0 x
+function0false,function0ftrue,function0false,function0true,function0false,function0ftrue,function0false,function0true,function0false,function0ftrue,function0false,function0true 1 2 true 2
+TypeError
