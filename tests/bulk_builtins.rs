@@ -365,3 +365,19 @@ fn spread_and_array_from_of_sets() {
         "8;8;10,20;10,20;true;1,2;-1,-2;7;7",
     );
 }
+
+#[test]
+fn normalization_of_latin_1_and_wider_text() {
+    check(
+        "var r = [], long = 'ab\\u00e9'.repeat(2000);
+         r.push('b\\u00e9'.localeCompare('b\\u00c9'), 'ab'.localeCompare('abc'),
+                ''.localeCompare(''), long.localeCompare(long + ''));
+         r.push('\\u00e9'.localeCompare('e\\u0301'), 'e\\u0301x'.localeCompare('\\u00e9x'),
+                '\\u00ff'.localeCompare('\\u0100'));
+         r.push(long.normalize() === long, long.normalize('NFD').length,
+                long.normalize('NFD').normalize() === long);
+         r.push('a\\u00a0b\\u00bd'.normalize('NFKC'), '\\u00a8'.normalize('NFKD').length);
+         r.join()",
+        "1,-1,0,0,0,0,-1,true,8000,true,a b1\u{2044}2,2",
+    );
+}

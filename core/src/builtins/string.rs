@@ -824,6 +824,17 @@ pub(super) fn locale_compare(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
         Ok(oxide_regexp::unicode::CodeUnitBuf::Utf16(units)) => units,
         Err(_) => text,
     };
+    // Latin-1 text is in NFC as it is: its units give the order.
+    if cx.heap.string_is_one_byte(string) && cx.heap.string_is_one_byte(that) {
+        let compared = length(cx, string).min(length(cx, that));
+        cx.heap.vm.work(compared);
+        let a = cx.heap.string(string).repr().view();
+        let b = cx.heap.string(that).repr().view();
+        let (UnitSlice::OneByte(a), UnitSlice::OneByte(b)) = (a, b) else {
+            unreachable!("one-byte strings");
+        };
+        return Ok(Value::int32(a.cmp(b) as i32));
+    }
     let (a, b) = (units(cx, string)?, units(cx, that)?);
     error::scratch(cx, (a.len() + b.len()).saturating_mul(8), &[])?;
     let (a, b) = (normalize(a), normalize(b));
@@ -850,6 +861,10 @@ pub(super) fn normalize(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
             _ => return Err(error::range_error(cx, "bad normalization form")),
         }
     };
+    // Latin-1 text is in NFC as it is.
+    if form == NormalizationForm::Nfc && cx.heap.string_is_one_byte(string) {
+        return Ok(Value::string(string));
+    }
     let text = units(cx, string)?;
     error::scratch(cx, text.len().saturating_mul(8), &[])?;
     cx.heap.vm.work(text.len().saturating_mul(8));
