@@ -662,3 +662,79 @@ fn a_dropped_context_frees_rings_of_host_objects() {
     drop(context);
     assert_eq!((finalized.get(), Rc::strong_count(&owned)), (3, 1));
 }
+
+#[test]
+fn a_long_wide_string_passed_again_is_the_same_text() {
+    let mut context = Context::default();
+    let texts: Vec<_> = (0..6)
+        .map(|n| {
+            js_string!(format!(
+                "{n}: {} – é 🦀 {}",
+                "x".repeat(2000),
+                "y".repeat(n)
+            ))
+        })
+        .collect();
+    thread_local! {
+        static TEXTS: RefCell<Vec<boa_engine::JsString>> = const { RefCell::new(Vec::new()) };
+    }
+    TEXTS.set(texts.clone());
+    // More texts than are kept, each asked for several times, with
+    // collections between, and with texts nobody else holds.
+    let give = NativeFunction::from_fn_ptr(|_, args, context| {
+        let n = args[0].to_number(context)? as usize;
+        Ok(TEXTS.with_borrow(|texts| texts[n].clone()).into())
+    });
+    context
+        .register_global_builtin_callable(js_string!("give"), 1, give)
+        .unwrap();
+    for round in 0..3 {
+        for (n, expected) in texts.iter().enumerate() {
+            for _ in 0..3 {
+                let got = eval(&mut context, &format!("give({n})"));
+                assert_eq!(
+                    got.as_string().as_ref(),
+                    Some(expected),
+                    "round {round}, text {n}"
+                );
+            }
+            let length = eval(&mut context, &format!("(give({n}) + give({n})).length"));
+            assert_eq!(
+                length.to_number(&mut context).unwrap() as usize,
+                2 * expected.len()
+            );
+        }
+        let alone = js_string!(format!("{round}–{}", "z".repeat(3000)));
+        let got = context
+            .global_object()
+            .get(js_string!("String"), &mut context)
+            .and_then(|string| {
+                let string = string.as_callable().unwrap().clone();
+                string.call(&JsValue::undefined(), &[alone.into()], &mut context)
+            })
+            .unwrap();
+        assert_eq!(got.as_string().unwrap().len(), 3002);
+        context.collect_garbage();
+    }
+}
+
+#[test]
+fn text_becomes_the_same_units_however_wide_it_is() {
+    for text in [
+        "",
+        "plain",
+        "é",
+        "aé",
+        "éa",
+        "a–b",
+        "–",
+        "🦀",
+        "ab🦀🦀cd–é e",
+        "日本語 and ASCII 日本",
+    ] {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let made = js_string!(text);
+        assert_eq!(made.iter().collect::<Vec<_>>(), units, "{text}");
+        assert_eq!(made.to_std_string().unwrap(), text);
+    }
+}
