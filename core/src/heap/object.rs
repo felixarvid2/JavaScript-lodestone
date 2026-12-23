@@ -374,6 +374,9 @@ pub enum InternalData {
     /// A host function's body (`InternalTag::NativeData` of a host
     /// closure); the record's slots are the values it captured.
     HostFn(crate::vm::native::HostBody),
+    /// What a proxy with this handler answers in Rust
+    /// (`InternalTag::HostData`).
+    HostTraps(crate::vm::native::HostTrapsBody),
     /// An embedder's value attached to a host object
     /// (`InternalTag::HostData`).
     HostData(alloc::rc::Rc<dyn core::any::Any>),
@@ -422,6 +425,7 @@ impl InternalData {
             | Self::View(_)
             | Self::HostFn(_)
             | Self::HostData(_)
+            | Self::HostTraps(_)
             | Self::Traced(_) => 0,
         }
     }

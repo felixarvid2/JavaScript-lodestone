@@ -820,6 +820,12 @@ pub(crate) fn host_datum<T: Trace + 'static>(data: T) -> (Rc<dyn Any>, HostTrace
     )
 }
 
+/// The data of type `T` in a host object's datum, unless borrowed mutably.
+pub(crate) fn host_ref<T: Trace + 'static>(data: &dyn Any) -> Option<Ref<'_, T>> {
+    let cell = data.downcast_ref::<HostCell<T>>()?.0.try_borrow().ok()?;
+    Ref::filter_map(cell, |object| object.as_ref().map(Object::data)).ok()
+}
+
 /// Reads a [`host_datum`].
 pub(crate) fn read_datum<T: Trace + 'static, R>(
     data: &dyn Any,

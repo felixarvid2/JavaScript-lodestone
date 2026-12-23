@@ -7,12 +7,14 @@
 use alloc::{format, vec::Vec};
 
 use super::error;
+use super::native::{HostAnswer, HostTraps};
 use super::object::{self, Descriptor};
 use super::ops;
 use super::{Cx, Throw};
+use crate::embed::NativeCx;
 use crate::heap::Heap;
 use crate::heap::atom::{KeyKind, PropertyKey};
-use crate::heap::object::{ObjectKind, flags};
+use crate::heap::object::{InternalData, InternalTag, ObjectKind, flags};
 use crate::runtime::Names;
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, StringId, Value};
@@ -31,6 +33,27 @@ pub(crate) fn is_revoked(heap: &Heap, proxy: ObjectId) -> bool {
 /// The target of `proxy`, revoked or not.
 pub(crate) fn target(heap: &Heap, proxy: ObjectId) -> ObjectId {
     heap.internal_slot(proxy, 0).as_object().expect("a target")
+}
+
+/// The target and the embedder's answers of `object`, if it is a proxy with
+/// a handler of `NativeCx::new_host_handler`.
+pub(crate) fn host_traps(
+    heap: &Heap,
+    object: ObjectId,
+) -> Option<(ObjectId, &alloc::rc::Rc<dyn HostTraps>)> {
+    if heap.object_kind(object) != ObjectKind::Proxy {
+        return None;
+    }
+    let handler = heap.internal_slot(object, 1).as_object()?;
+    if heap.internal_tag(handler) != InternalTag::HostData {
+        return None;
+    }
+    match &heap.internal(handler).data {
+        InternalData::HostTraps(traps) if !is_revoked(heap, object) => {
+            Some((target(heap, object), &traps.0))
+        }
+        _ => None,
+    }
 }
 
 /// Marks `proxy` revoked.
@@ -478,6 +501,17 @@ pub(crate) fn get(
 ) -> Result<Value, Throw> {
     scoped(cx, |cx| {
         root_key(cx, key);
+        if receiver == Value::object(proxy)
+            && let Some((target, traps)) = host_traps(cx.heap, proxy)
+        {
+            let traps = alloc::rc::Rc::clone(traps);
+            root(cx, receiver);
+            match traps.get(&mut NativeCx::from_cx(cx), target, key)? {
+                HostAnswer::Value(value) => return Ok(value),
+                HostAnswer::Target => return object::get(cx, target, key, receiver),
+                HostAnswer::Trap => {}
+            }
+        }
         let (target, handler, trap) = match dispatch(cx, proxy, |names| names.get, Some(512))? {
             Dispatch::Forward(target) => return object::get(cx, target, key, receiver),
             Dispatch::Trap {
@@ -523,6 +557,17 @@ pub(crate) fn set(
     cx.heap.vm.proxy_refused = false;
     scoped(cx, |cx| {
         root_key(cx, key);
+        if receiver == Value::object(proxy)
+            && let Some((target, traps)) = host_traps(cx.heap, proxy)
+        {
+            let traps = alloc::rc::Rc::clone(traps);
+            root(cx, receiver);
+            root(cx, value);
+            if let Some(done) = traps.set(&mut NativeCx::from_cx(cx), target, key, value)? {
+                cx.heap.vm.proxy_refused = !done;
+                return Ok(done);
+            }
+        }
         let (target, handler, trap) = match dispatch(cx, proxy, |names| names.set, Some(256))? {
             Dispatch::Forward(target) => return object::set(cx, target, key, value, receiver),
             Dispatch::Trap {

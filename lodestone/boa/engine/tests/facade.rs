@@ -10,7 +10,7 @@ use boa_engine::context::ContextBuilder;
 use boa_engine::module::{Module, ModuleLoaded, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::object::{ConstructorBuilder, JsObject, ObjectInitializer};
-use boa_engine::property::{Attribute, PropertyDescriptor};
+use boa_engine::property::{Attribute, PropertyDescriptor, PropertyKey};
 use boa_engine::{
     Context, JsData, JsNativeError, JsNativeErrorKind, JsResult, JsValue, NativeFunction, Source,
     js_string,
@@ -737,4 +737,83 @@ fn text_becomes_the_same_units_however_wide_it_is() {
         assert_eq!(made.iter().collect::<Vec<_>>(), units, "{text}");
         assert_eq!(made.to_std_string().unwrap(), text);
     }
+}
+
+/// A list whose elements are its indices, doubled.
+#[derive(JsData, Trace, Finalize)]
+struct Doubled(u32);
+
+struct DoubledTraps;
+
+impl boa_engine::traps::HostTraps for DoubledTraps {
+    fn get(
+        &self,
+        target: &boa_engine::traps::Target,
+        key: &PropertyKey,
+        _: &mut Context,
+    ) -> JsResult<boa_engine::traps::Answer> {
+        use boa_engine::traps::Answer;
+        let list = target.downcast_ref::<Doubled>().expect("the list");
+        Ok(match key {
+            PropertyKey::Index(i) if i.get() < list.0 => Answer::Value((i.get() * 2).into()),
+            PropertyKey::Index(_) => Answer::Value(JsValue::undefined()),
+            PropertyKey::String(name) if *name == js_string!("trapped") => Answer::Trap,
+            PropertyKey::String(name) if *name == js_string!("broken") => {
+                return Err(JsNativeError::range().with_message("broken").into());
+            }
+            _ => Answer::Target,
+        })
+    }
+
+    fn set(
+        &self,
+        _: &boa_engine::traps::Target,
+        key: &PropertyKey,
+        _: &JsValue,
+        _: &mut Context,
+    ) -> JsResult<Option<bool>> {
+        Ok(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+}
+
+#[test]
+fn a_host_answers_for_its_proxies_before_their_traps() {
+    let mut context = Context::default();
+    let context = &mut context;
+    let handler = context.host_handler(Rc::new(DoubledTraps)).unwrap();
+    let trap = eval(context, "(t, k, r) => 'trap ' + k");
+    handler
+        .create_data_property_or_throw(js_string!("get"), trap, context)
+        .unwrap();
+    let prototype = eval(context, "globalThis.P = { get me() { return this; } }; P")
+        .as_object()
+        .unwrap();
+    let target = JsObject::from_proto_and_data(prototype, Doubled(3));
+    let proxy = context.host_proxy(&target, &handler).unwrap();
+    let data = context.host_target(&proxy).unwrap();
+    assert_eq!(data.downcast_ref::<Doubled>().unwrap().0, 3);
+    assert!(context.host_target(&target).is_none());
+    let global = context.global_object();
+    global
+        .create_data_property_or_throw(js_string!("list"), proxy, context)
+        .unwrap();
+    let result = text(
+        context,
+        "'use strict';
+         const refused = f => { try { f(); return 'done'; } catch (e) { return e.name; } };
+         const child = Object.create(list);
+         const twice = new Proxy(list, {});
+         const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+         list.own = 7;
+         [list[1], list[3], list.trapped, list.me === list, list.own, refused(() => list.broken),
+          refused(() => { list[0] = 1; }), Reflect.set(list, 0, 1), child[1], child.own,
+          twice.trapped, 1 in list, 'own' in list].join()",
+    );
+    // An object that inherits from the proxy is another receiver: only the handler answers it.
+    assert_eq!(
+        result,
+        "2,,trap trapped,true,7,RangeError,TypeError,false,trap 1,trap own,trap trapped,false,true"
+    );
+    let plain = eval(context, "new Proxy({}, {})").as_object().unwrap();
+    assert!(context.host_target(&plain).is_none());
 }
