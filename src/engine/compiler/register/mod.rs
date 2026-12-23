@@ -2087,7 +2087,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let at = match literal {
                     Some((count, _)) => self.emit(|b| b.a_count(Opcode::NewObjectLit, dst, count)),
                     None => {
-                        let slots = self.literal_slots(pc);
+                        let slots = self.literal_slots(pc)?;
                         self.emit(|b| b.a_count(Opcode::NewObject, dst, slots))
                     }
                 };
@@ -2095,6 +2095,19 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                     self.literal_finishes.insert(last, at);
                 }
                 self.push_result(at)?;
+                if literal.is_none()
+                    && let Some((count, sparse)) = self.literal_indices(pc)?
+                {
+                    self.emit(|b| {
+                        b.raw(oxide_core::Insn::new(
+                            Opcode::ReserveIndices,
+                            dst,
+                            0,
+                            u8::from(sparse),
+                            count,
+                        ))
+                    });
+                }
             }
             I::ArrayFrom(count) => {
                 let count = usize::from(count);
@@ -3884,15 +3897,46 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         for (slot, &(at, _)) in fields.iter().enumerate() {
             self.literal_field_slots.insert(at, slot as u32);
         }
-        let slots = self.literal_slots(pc);
+        let slots = self.literal_slots(pc)?;
         Ok(Some((slots, fields.last().unwrap().0)))
+    }
+
+    /// What a literal with many index keys (the modules of a bundle, by
+    /// number) needs room for: elements up to its largest key, or, when most
+    /// of those would be holes, that many named properties (`true`).
+    fn literal_indices(&mut self, pc: usize) -> Result<Option<(u32, bool)>, LowerError> {
+        const MANY: u32 = 16;
+        let Some(depth) = self.analysis.depth[pc] else {
+            return Ok(None);
+        };
+        let (mut count, mut end) = (0u32, 0u32);
+        for next in pc + 1..self.code.len() {
+            let Some(at) = self.analysis.depth[next] else {
+                break;
+            };
+            if at <= depth {
+                break;
+            }
+            if at == depth + 2
+                && let Instruction::DefineField(name) | Instruction::DefineMethod { key: name, .. } =
+                    self.code[next]
+                && let oxide_core::heap::atom::KeyKind::Index(index) = self.name_key(name)?.kind()
+            {
+                count += 1;
+                end = end.max(index.saturating_add(1));
+            }
+        }
+        Ok((count >= MANY).then(|| {
+            let sparse = end / 8 > count;
+            (if sparse { count } else { end }, sparse)
+        }))
     }
 
     /// The `DefineField`s that fill the object literal created at `pc`: the
     /// slot count `NewObject` and `NewObjectLit` reserve.
-    fn literal_slots(&self, pc: usize) -> u32 {
+    fn literal_slots(&mut self, pc: usize) -> Result<u32, LowerError> {
         let Some(depth) = self.analysis.depth[pc] else {
-            return 0;
+            return Ok(0);
         };
         let mut slots = 0;
         for next in pc + 1..self.code.len() {
@@ -3902,11 +3946,17 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             if at <= depth {
                 break;
             }
-            if at == depth + 2 && matches!(self.code[next], Instruction::DefineField(_)) {
+            if at == depth + 2
+                && let Instruction::DefineField(name) = self.code[next]
+                && !matches!(
+                    self.name_key(name)?.kind(),
+                    oxide_core::heap::atom::KeyKind::Index(_)
+                )
+            {
                 slots += 1;
             }
         }
-        slots
+        Ok(slots)
     }
 
     // ---- the unit ----

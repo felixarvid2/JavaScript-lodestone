@@ -908,6 +908,17 @@ impl Heap {
         )
     }
 
+    /// Makes a new object without properties hold `count` index keys far
+    /// apart as named properties: elements would be mostly holes.
+    pub(crate) fn reserve_sparse(
+        &mut self,
+        object: ObjectId,
+        count: usize,
+    ) -> Result<(), HeapError> {
+        self.reserve_methods(object, count)?;
+        self.make_sparse(object)
+    }
+
     pub(crate) fn add_pending_method(
         &mut self,
         object: ObjectId,

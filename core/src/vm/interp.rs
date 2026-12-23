@@ -381,6 +381,17 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             property::define(cx, id, insn.key(), value)?;
             (insn.a, object)
         }
+        Opcode::ReserveIndices => {
+            let object = reg(cx, insn.a);
+            let id = object.as_object().expect("a literal object");
+            if insn.c == 0 {
+                cx.heap.reserve_elements(id, insn.imm)
+            } else {
+                cx.heap.reserve_sparse(id, insn.imm as usize)
+            }
+            .map_err(|error| error::heap_error(cx, error))?;
+            (insn.a, object)
+        }
         Opcode::FinishObjectLit => {
             let value = reg(cx, insn.a);
             let object = value.as_object().expect("a literal object");
@@ -3338,6 +3349,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::HasBinding
                     | Opcode::DeleteBinding
                     | Opcode::NewVarObject
+                    | Opcode::ReserveIndices
                     | Opcode::DefineVar
                     | Opcode::ThrowRedeclaration
                     | Opcode::ToTemplateString
