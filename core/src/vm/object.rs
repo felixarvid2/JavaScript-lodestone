@@ -701,6 +701,11 @@ fn to_uint32(cx: &mut Cx<'_>, value: Value) -> Result<u32, Throw> {
 /// non-configurable index and returns the length reached.
 pub(crate) fn truncate(cx: &mut Cx<'_>, array: ObjectId, length: u32) -> Result<u32, Throw> {
     let heap = &mut *cx.heap;
+    if !heap.header(array).has(flags::SPARSE) {
+        // Every index is an element.
+        heap.set_array_length(array, length);
+        return Ok(length);
+    }
     let mut named: Vec<u32> = heap
         .own_keys(array)
         .into_iter()

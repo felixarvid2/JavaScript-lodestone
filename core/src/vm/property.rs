@@ -764,6 +764,12 @@ pub(crate) fn set_on(
                 if header.has(flags::LENGTH_READONLY) {
                     return read_only(cx, key, strict);
                 }
+                if let Some(length) = value.as_int32().and_then(|n| u32::try_from(n).ok())
+                    && !header.has(flags::SPARSE)
+                {
+                    heap.set_array_length(object, length);
+                    return Ok(());
+                }
                 let descriptor = super::object::Descriptor {
                     value: Some(value),
                     ..Default::default()
