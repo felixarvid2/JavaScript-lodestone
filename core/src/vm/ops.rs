@@ -188,16 +188,20 @@ pub(crate) fn concat(cx: &mut Cx<'_>, a: StringId, b: StringId) -> Result<Value,
         let mut joined = Joined::<ROPE_MIN>::new();
         joined.push(left);
         joined.push(right);
-        return cx
-            .heap
-            .alloc_string_repr(joined.repr())
-            .map(Value::string)
-            .map_err(|error| heap_error(cx, error));
+        return alloc_joined(cx, joined);
     }
     let mut joined = Vec::with_capacity(left.len() + right.len());
     joined.extend(left.units());
     joined.extend(right.units());
     alloc_units(cx, &joined)
+}
+
+#[inline]
+fn alloc_joined(cx: &mut Cx<'_>, joined: Joined<ROPE_MIN>) -> Result<Value, Throw> {
+    cx.heap
+        .alloc_string_repr(joined.repr())
+        .map(Value::string)
+        .map_err(|error| heap_error(cx, error))
 }
 
 /// One operand of a [`concat_n`] join: a string, or a number's digits,
@@ -613,6 +617,26 @@ pub(crate) enum Arith {
 pub(crate) fn add(cx: &mut Cx<'_>, x: Value, y: Value) -> Result<Value, Throw> {
     if let (Some(a), Some(b)) = (x.as_string(), y.as_string()) {
         return concat(cx, a, b);
+    }
+    // The digits of a number need no string of their own.
+    let digits = &mut [0; 11];
+    if let (Some(string), Some(number)) = (x.as_string(), y.as_int32())
+        && cx.heap.string_len(string) < ROPE_MIN - digits.len()
+        && let StringRepr::OneByte(text) = cx.heap.string(string).repr()
+    {
+        let mut joined = Joined::<ROPE_MIN>::new();
+        joined.push(text);
+        joined.push(int32_digits(number, digits).as_bytes());
+        return alloc_joined(cx, joined);
+    }
+    if let (Some(number), Some(string)) = (x.as_int32(), y.as_string())
+        && cx.heap.string_len(string) < ROPE_MIN - digits.len()
+        && let StringRepr::OneByte(text) = cx.heap.string(string).repr()
+    {
+        let mut joined = Joined::<ROPE_MIN>::new();
+        joined.push(int32_digits(number, digits).as_bytes());
+        joined.push(text);
+        return alloc_joined(cx, joined);
     }
     // Two BigInts convert to nothing, and are read before the result is made.
     if x.as_bigint().is_some() && y.as_bigint().is_some() {

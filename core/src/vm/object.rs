@@ -265,7 +265,7 @@ pub(crate) fn ordinary_get_own(
     match key.kind() {
         KeyKind::Index(index) => {
             if let Some(cell) = arguments::mapped_cell(heap, object, index) {
-                let value = heap.scope_get(cell, 0, 0);
+                let value = heap.cell_get(cell);
                 let flags = heap
                     .lookup_own(object, key)
                     .map_or(PropertyFlags::DEFAULT, |(_, flags)| flags);
@@ -794,7 +794,7 @@ fn arguments_define(
         }
     } else {
         if !complete.is_accessor() && complete.value.is_none() {
-            complete.value = Some(cx.heap.scope_get(cell, 0, 0));
+            complete.value = Some(cx.heap.cell_get(cell));
         }
         let exists = cx.heap.lookup_own(object, key).is_some();
         store(cx, object, key, exists, &complete)?;
@@ -802,7 +802,7 @@ fn arguments_define(
     if !descriptor.is_accessor()
         && let Some(value) = descriptor.value
     {
-        cx.heap.scope_set(cell, 0, 0, value);
+        cx.heap.cell_set(cell, value);
     }
     if unmap {
         arguments::unmap(cx.heap, object, index);
@@ -2164,9 +2164,8 @@ mod tests {
         let mut rt = Runtime::new(RuntimeOptions::default()).unwrap();
         let mut cx = rt.cx();
         let heap = &mut *cx.heap;
-        let cell = heap.alloc_scope(None, 1).unwrap();
+        let cell = heap.alloc_cell(Value::int32(7)).unwrap();
         heap.roots().push(Value::object(cell.object()));
-        heap.scope_set(cell, 0, 0, Value::int32(7));
         let scope = heap.alloc_scope(None, 2).unwrap();
         heap.roots().push(Value::object(scope.object()));
         heap.scope_set(scope, 0, 0, Value::int32(1));
@@ -2200,7 +2199,7 @@ mod tests {
                 error::oom(cx.realm).0
             );
             assert_eq!(arguments::mapped_cell(cx.heap, args, 0), Some(cell));
-            assert_eq!(cx.heap.scope_get(cell, 0, 0), Value::int32(7));
+            assert_eq!(cx.heap.cell_get(cell), Value::int32(7));
         }
         assert_eq!(
             ordinary_delete(&mut cx, args, key).unwrap_err().0,
@@ -2209,7 +2208,7 @@ mod tests {
         assert_eq!(arguments::mapped_cell(cx.heap, args, 0), Some(cell));
         cx.heap.gc_mut().limits.max_bytes = usize::MAX;
         assert!(arguments_define(&mut cx, args, key, &data).unwrap());
-        assert_eq!(cx.heap.scope_get(cell, 0, 0), Value::int32(42));
+        assert_eq!(cx.heap.cell_get(cell), Value::int32(42));
         assert!(ordinary_delete(&mut cx, args, key).unwrap());
         assert_eq!(arguments::mapped_cell(cx.heap, args, 0), None);
     }

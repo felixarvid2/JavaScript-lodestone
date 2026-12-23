@@ -109,23 +109,39 @@ fn entry_failed(
     Ok(Value::object(promise))
 }
 
-/// The loop's own calls: prepares the registers of `frame`, a call of
-/// `unit`, and publishes it. The heap is borrowed once and the window checked
+/// The loop's own calls: prepares the registers of a call of `unit` and
+/// publishes its frame. The heap is borrowed once and the window checked
 /// once. Polling, growth and receiver allocation are left to
-/// [`enter_plain_slow`].
+/// [`enter_plain_slow`]. The parts of the frame come one by one: a frame
+/// made first and then copied would wait for the stores that made it.
 #[inline(always)]
-fn enter_plain(cx: &mut Cx<'_>, unit: &CodeUnit, frame: Frame, this: Value) -> Result<(), Throw> {
+#[allow(clippy::too_many_arguments)]
+fn enter_plain(
+    cx: &mut Cx<'_>,
+    unit: &CodeUnit,
+    id: CodeUnitId,
+    function: ObjectId,
+    bytecode: BytecodeId,
+    base: usize,
+    argc: u8,
+    this: Value,
+    return_pc: usize,
+    return_dst: usize,
+) -> Result<(), Throw> {
     /// What the clearing writes at once.
     const BLOCK: usize = 4;
     const _: () = assert!(BLOCK <= SPAN);
+    let slow = |cx: &mut Cx<'_>| {
+        enter_plain_slow(
+            cx, unit, id, function, bytecode, base, argc, this, return_pc, return_dst,
+        )
+    };
     let vm = &mut cx.heap.vm;
-    let base = frame.base as usize;
-    let argc = frame.argc as usize;
     let parameters = unit.parameter_count as usize;
     let count = unit.register_count as usize;
     if vm.poll > 1
         && unit.ic_base().is_some()
-        && (argc <= parameters || !unit.has(flags::ARGUMENTS))
+        && (argc as usize <= parameters || !unit.has(flags::ARGUMENTS))
         && let Some(window) = vm.registers.get_mut(base..base + count + SPAN)
         && vm.frames.len() < vm.frames.capacity()
     {
@@ -134,35 +150,59 @@ fn enter_plain(cx: &mut Cx<'_>, unit: &CodeUnit, frame: Frame, this: Value) -> R
         } else if this.as_object().is_some() || unit.has(flags::STRICT) {
             this
         } else {
-            return enter_plain_slow(cx, unit, frame, this);
+            return slow(cx);
         };
         vm.poll -= 1;
         window[0] = receiver;
         // The last block may reach past the frame, into registers that hold
         // nothing.
-        let mut at = 1 + argc.min(parameters);
+        let mut at = 1 + (argc as usize).min(parameters);
         while at < count {
             window[at..at + BLOCK].copy_from_slice(&[Value::UNDEFINED; BLOCK]);
             at += BLOCK;
         }
         vm.top = (base + count) as u32;
-        vm.frames.push(frame);
+        vm.frames.push(Frame {
+            unit: id,
+            function,
+            bytecode,
+            base: base as u32,
+            return_pc: return_pc as u32,
+            return_dst: return_dst as u32,
+            argc: u32::from(argc),
+            flags: 0,
+        });
         return Ok(());
     }
-    enter_plain_slow(cx, unit, frame, this)
+    slow(cx)
 }
 
 #[cold]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn enter_plain_slow(
     cx: &mut Cx<'_>,
     unit: &CodeUnit,
-    frame: Frame,
+    id: CodeUnitId,
+    function: ObjectId,
+    bytecode: BytecodeId,
+    base: usize,
+    argc: u8,
     this: Value,
+    return_pc: usize,
+    return_dst: usize,
 ) -> Result<(), Throw> {
-    let (base, argc) = (frame.base as usize, frame.argc as usize);
-    let top = prepare_frame(cx, unit, base, argc, this, frame.function)?;
-    cx.heap.vm.frames.push(frame);
+    let top = prepare_frame(cx, unit, base, argc as usize, this, function)?;
+    cx.heap.vm.frames.push(Frame {
+        unit: id,
+        function,
+        bytecode,
+        base: base as u32,
+        return_pc: return_pc as u32,
+        return_dst: return_dst as u32,
+        argc: u32::from(argc),
+        flags: 0,
+    });
     cx.heap.vm.top = top;
     Ok(())
 }
@@ -1437,15 +1477,13 @@ fn prologue_error(
     error::throw_prologue(cx, kind, &String::from_utf16_lossy(&message))
 }
 
-/// A new cell (a one-slot scope object) holding `value`, which must be
-/// rooted by the caller.
+/// A new cell holding `value`.
 #[inline(never)]
 fn new_cell(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
     let cell = cx
         .heap
-        .alloc_scope(None, 1)
+        .alloc_cell(value)
         .map_err(|error| error::heap_error(cx, error))?;
-    cx.heap.scope_set(cell, 0, 0, value);
     Ok(Value::object(cell.object()))
 }
 
@@ -1468,21 +1506,19 @@ fn cell(value: Value) -> ScopeId {
     ScopeId(value.as_object().expect("a cell").index())
 }
 
-/// The cell of capture `index` of the running function.
+/// Where the captures of `function` start in the value heap. They stay there
+/// while it runs.
 #[inline(always)]
-fn captured_cell(
+fn captures_of(
     objects: &Arena<ObjectHeader>,
     functions: &Arena<FunctionRecord>,
-    values: &ValueHeap,
     function: ObjectId,
-    index: u32,
-) -> ScopeId {
+) -> u32 {
     let function = objects.get(function.index());
     debug_assert_eq!(function.kind, ObjectKind::Function);
     let captures = functions.get(function.payload).scope;
     assert_ne!(captures, NONE, "a closure with captures");
-    let captures = objects.get(captures).slots();
-    cell(values.get(captures, index))
+    objects.get(captures).slots_start
 }
 
 /// `MakeClosure`: a function over child `index` of the running unit, with the
@@ -2597,6 +2633,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
     let mut code: &[Insn] = &unit.code;
     let mut base = entry.base as usize;
     let mut ic_base = unit.active_ic_base();
+    // Where the running function's captures start, once it has read one.
+    let mut captures = NONE;
     let mut pc = start;
 
     macro_rules! window {
@@ -2624,6 +2662,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
             code = &unit.code;
             base = caller.base as usize;
             ic_base = unit.active_ic_base();
+            captures = NONE;
             raise_top(cx, frame_end(&caller, unit));
         }};
     }
@@ -2684,6 +2723,20 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
         }};
     }
 
+    // The cell of a capture of the running function.
+    macro_rules! captured {
+        ($index:expr) => {{
+            if captures == NONE {
+                captures = captures_of(
+                    &cx.heap.objects,
+                    &cx.heap.payloads.functions,
+                    current_frame!().function,
+                );
+            }
+            cell(cx.heap.values.get_at(captures + $index))
+        }};
+    }
+
     // Uncommon calls materialize the caller only for the helper's duration.
     macro_rules! called {
         ($dispatch:lifetime, $restore:lifetime, $insn:ident, $next_frame:ident => $result:expr) => {{
@@ -2702,6 +2755,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     base = $next_frame.base as usize;
 
                     ic_base = unit.active_ic_base();
+                    captures = NONE;
                     pc = 0;
                     regs = window!();
                     continue $dispatch;
@@ -3344,52 +3398,36 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     Opcode::NewCellEmpty => write!('dispatch, insn.a, new_cell(cx, Value::EMPTY)),
                     Opcode::CloseCell => {
                         let old = cell(reg!(insn.a));
-                        let value = cx.heap.scope_get(old, 0, 0);
+                        let value = cx.heap.cell_get(old);
                         write!('dispatch, insn.a, new_cell(cx, value))
                     }
                     Opcode::LoadCell => {
                         let cell = cell(reg!(insn.b));
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        reg!(insn.a) = cx.heap.values.get(slots, 0);
+                        reg!(insn.a) = cx.heap.objects.get(cell.index()).cell_value();
                         continue 'dispatch;
                     }
                     Opcode::StoreCell => {
                         let (cell, value) = (cell(reg!(insn.a)), reg!(insn.b));
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        cx.heap.values.set(slots, 0, value);
+                        cx.heap.objects.get_mut(cell.index()).set_cell_value(value);
                         continue 'dispatch;
                     }
                     Opcode::CheckCellInit => {
                         let cell = cell(reg!(insn.a));
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        if !cx.heap.values.get(slots, 0).is_empty() {
+                        let value = cx.heap.objects.get(cell.index()).cell_value();
+                        if !value.is_empty() {
                             continue 'dispatch;
                         }
                         Err(local_binding_error(cx, unit.resolve(*insn)))
                     }
                     Opcode::LoadCaptured => {
-                        let cell = captured_cell(
-                            &cx.heap.objects,
-                            &cx.heap.payloads.functions,
-                            &cx.heap.values,
-                            current_frame!().function,
-                            insn.imm,
-                        );
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        reg!(insn.a) = cx.heap.values.get(slots, 0);
+                        let cell = captured!(insn.imm);
+                        reg!(insn.a) = cx.heap.objects.get(cell.index()).cell_value();
                         continue 'dispatch;
                     }
                     Opcode::StoreCaptured => {
                         let value = reg!(insn.a);
-                        let cell = captured_cell(
-                            &cx.heap.objects,
-                            &cx.heap.payloads.functions,
-                            &cx.heap.values,
-                            current_frame!().function,
-                            insn.imm,
-                        );
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        cx.heap.values.set(slots, 0, value);
+                        let cell = captured!(insn.imm);
+                        cx.heap.objects.get_mut(cell.index()).set_cell_value(value);
                         continue 'dispatch;
                     }
 
@@ -3562,17 +3600,18 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                                 set!('dispatch, insn.a, value)
                                             }
                                         }
-                                        let next_frame = Frame {
-                                            unit: id,
-                                            function: object,
+                                        match enter_plain(
+                                            cx,
+                                            next,
+                                            id,
+                                            object,
                                             bytecode,
-                                            base: next_base as u32,
-                                            return_pc: pc as u32,
-                                            return_dst: (base + insn.a as usize) as u32,
-                                            argc: u32::from(insn.c),
-                                            flags: 0,
-                                        };
-                                        match enter_plain(cx, next, next_frame, this) {
+                                            next_base,
+                                            insn.c,
+                                            this,
+                                            pc,
+                                            base + insn.a as usize,
+                                        ) {
                                             Ok(()) => {
                                                 if held.is_some() {
                                                     clear_dynamic_unit(&mut held);
@@ -3582,6 +3621,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                                 base = next_base;
 
                                                 ic_base = unit.active_ic_base();
+                                                captures = NONE;
                                                 pc = 0;
                                                 regs = window!();
                                                 continue 'dispatch;
@@ -3657,6 +3697,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             code = &unit.code;
                             base = caller.base as usize;
                             ic_base = unit.active_ic_base();
+                            captures = NONE;
                             let end = frame_end(caller, unit);
                             vm.frames.truncate(vm.frames.len() - 1);
                             if end > vm.top {

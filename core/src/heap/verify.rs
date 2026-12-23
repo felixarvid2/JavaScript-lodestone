@@ -98,6 +98,11 @@ impl Heap {
                 value(self, v, format_args!("element {element} of object {index}"));
             }
             match header.kind {
+                ObjectKind::Cell => value(
+                    self,
+                    header.cell_value(),
+                    format_args!("value of cell {index}"),
+                ),
                 ObjectKind::Scope | ObjectKind::Arguments if header.payload != NONE => {
                     value(
                         self,

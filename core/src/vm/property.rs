@@ -56,7 +56,7 @@ fn own_or_pending(
                 return Ok(Some(Found::Data(value)));
             }
             if let Some(cell) = super::arguments::mapped_cell(heap, object, index) {
-                return Ok(Some(Found::Data(heap.scope_get(cell, 0, 0))));
+                return Ok(Some(Found::Data(heap.cell_get(cell))));
             }
         }
         KeyKind::String(id) if id == names.length => {
@@ -936,7 +936,7 @@ pub(crate) fn set_on(
                     .lookup_own(object, key)
                     .is_none_or(|(_, flags)| flags.has(PropertyFlags::WRITABLE));
                 if writable {
-                    heap.scope_set(cell, 0, 0, value);
+                    heap.cell_set(cell, value);
                     return Ok(());
                 }
                 return read_only(cx, key, strict);

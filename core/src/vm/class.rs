@@ -174,11 +174,11 @@ fn class_op_rooted(
         }
         Opcode::InitThisCell => {
             let cell = cell(reg(cx, frame, insn.a));
-            if !cx.heap.scope_get(cell, 0, 0).is_empty() {
+            if !cx.heap.cell_get(cell).is_empty() {
                 return Err(this_bound(cx));
             }
             let value = reg(cx, frame, insn.b);
-            cx.heap.scope_set(cell, 0, 0, value);
+            cx.heap.cell_set(cell, value);
         }
         Opcode::InitThisCaptured => {
             let captures = cx
@@ -186,11 +186,11 @@ fn class_op_rooted(
                 .function_scope(frame.function)
                 .expect("a closure with captures");
             let cell = cell(cx.heap.scope_get(captures, 0, insn.imm));
-            if !cx.heap.scope_get(cell, 0, 0).is_empty() {
+            if !cx.heap.cell_get(cell).is_empty() {
                 return Err(this_bound(cx));
             }
             let value = reg(cx, frame, insn.a);
-            cx.heap.scope_set(cell, 0, 0, value);
+            cx.heap.cell_set(cell, value);
         }
         Opcode::CheckDerivedReturn => {
             let value = reg(cx, frame, insn.a);

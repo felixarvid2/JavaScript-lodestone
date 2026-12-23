@@ -98,6 +98,18 @@ impl Value {
     /// slots. Never a JavaScript value.
     pub const EMPTY: Value = Value(boxed(TAG_SPECIAL, SPECIAL_EMPTY as u32));
 
+    /// The low and the high half of the representation, for a record of `u32`s.
+    #[inline]
+    pub(crate) const fn halves(self) -> (u32, u32) {
+        (self.0 as u32, (self.0 >> 32) as u32)
+    }
+
+    /// The value whose [`Value::halves`] these are.
+    #[inline]
+    pub(crate) const fn from_halves(low: u32, high: u32) -> Value {
+        Value(low as u64 | (high as u64) << 32)
+    }
+
     /// A double; no attempt is made to produce an Int32. A NaN keeps its
     /// bits, as QuickJS's unboxed doubles do (x86's `0.0 / 0.0` is
     /// `0xFFF8_0000_0000_0000`, which a `Float64Array` shows), unless they

@@ -511,6 +511,7 @@ impl Heap {
             }
             ObjectKind::Function => panic!("function objects are created by alloc_function"),
             ObjectKind::Free => panic!("ObjectKind::Free is the poison value"),
+            ObjectKind::Cell => panic!("cells are created by alloc_cell"),
             _ => panic!("{kind:?} objects are created by alloc_internal"),
         }
     }
@@ -1013,6 +1014,32 @@ impl Heap {
         let object =
             self.alloc_object_with(ObjectKind::Scope, None, slots, 0, payload, Need::default())?;
         Ok(ScopeId(object.0))
+    }
+
+    /// A cell holding `value`: a variable that closures share.
+    pub fn alloc_cell(&mut self, value: Value) -> Result<ScopeId, HeapError> {
+        let need = Need {
+            objects: 1,
+            shapes: 1,
+            ..Need::default()
+        };
+        self.safepoint(&need, &[value])?;
+        let kind = ObjectKind::Cell;
+        let shape = self.root_shape(None, kind, &need);
+        let (none, flags) = (Range::EMPTY, flags::EXTENSIBLE);
+        let mut header = ObjectHeader::new(kind, shape, none, none, NONE, flags);
+        header.set_cell_value(value);
+        Ok(ScopeId(self.objects.alloc(header, &mut self.gc.room)))
+    }
+
+    #[inline]
+    pub fn cell_get(&self, cell: ScopeId) -> Value {
+        self.objects.get(cell.0).cell_value()
+    }
+
+    #[inline]
+    pub fn cell_set(&mut self, cell: ScopeId, value: Value) {
+        self.objects.get_mut(cell.0).set_cell_value(value);
     }
 
     pub fn scope_parent(&self, scope: ScopeId) -> Option<ScopeId> {

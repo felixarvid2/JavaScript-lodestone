@@ -584,7 +584,7 @@ impl Printer<'_, '_> {
             if heap.lookup_own(object, key).is_none() {
                 *count += 1;
                 if properties.len() < MAX_ITEM_COUNT {
-                    properties.push((key, Slot::Data(heap.scope_get(cell, 0, 0))));
+                    properties.push((key, Slot::Data(heap.cell_get(cell))));
                 }
             }
         }

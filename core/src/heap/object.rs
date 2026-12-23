@@ -18,6 +18,9 @@ pub enum ObjectKind {
     /// A closure environment: `slots` holds the variables, `payload` the
     /// parent scope (or [`NONE`]).
     Scope,
+    /// A captured variable, never exposed to JavaScript: the header itself
+    /// holds the value ([`ObjectHeader::cell_value`]).
+    Cell,
     GlobalObject,
     /// An `arguments` object. Its elements hold the values of unmapped indices;
     /// a mapped one's `payload` is a scope object whose slot 0 is the mapped
@@ -150,7 +153,7 @@ pub struct ObjectHeader {
     pub slots_start: u32,
     pub elements_start: u32,
     /// Index into the kind's side arena, or an inline payload: the array
-    /// length, the parent scope.
+    /// length, the parent scope, half of a cell's value.
     pub payload: u32,
     pub slots_log: u8,
     pub elements_log: u8,
@@ -204,6 +207,20 @@ impl ObjectHeader {
     pub fn set_elements(&mut self, range: Range) {
         self.elements_start = range.start;
         self.elements_log = range.log();
+    }
+
+    /// The value of a [`ObjectKind::Cell`], in the words that name the
+    /// elements and the payload of other kinds.
+    #[inline]
+    pub fn cell_value(&self) -> Value {
+        debug_assert_eq!(self.kind, ObjectKind::Cell);
+        Value::from_halves(self.elements_start, self.payload)
+    }
+
+    #[inline]
+    pub fn set_cell_value(&mut self, value: Value) {
+        debug_assert_eq!(self.kind, ObjectKind::Cell);
+        (self.elements_start, self.payload) = value.halves();
     }
 
     #[inline]

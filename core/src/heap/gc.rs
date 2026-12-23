@@ -662,6 +662,11 @@ impl Heap {
                     push_heap_values(stack, self.values.slice(header.slots()));
                     push_heap_values(stack, self.values.slice(header.elements()));
                     match header.kind {
+                        ObjectKind::Cell => {
+                            if header.cell_value().is_heap() {
+                                stack.push(header.cell_value());
+                            }
+                        }
                         ObjectKind::Scope | ObjectKind::Arguments if header.payload != NONE => {
                             stack.push(Value::object(crate::ObjectId(header.payload)));
                         }

@@ -549,7 +549,7 @@ fn synthetic_module(
     for (index, (_, value)) in exports.iter().enumerate() {
         let holder = cell(cx, module, index as u16);
         cx.heap
-            .scope_set(ScopeId(holder.as_object().unwrap().index()), 0, 0, *value);
+            .cell_set(ScopeId(holder.as_object().unwrap().index()), *value);
     }
     Ok(module)
 }
@@ -593,11 +593,7 @@ fn create(
         if *binding == ModuleBinding::Import {
             continue;
         }
-        let cell = cx
-            .heap
-            .alloc_scope(None, 1)
-            .map_err(|e| heap_error(cx, e))?;
-        cx.heap.scope_set(cell, 0, 0, initial);
+        let cell = cx.heap.alloc_cell(initial).map_err(|e| heap_error(cx, e))?;
         cx.heap
             .scope_set(scope, 0, index as u32, Value::object(cell.object()));
     }
@@ -894,7 +890,7 @@ pub(crate) fn namespace_value(
         }
         _ => {}
     }
-    let value = cx.heap.scope_get(ScopeId(holder.index()), 0, 0);
+    let value = cx.heap.cell_get(ScopeId(holder.index()));
     if value.is_empty() {
         let key = namespace_keys(cx, object)[position];
         let message = format!(
@@ -1112,9 +1108,8 @@ fn initialize_environment(cx: &mut Cx<'_>, module: ObjectId) -> Result<(), Throw
                 let namespace = namespace(cx, imported, phase)?;
                 let cell = cx
                     .heap
-                    .alloc_scope(None, 1)
+                    .alloc_cell(Value::object(namespace))
                     .map_err(|e| error::heap_error(cx, e))?;
-                cx.heap.scope_set(cell, 0, 0, Value::object(namespace));
                 Value::object(cell.object())
             }
             Some(name) => match resolve_export(cx, imported, name, &mut Vec::new()) {
@@ -1123,9 +1118,8 @@ fn initialize_environment(cx: &mut Cx<'_>, module: ObjectId) -> Result<(), Throw
                     let namespace = namespace(cx, owner, phase)?;
                     let cell = cx
                         .heap
-                        .alloc_scope(None, 1)
+                        .alloc_cell(Value::object(namespace))
                         .map_err(|e| error::heap_error(cx, e))?;
-                    cx.heap.scope_set(cell, 0, 0, Value::object(namespace));
                     Value::object(cell.object())
                 }
                 failure => return Err(resolve_error(cx, &failure, imported, name)),
@@ -1154,7 +1148,7 @@ fn initialize_environment(cx: &mut Cx<'_>, module: ObjectId) -> Result<(), Throw
         };
         let holder = cell(cx, module, initializer.binding);
         cx.heap
-            .scope_set(ScopeId(holder.as_object().unwrap().index()), 0, 0, value);
+            .cell_set(ScopeId(holder.as_object().unwrap().index()), value);
     }
     Ok(())
 }
@@ -1820,7 +1814,7 @@ impl crate::NativeCx<'_> {
             .iter()
             .position(|binding| *binding == ModuleBinding::ImportMeta)?;
         let holder = cell(&cx, module, index as u16).as_object()?;
-        cx.heap.scope_get(ScopeId(holder.index()), 0, 0).as_object()
+        cx.heap.cell_get(ScopeId(holder.index())).as_object()
     }
 
     /// `Link()`: every module of the graph must have its requests.
