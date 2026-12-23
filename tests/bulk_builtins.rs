@@ -486,3 +486,15 @@ fn match_all_steps_like_its_next() {
         "0:,1:X,2:,3:X,4:;0;a,b;seen,seen;a,a;3",
     );
 }
+
+#[test]
+fn group_by_makes_dense_arrays() {
+    check(
+        "var g = Object.groupBy([1, 2, 3, undefined], x => x % 2),
+             m = Map.groupBy('abca', c => c);
+         var d = Object.getOwnPropertyDescriptor(g[1], 0);
+         [Object.keys(g).join(), g[1].join(), g[0].join(), g.NaN.length, 0 in g.NaN,
+          d.writable && d.enumerable && d.configurable, m.get('a').join(), m.size].join(';')",
+        "0,1,NaN;1,3;2;1;true;true;a,a;3",
+    );
+}

@@ -800,12 +800,8 @@ pub(crate) fn group(
     let result = create(cx)?;
     root(cx, Value::object(result));
     for (key, elements) in groups {
-        let array = internal::array_create(cx, 0)?;
+        let array = internal::array_from_list(cx, &elements)?;
         root(cx, Value::object(array));
-        for (position, element) in elements.into_iter().enumerate() {
-            let element_key = internal::index_key(cx, position as u32)?;
-            internal::create_data_property(cx, array, element_key, element)?;
-        }
         if property {
             let key = ops::to_property_key(cx, key)?;
             internal::create_data_property(cx, result, key, Value::object(array))?;
