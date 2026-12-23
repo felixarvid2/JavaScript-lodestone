@@ -1379,8 +1379,7 @@ fn quote_chunk(out: &mut Vec<u16>, units: &[u16]) {
             Some(escape) => out.extend(escape.encode_utf16()),
             None => match units.get(index) {
                 Some(&next)
-                    if (0xd800..=0xdbff).contains(&unit)
-                        && (0xdc00..=0xdfff).contains(&next) =>
+                    if (0xd800..=0xdbff).contains(&unit) && (0xdc00..=0xdfff).contains(&next) =>
                 {
                     out.extend([unit, next]);
                     index += 1;

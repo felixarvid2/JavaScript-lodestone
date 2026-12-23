@@ -25,9 +25,9 @@ use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, StringId, Value};
 use crate::vm::error::{self, ErrorKind};
+use crate::vm::iter::Stepped;
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
-use crate::vm::iter::{self, Stepped};
 use crate::vm::{Cx, Throw, ops, property};
 
 /// The flag accessors, in `flags`' order.

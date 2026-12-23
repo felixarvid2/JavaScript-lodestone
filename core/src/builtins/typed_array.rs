@@ -526,9 +526,9 @@ fn construct(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
 
 /// The kind `constructor` makes, when it is this realm's own constructor.
 fn intrinsic_kind(cx: &Cx<'_>, constructor: Value) -> Option<ElementKind> {
-    ElementKind::ALL.into_iter().find(|&kind| {
-        constructor == Value::object(cx.realm.intrinsic(constructor_intrinsic(kind)))
-    })
+    ElementKind::ALL
+        .into_iter()
+        .find(|&kind| constructor == Value::object(cx.realm.intrinsic(constructor_intrinsic(kind))))
 }
 
 /// The length of `source` when iterating it with `method` and storing what
@@ -563,7 +563,10 @@ fn copy_numbers(
     let store = typed::writable(cx, buffer)?;
     let mut memory = core::mem::take(store.owned_slice_mut().expect("a new buffer"));
     let elements = cx.heap.dense_elements(source).expect("a dense array");
-    for (value, element) in elements.iter().zip(memory.chunks_exact_mut(view.kind.size())) {
+    for (value, element) in elements
+        .iter()
+        .zip(memory.chunks_exact_mut(view.kind.size()))
+    {
         let mut out = [0u8; 8];
         typed::encode_number(view.kind, value.as_f64().expect("a number"), &mut out);
         element.copy_from_slice(&out[..element.len()]);

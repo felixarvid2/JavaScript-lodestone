@@ -331,16 +331,6 @@ impl Text {
         Ok(())
     }
 
-    /// Appends units already copied out.
-    pub(super) fn append_units(&mut self, cx: &mut Cx<'_>, more: &[u16]) -> Result<(), Throw> {
-        self.admit(cx, more.len(), more.iter().any(|&unit| unit > 0xFF), &[])?;
-        match self {
-            Text::OneByte(bytes) => bytes.extend(more.iter().map(|&unit| unit as u8)),
-            Text::TwoByte(units) => units.extend_from_slice(more),
-        }
-        Ok(())
-    }
-
     /// Appends ASCII text the engine made: digits or a fixed name.
     pub(super) fn append_ascii(&mut self, cx: &mut Cx<'_>, text: &str) -> Result<(), Throw> {
         debug_assert!(text.is_ascii());

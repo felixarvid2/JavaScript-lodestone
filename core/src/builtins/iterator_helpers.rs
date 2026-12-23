@@ -19,9 +19,9 @@ use crate::heap::object::{InternalTag, ObjectKind};
 use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, Value};
+use crate::vm::iter::{self, Stepped};
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
-use crate::vm::iter::{self, Stepped};
 use crate::vm::{Cx, Throw, error, ops, property};
 
 pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {

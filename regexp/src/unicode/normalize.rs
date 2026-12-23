@@ -634,8 +634,7 @@ mod tests {
         for &entry in &tables::UNICODE_COMP_TABLE {
             let table_index = usize::from(entry >> 6);
             let run = tables::UNICODE_DECOMP_TABLE1[table_index];
-            let (run_start, run_len, run_type) =
-                (run >> 14, (run >> 7) & 0x7f, (run >> 1) & 0x3f);
+            let (run_start, run_len, run_type) = (run >> 14, (run >> 7) & 0x7f, (run >> 1) & 0x3f);
             let mut pair = [0; DECOMPOSITION_MAX_LEN];
             let code_point = run_start + u32::from(entry & 0x3f);
             let len = decomposition_entry(
