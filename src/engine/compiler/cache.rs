@@ -166,11 +166,12 @@ impl Cache {
     }
 }
 
-pub(super) fn script(source: &[u8], name: &str) -> Option<Arc<UnlinkedFunction>> {
+/// The script `source`, under any name when `name` does not matter.
+pub(super) fn script(source: &[u8], name: Option<&str>) -> Option<Arc<UnlinkedFunction>> {
     with_cache(|cache| {
         let script = |entry: &Entry| matches!(entry.compiled, Compiled::Script(_));
         let partition = cache.partition.clone();
-        let named = |entry: &Entry| script(entry) && *entry.name == *name;
+        let named = |entry: &Entry| script(entry) && name.is_none_or(|name| *entry.name == *name);
         let entry = cache.find(partition.as_deref(), source, named)?;
         match &entry.compiled {
             Compiled::Script(script) => Some(Arc::clone(script)),
@@ -308,7 +309,7 @@ mod tests {
         }
         with_cache(|cache| assert_eq!(cache.noted.len(), NOTED));
         compile_twice(&text(100), "short.js");
-        assert!(script(&text(100), "short.js").is_none());
+        assert!(script(&text(100), Some("short.js")).is_none());
         set_partition(None);
     }
 }

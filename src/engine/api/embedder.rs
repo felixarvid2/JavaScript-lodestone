@@ -90,6 +90,13 @@ impl Prepared {
     }
 }
 
+/// Whether this thread compiles the script or module `source` without parsing
+/// it, whatever its name: it was given one that is [`Prepared`], or has it in
+/// its [`CodeCache`].
+pub fn is_parsed(source: &[u8], module: bool) -> bool {
+    crate::engine::compiler::ahead::is_parsed(source, module)
+}
+
 impl std::fmt::Debug for Prepared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Prepared")

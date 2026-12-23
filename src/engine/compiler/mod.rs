@@ -249,7 +249,7 @@ pub(crate) fn cached_script(
     lazy: bool,
 ) -> Result<Arc<UnlinkedFunction>, Error> {
     let kept = lazy && debug_info == DebugInfoMode::Full;
-    if kept && let Some(script) = cache::script(source, filename) {
+    if kept && let Some(script) = cache::script(source, Some(filename)) {
         return Ok(script);
     }
     if kept

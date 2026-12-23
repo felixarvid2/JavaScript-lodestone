@@ -71,7 +71,7 @@ pub(crate) const UNNAMED: &str = "unknown at ";
 pub use quickjs_oxide::engine::api::embedder::partition_code_cache;
 
 /// A script or module that a thread without a context parsed. Not Boa's.
-pub use quickjs_oxide::engine::api::embedder::{CodeCache, Prepared};
+pub use quickjs_oxide::engine::api::embedder::{CodeCache, Prepared, is_parsed};
 
 /// A parsed script.
 #[derive(Clone, Debug)]

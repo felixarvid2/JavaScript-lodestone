@@ -106,6 +106,16 @@ impl Prepared {
     }
 }
 
+/// Whether this thread can compile the script or module `source` without
+/// parsing it, because another thread did or because it is in the [`cache`].
+pub(crate) fn is_parsed(source: &[u8], module: bool) -> bool {
+    let cached = match module {
+        true => cache::module(source, None).is_some(),
+        false => cache::script(source, None).is_some(),
+    };
+    cached || PARSED.with_borrow(|parsed| parsed.has(source, module))
+}
+
 /// How many prepared scripts and modules this thread was given, and how many
 /// of them it has compiled.
 pub(crate) fn counts() -> (u64, u64) {
@@ -131,6 +141,16 @@ impl Parsed {
         let (_, entry) = self.entries.remove(index)?;
         self.bytes -= source.len();
         Some(entry)
+    }
+
+    fn has(&self, source: &[u8], module: bool) -> bool {
+        let partition = cache::partition();
+        self.entries.iter().any(|(of, entry)| {
+            matches!(entry, Entry::Prepared(prepared)
+                if matches!(prepared.compiled, Compiled::Module(_)) == module)
+                && *of == partition
+                && entry.source() == source
+        })
     }
 
     /// What the module `source` imports, if it was prepared.
@@ -250,7 +270,9 @@ mod tests {
                 let thread = scope.spawn(|| Prepared::new(source, name, module).unwrap());
                 thread.join().unwrap()
             });
+            assert!(!is_parsed(source, module));
             prepared.keep();
+            assert!(is_parsed(source, module) && !is_parsed(source, !module));
             if module {
                 assert_eq!(module_requests(source).unwrap().len(), 2);
             }
