@@ -1009,10 +1009,7 @@ pub(crate) fn join_with(
     length: u64,
     separator: &[u16],
 ) -> Result<Value, Throw> {
-    if !cx.heap.vm.enter_native() {
-        return Err(error::stack_overflow(cx));
-    }
-    let result = (|| {
+    joining(cx, object, |cx| {
         let narrow_separator: Option<Vec<u8>> = separator
             .iter()
             .map(|&unit| u8::try_from(unit).ok())
@@ -1080,7 +1077,26 @@ pub(crate) fn join_with(
             Some(bytes) => string_repr(cx, StringRepr::OneByte(bytes.into())),
             None => string_units(cx, &joined),
         }
-    })();
+    })
+}
+
+/// Runs `join` for `object`. An array that is already being joined, as an element of itself,
+/// joins as the empty string: the specification lets it recurse without end, and browsers agree
+/// on this.
+fn joining(
+    cx: &mut Cx<'_>,
+    object: ObjectId,
+    join: impl FnOnce(&mut Cx<'_>) -> Result<Value, Throw>,
+) -> Result<Value, Throw> {
+    if cx.heap.vm.joining.contains(&object) {
+        return string_units(cx, &[]);
+    }
+    if !cx.heap.vm.enter_native() {
+        return Err(error::stack_overflow(cx));
+    }
+    cx.heap.vm.joining.push(object);
+    let result = join(cx);
+    cx.heap.vm.joining.pop();
     cx.heap.vm.leave_native();
     result
 }
@@ -1165,10 +1181,7 @@ pub(super) fn to_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
 pub(super) fn to_locale_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = this_object(cx, &site)?;
     let length = length_of(cx, object)?;
-    if !cx.heap.vm.enter_native() {
-        return Err(error::stack_overflow(cx));
-    }
-    let result = (|| {
+    joining(cx, object, |cx| {
         let mut joined: Vec<u16> = Vec::new();
         let key = cx
             .heap
@@ -1188,9 +1201,7 @@ pub(super) fn to_locale_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
             append_string(cx, &mut joined, text)?;
         }
         string_units(cx, &joined)
-    })();
-    cx.heap.vm.leave_native();
-    result
+    })
 }
 
 pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
