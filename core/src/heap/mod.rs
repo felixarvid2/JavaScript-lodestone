@@ -1104,6 +1104,7 @@ impl Heap {
         let object = result?;
         let record = FunctionRecord {
             scope: scope.map_or(NONE, |scope| scope.0),
+            captures: scope.map_or(NONE, |scope| self.scope_start(scope)),
             bytecode: NONE,
             native: NONE,
             home_object: NONE,
@@ -1121,13 +1122,22 @@ impl Heap {
         self.payloads.functions.get_mut(header.payload)
     }
 
+    /// Where the slots of `scope` start in the value heap. A scope is made
+    /// with all of them, so they stay there.
+    fn scope_start(&self, scope: ScopeId) -> u32 {
+        self.objects.get(scope.0).slots_start
+    }
+
     /// Sets the captures of a function made without them (a module's root,
     /// whose environment is made after it is compiled).
     pub(crate) fn set_function_scope(&mut self, function: ObjectId, scope: ScopeId) {
         let header = self.objects.get(function.0);
         debug_assert_eq!(header.kind, ObjectKind::Function);
         let payload = header.payload;
-        self.payloads.functions.get_mut(payload).scope = scope.0;
+        let captures = self.scope_start(scope);
+        let record = self.payloads.functions.get_mut(payload);
+        record.scope = scope.0;
+        record.captures = captures;
     }
 
     pub fn function_scope(&self, function: ObjectId) -> Option<ScopeId> {
@@ -1267,6 +1277,7 @@ impl Heap {
         debug_assert!(self.payloads.bytecode.is_live(bytecode.0));
         let record = FunctionRecord {
             scope: scope.map_or(NONE, |scope| scope.0),
+            captures: scope.map_or(NONE, |scope| self.scope_start(scope)),
             bytecode: bytecode.0,
             native: NONE,
             home_object: NONE,

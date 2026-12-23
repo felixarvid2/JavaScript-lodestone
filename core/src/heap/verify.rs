@@ -176,6 +176,11 @@ impl Heap {
                     );
                 }
             }
+            let start = match function.scope {
+                NONE => NONE,
+                scope => self.objects.get(scope).slots_start,
+            };
+            assert_eq!(function.captures, start, "captures of function {index}");
             if function.bytecode != NONE {
                 record(
                     &self.payloads.bytecode,

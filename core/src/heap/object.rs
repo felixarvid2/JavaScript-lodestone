@@ -247,6 +247,9 @@ impl Record for ObjectHeader {
 pub struct FunctionRecord {
     /// The captured scope object, or [`NONE`].
     pub scope: u32,
+    /// Where the scope's slots start in the value heap, for the loop to read
+    /// a capture without the scope's header; or [`NONE`].
+    pub captures: u32,
     /// A [`FunctionBytecode`] index, or [`NONE`].
     pub bytecode: u32,
     /// A [`Native`](crate::vm::native::Native) index for a host function, or
@@ -266,6 +269,7 @@ impl Record for FunctionRecord {
     fn vacant() -> Self {
         FunctionRecord {
             scope: NONE,
+            captures: NONE,
             bytecode: NONE,
             native: NONE,
             home_object: NONE,

@@ -1537,8 +1537,7 @@ fn cell(value: Value) -> ScopeId {
     ScopeId(value.as_object().expect("a cell").index())
 }
 
-/// Where the captures of `function` start in the value heap. They stay there
-/// while it runs.
+/// Where the captures of `function` start in the value heap.
 #[inline(always)]
 fn captures_of(
     objects: &Arena<ObjectHeader>,
@@ -1547,9 +1546,9 @@ fn captures_of(
 ) -> u32 {
     let function = objects.get(function.index());
     debug_assert_eq!(function.kind, ObjectKind::Function);
-    let captures = functions.get(function.payload).scope;
+    let captures = functions.get(function.payload).captures;
     assert_ne!(captures, NONE, "a closure with captures");
-    objects.get(captures).slots_start
+    captures
 }
 
 /// `MakeClosure`: a function over child `index` of the running unit, with the
