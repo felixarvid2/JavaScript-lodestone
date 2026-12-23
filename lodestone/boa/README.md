@@ -33,6 +33,12 @@ Context and host functions
   `with_null_proto`, a native function) gets its heap object at first use;
   it hashes differently before and after, so use as keys only objects that
   came from the engine.
+- `NativeFunction::with_quick` (not in Boa) gives a getter a short way to
+  answer: a function that sees only the host object, runs no script and may
+  decline. The engine calls it without a frame or a `JsValue`.
+- `Context::host_handler` (not in Boa) makes a proxy handler that answers
+  reads and writes in Rust before any trap is looked up, and
+  `Context::host_target` finds the target behind such a proxy.
 
 Modules and jobs
 
