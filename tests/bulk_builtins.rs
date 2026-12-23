@@ -282,3 +282,27 @@ fn typed_arrays_from_arrays_of_numbers() {
         "2,3;2,3;8;8",
     );
 }
+
+#[test]
+fn split_into_units_and_replace_one_occurrence() {
+    check(
+        "var s = 'ab\\u00e9\\u20ac\\ud83d\\ude00', p = s.split(''), r = [];
+         r.push(p.length, p.join('|') === 'a|b|\\u00e9|\\u20ac|\\ud83d|\\ude00');
+         r.push(s.split('', 2).join(), s.split('', 0).length, ''.split('').length);
+         p.push('z'); r.push(p.length, 1 in p);
+         r.join()",
+        "6,true,a,b,0,0,7,true",
+    );
+    // A long result is joined from shared parts.
+    check(
+        "var s = 'x'.repeat(3000) + 'mid' + 'y\\u20ac'.repeat(1500), r = [];
+         var a = s.replace('mid', '[$&]');
+         r.push(a.length, a.slice(2998, 3007), a === s.slice(0, 3000) + '[mid]' + s.slice(3003));
+         var b = s.replace('mid', (m, at, whole) => m + at + (whole === s));
+         r.push(b.slice(3000, 3011), s.replace('', '>').slice(0, 3));
+         r.push(s.replace('mid', '').length, s.replace('nothing', 'n') === s);
+         r.push('abc'.replace('b', 'BB'), 'abc'.replace('abc', ''), 'aaa'.replace('a', 'b'));
+         r.join()",
+        "6005,xx[mid]y€,true,mid3000true,>xx,6000,true,aBBc,,baa",
+    );
+}
