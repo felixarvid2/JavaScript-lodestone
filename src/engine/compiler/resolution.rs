@@ -1865,17 +1865,8 @@ fn resolve_identifier_path(
                     pseudo.is_some() || !matches!(binding.storage, BindingStorage::External(_))
                 };
                 let exact = current
-                    .binding_named(name, &function.bindings)
+                    .binding_named_where(name, &function.bindings, visible)
                     .and_then(|binding| function.bindings.get(binding.0))
-                    .and_then(|last| {
-                        if visible(last) {
-                            return Some(last);
-                        }
-                        current.bindings.iter().rev().find_map(|binding| {
-                            let binding = function.bindings.get(binding.0)?;
-                            (binding.name == name && visible(binding)).then_some(binding)
-                        })
-                    })
                     .map(|binding| ResolvedBinding {
                         storage: binding.storage,
                         kind: binding.kind,

@@ -132,3 +132,47 @@ var e = [{ toString() { throw 1 } }]; try { e.join() } catch {} e[0] = 5; print(
 "#,
     );
 }
+
+/// A scope with many names finds them by an index: the last of a name, or an earlier one where
+/// the last is only the caller's.
+#[test]
+fn a_name_is_found_among_many() {
+    check(
+        r#"
+const n = 3000, each = (f) => Array.from({ length: n }, (_, i) => f(i));
+const many = each((i) => `var v${i} = ${i};`).join('');
+const sum = each((i) => 'v' + i).join('+');
+print((0, eval)(`(function () { ${many} return function () { return ${sum} } })()()`), n * (n - 1) / 2);
+(0, eval)(each((i) => `function f${i}() { return ${i} }`).join(''));
+print(f0() + f2999(), 2999);
+print(new Function(each((i) => `function f${i % 9}() { return ${i} }`).join('') + 'return f0() + f8()')(), 2997 + 2996);
+function outer(code) { 'x'; var a0 = 0, a1 = 1, a2 = 2, a3 = 3, a4 = 4, a5 = 5, a6 = 6, a7 = 7, a8 = 8, a9 = 9;
+  const got = eval(code); return [got, a0, a9] }
+print(outer('var a9 = 90; (() => a9 + a0)()'), '90,0,90');
+print(outer('"use strict"; var a9 = 90, a0 = 5; (() => a9 + a0)()'), '95,0,9');
+print(outer('function a9() { return 5 } a9 = a9() + a1; a9'), '6,0,6');
+print(outer('"use strict"; { let a9 = 1; { let a9 = 2 } a0 = a9 } a0'), '1,1,9');
+"#,
+    );
+}
+
+/// `toExponential()` has the digits of `toString`, also at powers of two, where a shorter
+/// number than the nearest one reads back as the same value.
+#[test]
+fn the_shortest_exponential_is_that_of_the_string() {
+    check(
+        r#"
+print((2 ** -44).toExponential(), '5.684341886080802e-14');
+print((2 ** -1017).toExponential(), '7.120236347223045e-307');
+print((-5e-324).toExponential(), '-5e-324'); print((0).toExponential(), '0e+0');
+print((1e21).toExponential(), '1e+21'); print((123.456).toExponential(), '1.23456e+2');
+const digits = (s) => s.replace(/e.*/, '').replace('.', '').replace(/^0+|0+$/g, '');
+const other = [];
+for (let e = -1074; e < 1024; e++) {
+  const v = 2 ** e, s = v.toExponential();
+  if (+s !== v || digits(s) !== digits(String(v))) other.push(e);
+}
+print(other.length, 0);
+"#,
+    );
+}

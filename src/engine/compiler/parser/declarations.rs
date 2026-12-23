@@ -333,16 +333,11 @@ impl<'source> Parser<'source> {
             }
             EvalDeclarationMode::Local => {
                 let function = self.current_ir_mut();
-                let existing = function.scopes[function.ir.var_scope.index()]
-                    .bindings
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|binding| {
-                        let binding = &function.bindings[binding.0];
-                        binding.name == name
-                            && !matches!(binding.storage, BindingStorage::External(_))
-                    });
+                let existing = function.scopes[function.ir.var_scope.index()].binding_named_where(
+                    name,
+                    &function.bindings,
+                    |binding| !matches!(binding.storage, BindingStorage::External(_)),
+                );
                 if existing.is_some() {
                     return Ok(());
                 }
@@ -385,15 +380,11 @@ impl<'source> Parser<'source> {
                 if caller_lexical_conflict && function.eval_redeclaration.is_none() {
                     function.eval_redeclaration = Some(name);
                 }
-                let existing = function.scopes[function.ir.var_scope.index()]
-                    .bindings
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|binding| {
-                        let binding = &function.bindings[binding.0];
-                        binding.name == name && binding.storage == BindingStorage::Global
-                    });
+                let existing = function.scopes[function.ir.var_scope.index()].binding_named_where(
+                    name,
+                    &function.bindings,
+                    |binding| binding.storage == BindingStorage::Global,
+                );
                 if existing.is_none() {
                     function.ir.add_binding(
                         function.ir.var_scope,
@@ -805,15 +796,12 @@ impl<'source> Parser<'source> {
                 if caller_lexical_conflict && function.eval_redeclaration.is_none() {
                     function.eval_redeclaration = Some(name);
                 }
-                let has_global = function.scopes[function.ir.var_scope.index()]
-                    .bindings
-                    .iter()
-                    .copied()
-                    .any(|binding| {
-                        let binding = &function.bindings[binding.0];
-                        binding.name == name && binding.storage == BindingStorage::Global
-                    });
-                if !has_global {
+                let global = function.scopes[function.ir.var_scope.index()].binding_named_where(
+                    name,
+                    &function.bindings,
+                    |binding| binding.storage == BindingStorage::Global,
+                );
+                if global.is_none() {
                     function.ir.add_binding(
                         function.ir.var_scope,
                         function.context.current_scope,
@@ -828,14 +816,8 @@ impl<'source> Parser<'source> {
                 self.register_eval_var_binding(name, declaration_span, conflict_span)?;
                 let function = self.current_ir_mut();
                 let binding = function.scopes[function.ir.var_scope.index()]
-                    .bindings
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|binding| {
-                        let binding = &function.bindings[binding.0];
-                        binding.name == name
-                            && !matches!(binding.storage, BindingStorage::External(_))
+                    .binding_named_where(name, &function.bindings, |binding| {
+                        !matches!(binding.storage, BindingStorage::External(_))
                     })
                     .ok_or_else(|| {
                         Error::internal("eval-local function binding was not registered")
@@ -883,6 +865,7 @@ impl<'source> Parser<'source> {
             ));
         }
         let conflict_span = self.current().span;
+        let known = self.current_ir().bindings.len();
         self.register_var_binding(name, declaration_span, conflict_span)?;
 
         let function = &mut self.functions[self.current_function];
@@ -900,10 +883,12 @@ impl<'source> Parser<'source> {
                 "function declaration did not resolve to an ordinary frame binding",
             ));
         }
-        if let Some(existing) = function
-            .hoisted_functions
-            .iter_mut()
-            .find(|hoist| hoist.binding == binding)
+        // A name that is new here has no function yet.
+        if binding.0 < known
+            && let Some(existing) = function
+                .hoisted_functions
+                .iter_mut()
+                .find(|hoist| hoist.binding == binding)
         {
             existing.constant = parsed.constant;
         } else {
@@ -1328,17 +1313,7 @@ impl<'source> Parser<'source> {
             | (FunctionKind::Eval(_), None) => false,
         };
         let scope = &function.scopes[root.index()];
-        let existing = scope
-            .binding_named(name, &function.bindings)
-            .and_then(|last| {
-                if fits(&function.bindings[last.0]) {
-                    return Some(last);
-                }
-                scope.bindings.iter().rev().copied().find(|binding| {
-                    let binding = &function.bindings[binding.0];
-                    binding.name == name && fits(binding)
-                })
-            });
+        let existing = scope.binding_named_where(name, &function.bindings, fits);
         if let Some(binding) = existing {
             if function.bindings[binding.0].kind != BindingKind::Normal {
                 return Err(Error::internal(

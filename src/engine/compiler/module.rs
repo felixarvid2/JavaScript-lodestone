@@ -92,6 +92,7 @@ struct IrModuleImport {
 #[derive(Debug, Default)]
 pub(super) struct IrModule {
     pub(super) bindings: Vec<IrModuleBinding>,
+    bindings_by_name: FxHashMap<NameId, ModuleBindingId>,
     pub(super) declaration_order: Vec<ModuleBindingId>,
     requested_modules: Vec<ModuleRequest>,
     imports: Vec<IrModuleImport>,
@@ -106,10 +107,14 @@ impl IrModule {
     }
 
     pub(super) fn binding_id(&self, name: NameId) -> Option<ModuleBindingId> {
-        self.bindings
-            .iter()
-            .position(|binding| binding.name == name)
-            .map(ModuleBindingId)
+        self.bindings_by_name.get(&name).copied()
+    }
+
+    fn add_binding(&mut self, binding: IrModuleBinding) -> ModuleBindingId {
+        let id = ModuleBindingId(self.bindings.len());
+        self.bindings_by_name.entry(binding.name).or_insert(id);
+        self.bindings.push(binding);
+        id
     }
 
     pub(super) fn binding(&self, id: ModuleBindingId) -> Result<&IrModuleBinding, Error> {
@@ -549,16 +554,14 @@ impl<'source> Parser<'source> {
                 record.import = Some(import);
                 binding
             } else {
-                let binding = ModuleBindingId(module.bindings.len());
-                module.bindings.push(IrModuleBinding {
+                module.add_binding(IrModuleBinding {
                     name,
                     declaration: None,
                     declaration_scope: None,
                     import: Some(import),
                     is_import_meta: false,
                     closure_index: None,
-                });
-                binding
+                })
             }
         };
 
@@ -825,8 +828,7 @@ impl<'source> Parser<'source> {
             }
             return Ok(id);
         }
-        let id = ModuleBindingId(module.bindings.len());
-        module.bindings.push(IrModuleBinding {
+        let id = module.add_binding(IrModuleBinding {
             name,
             declaration: Some(declaration),
             declaration_scope: Some(declaration_scope),
@@ -852,16 +854,14 @@ impl<'source> Parser<'source> {
             ModuleBindingId(index)
         } else {
             let module = self.module_ir_mut()?;
-            let binding = ModuleBindingId(module.bindings.len());
-            module.bindings.push(IrModuleBinding {
+            module.add_binding(IrModuleBinding {
                 name: import_meta_name,
                 declaration: None,
                 declaration_scope: None,
                 import: None,
                 is_import_meta: true,
                 closure_index: None,
-            });
-            binding
+            })
         };
 
         let root = self
@@ -1074,6 +1074,7 @@ pub(super) fn finish_module(
 ) -> Result<UnlinkedModule, Error> {
     let IrModule {
         bindings,
+        bindings_by_name: _,
         declaration_order,
         requested_modules,
         imports,
