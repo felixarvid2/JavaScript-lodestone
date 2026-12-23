@@ -2572,6 +2572,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             I::DropGosub => {
                 self.pop()?;
             }
+            I::Return if self.stack.last() == Some(&Entry::Undefined) => {
+                self.pop()?;
+                self.emit(|b| b.op(Opcode::ReturnUndefined));
+            }
             I::Return => {
                 let (_, [value]) = self.pop_operands::<1>()?;
                 self.emit(|b| b.a(Opcode::Return, value));

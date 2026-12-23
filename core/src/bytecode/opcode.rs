@@ -14,6 +14,8 @@ pub enum Format {
     ACapture,
     /// `a`, `b`, `c` registers.
     ABC,
+    /// `a`, `b`, `c` registers and a fourth in `imm`.
+    ABCD,
     /// `a` register, `imm` an `i32` literal.
     AInt,
     /// `a`, `b` registers, `imm` an `i32` literal.
@@ -89,6 +91,9 @@ opcodes! {
     // ---- moves and constants ----
     /// `a = b`.
     Mov: AB,
+    /// `a = b`, then `c` = register `imm`: a [`Opcode::Mov`] and the one
+    /// after it, which stays in place for jumps and is passed over.
+    MovMov: ABCD,
     /// Exchanges `a` and `b` (cyclic stack shuffles).
     Swap: AB,
     /// `a = register imm`, for a register above the window.

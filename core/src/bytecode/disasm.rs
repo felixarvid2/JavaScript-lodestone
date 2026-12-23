@@ -49,6 +49,13 @@ pub fn operands(
         Format::A => r(insn.a),
         Format::AB => format!("{}, {}", r(insn.a), r(insn.b)),
         Format::ABC => format!("{}, {}, {}", r(insn.a), r(insn.b), r(insn.c)),
+        Format::ABCD => format!(
+            "{}, {}; {}, {}",
+            r(insn.a),
+            r(insn.b),
+            r(insn.c),
+            r(insn.imm as u8)
+        ),
         Format::AInt => format!("{}, {}", r(insn.a), insn.int()),
         Format::ABInt => format!("{}, {}, {}", r(insn.a), r(insn.b), insn.int()),
         Format::AConst => format!("{}, k{}", r(insn.a), insn.imm),

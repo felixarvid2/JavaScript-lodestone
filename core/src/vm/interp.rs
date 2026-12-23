@@ -2814,6 +2814,12 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         reg!(insn.a) = reg!(insn.b);
                         continue 'dispatch;
                     }
+                    Opcode::MovMov => {
+                        reg!(insn.a) = reg!(insn.b);
+                        reg!(insn.c) = reg!(insn.imm as u8);
+                        pc += 1;
+                        continue 'dispatch;
+                    }
                     Opcode::Swap => {
                         regs.swap(insn.a as usize, insn.b as usize);
                         continue 'dispatch;

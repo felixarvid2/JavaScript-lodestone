@@ -165,6 +165,15 @@ pub fn validate<'a>(
                 register(insn.a)?;
                 register(insn.b)?;
             }
+            Format::ABCD => {
+                register(insn.a)?;
+                register(insn.b)?;
+                register(insn.c)?;
+                match u8::try_from(insn.imm) {
+                    Ok(fourth) => register(fourth)?,
+                    Err(_) => return fail(at, E::WideRegister(insn.imm)),
+                }
+            }
             Format::ABC => {
                 register(insn.a)?;
                 register(insn.b)?;

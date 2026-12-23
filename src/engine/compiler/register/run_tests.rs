@@ -211,7 +211,7 @@ fn fixed_probes_print_their_recorded_outputs() {
 
 /// Opcodes no compiled program lowers to: the wide shuttles (locals and
 /// temporaries past the window live in spill slots), stack-code forms the
-/// compiler never emits (tail calls, `return_undef`, a field-form
+/// compiler never emits (tail calls, a field-form
 /// `delete`). `core/tests/vm.rs` runs each of them from
 /// built units.
 const NOT_EMITTED: &[Opcode] = &[
@@ -220,7 +220,6 @@ const NOT_EMITTED: &[Opcode] = &[
     Opcode::StoreWide,
     Opcode::TailCall,
     Opcode::TailCallMethod,
-    Opcode::ReturnUndefined,
     // Always the test of a jump, which is one instruction.
     Opcode::IsUndefinedOrNull,
     Opcode::DeleteField,

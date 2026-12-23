@@ -216,6 +216,24 @@ impl CodeBuilder {
         for pc in 0..self.code.len() {
             let insn = self.code[pc];
             let op = match insn.op {
+                // A jump to a return returns.
+                Opcode::Jmp
+                    if let Some(&target) = self.code.get(insn.imm as usize)
+                        && matches!(target.op, Opcode::Return | Opcode::ReturnUndefined) =>
+                {
+                    self.code[pc] = target;
+                    continue;
+                }
+                Opcode::Mov
+                    if let Some(next) = self.code.get(pc + 1)
+                        && next.op == Opcode::Mov =>
+                {
+                    let (to, from) = (next.a, next.b);
+                    let both = &mut self.code[pc];
+                    both.c = to;
+                    both.imm = from.into();
+                    Opcode::MovMov
+                }
                 Opcode::Jmp if insn.imm as usize <= pc => Opcode::JmpBack,
                 Opcode::AddI | Opcode::SarI | Opcode::Add | Opcode::LoadInt => {
                     match combined(insn, &self.code[pc + 1..]) {
