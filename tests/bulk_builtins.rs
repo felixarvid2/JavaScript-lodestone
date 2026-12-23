@@ -381,3 +381,27 @@ fn normalization_of_latin_1_and_wider_text() {
         "1,-1,0,0,0,0,-1,true,8000,true,a b1\u{2044}2,2",
     );
 }
+
+#[test]
+fn chained_iterator_helpers() {
+    check(
+        "var r = [];
+         r.push([1, 2, 3, 4].values().map(x => x + 1).filter(x => x & 1).take(9).toArray().join());
+         function* g() { var v = yield 1; yield 2; return 3; }
+         r.push(g().map(x => x * 2).map(x => x + 1).toArray().join());
+         var closed = 0, source = [5, 6].values().map(x => x);
+         source.return = () => (closed++, {});
+         try { source.map(() => { throw 'no'; }).map(x => x).toArray(); } catch (e) { r.push(e, closed); }
+         var self = [1].values().map(() => chain.next()), chain = self.map(x => x);
+         try { chain.next(); } catch (e) { r.push(e.constructor.name, chain.next().done); }
+         var proto = Object.getPrototypeOf(self), next = proto.next;
+         proto.next = function () { var s = next.call(this); if (!s.done) s.value += 100; return s; };
+         r.push([1, 2].values().map(x => x).map(x => x).toArray().join());
+         proto.next = next;
+         var deep = [1, 2].values();
+         for (var i = 0; i < 100000; i++) deep = deep.map(x => x);
+         try { deep.toArray(); } catch (e) { r.push(e.message); }
+         r.join(';')",
+        "3,5;3,5;no;1;TypeError;true;201,202;stack overflow",
+    );
+}

@@ -21,7 +21,8 @@ use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, Value};
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
-use crate::vm::{Cx, Throw, error, iter, ops, property};
+use crate::vm::iter::{self, Stepped};
+use crate::vm::{Cx, Throw, error, ops, property};
 
 pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     let iterator_prototype = cx.realm.intrinsic(Intrinsic::IteratorPrototype);
@@ -193,7 +194,21 @@ pub(super) fn step_value(
     iterator: Value,
     next: Value,
 ) -> Result<Option<Value>, Throw> {
-    let result = crate::vm::call(cx, next, iterator, &[])?;
+    // An intrinsic `next` is stepped without its result object.
+    let result = match iter::native_step(cx, iterator, next) {
+        Some(stepped) => {
+            error::tick(cx)?;
+            match stepped? {
+                Stepped::Value(value) => {
+                    root(cx, value);
+                    return Ok(Some(value));
+                }
+                Stepped::Done(_) => return Ok(None),
+                Stepped::Result(result) => result,
+            }
+        }
+        None => crate::vm::call(cx, next, iterator, &[])?,
+    };
     step_result(cx, result)
 }
 
@@ -746,11 +761,16 @@ pub(super) fn windows(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 /// helper's closure.
 pub(super) fn helper_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let helper = this_tagged(cx, &site, InternalTag::IteratorHelper)?;
+    step_helper(cx, helper)?.into_result(cx)
+}
+
+/// One step of iterator helper `helper`. The value is unrooted.
+pub(crate) fn step_helper(cx: &mut Cx<'_>, helper: ObjectId) -> Result<Stepped, Throw> {
     if slot(cx, helper, EXECUTING) == Value::TRUE {
         return Err(error::type_error(cx, "cannot invoke a running iterator"));
     }
     if slot(cx, helper, DONE) == Value::TRUE {
-        return iter::result_object(cx, Value::UNDEFINED, true);
+        return Ok(Stepped::Done(Value::UNDEFINED));
     }
     set_slot(cx, helper, STARTED, Value::TRUE);
     set_slot(cx, helper, EXECUTING, Value::TRUE);
@@ -770,10 +790,10 @@ pub(super) fn helper_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
     };
     set_slot(cx, helper, EXECUTING, Value::FALSE);
     match result {
-        Ok(Some(value)) => iter::result_object(cx, value, false),
+        Ok(Some(value)) => Ok(Stepped::Value(value)),
         Ok(None) => {
             set_slot(cx, helper, DONE, Value::TRUE);
-            iter::result_object(cx, Value::UNDEFINED, true)
+            Ok(Stepped::Done(Value::UNDEFINED))
         }
         Err(throw) => {
             set_slot(cx, helper, DONE, Value::TRUE);

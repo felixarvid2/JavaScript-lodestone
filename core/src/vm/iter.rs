@@ -174,7 +174,11 @@ impl Stepped {
 /// Steps an iterator whose `next` is the running realm's intrinsic one
 /// without the result object, which nothing could observe: `value` and
 /// `done` would be its own data properties. `None` for any other iterator.
-fn native_step(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Option<Result<Stepped, Throw>> {
+pub(crate) fn native_step(
+    cx: &mut Cx<'_>,
+    iterator: Value,
+    next: Value,
+) -> Option<Result<Stepped, Throw>> {
     use crate::builtins::{self, Native};
     use crate::heap::object::InternalTag;
     let object = iterator.as_object()?;
@@ -186,6 +190,7 @@ fn native_step(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Option<Result<S
         InternalTag::StringIterator => Native::StringIteratorNext,
         InternalTag::MapIterator => Native::MapIteratorNext,
         InternalTag::SetIterator => Native::SetIteratorNext,
+        InternalTag::IteratorHelper => Native::IteratorHelperNext,
         _ => return None,
     };
     if cx.heap.object_kind(next) != ObjectKind::Function
@@ -198,6 +203,17 @@ fn native_step(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Option<Result<S
         InternalTag::Generator => builtins::step_generator(cx, object),
         InternalTag::ArrayIterator => builtins::step_array(cx, object),
         InternalTag::StringIterator => builtins::step_string(cx, object),
+        // A helper steps the iterator under it from here: a long chain is
+        // counted against the native-stack budget, as its calls were.
+        InternalTag::IteratorHelper => {
+            if cx.heap.vm.enter_native() {
+                let stepped = builtins::step_helper(cx, object);
+                cx.heap.vm.leave_native();
+                stepped
+            } else {
+                Err(error::stack_overflow(cx))
+            }
+        }
         _ => builtins::step_collection(cx, object, tag),
     };
     cx.heap.roots().truncate(mark);
