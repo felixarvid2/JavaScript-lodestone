@@ -12,8 +12,8 @@ use boa_engine::object::builtins::JsPromise;
 use boa_engine::object::{ConstructorBuilder, JsObject, ObjectInitializer};
 use boa_engine::property::{Attribute, PropertyDescriptor, PropertyKey};
 use boa_engine::{
-    Context, JsData, JsNativeError, JsNativeErrorKind, JsResult, JsValue, NativeFunction, Source,
-    js_string,
+    Context, JsData, JsNativeError, JsNativeErrorKind, JsResult, JsString, JsValue, NativeFunction,
+    Source, js_string,
 };
 use boa_gc::{Finalize, Trace};
 
@@ -816,4 +816,52 @@ fn a_host_answers_for_its_proxies_before_their_traps() {
     );
     let plain = eval(context, "new Proxy({}, {})").as_object().unwrap();
     assert!(context.host_target(&plain).is_none());
+}
+
+#[test]
+fn a_quick_getter_answers_or_leaves_it_to_the_function() {
+    let mut context = Context::default();
+    let context = &mut context;
+    let slow = Rc::new(Cell::new(0));
+    context.insert_data(Rc::clone(&slow));
+    let getter = NativeFunction::from_fn_ptr(|this, _, context| {
+        let slow = Rc::clone(context.get_data::<Rc<Cell<i32>>>().unwrap());
+        slow.set(slow.get() + 1);
+        let this = this
+            .object()
+            .and_then(|this| this.downcast_ref::<Doubled>());
+        let this = this.ok_or_else(|| JsNativeError::typ().with_message("not a list"))?;
+        Ok(JsString::from(format!("slow {}", this.0)).into())
+    })
+    .with_quick(|this, reply| {
+        let this = this.downcast_ref::<Doubled>()?;
+        match this.0 {
+            0 => Some(reply.null()),
+            1 => Some(reply.bool(true)),
+            2 => Some(reply.int(-2)),
+            3 => reply.text("tre \u{e5}\u{1f600}"),
+            _ => None,
+        }
+    })
+    .to_js_function(context.realm());
+    let global = context.global_object();
+    global
+        .create_data_property_or_throw(js_string!("get"), getter, context)
+        .unwrap();
+    for i in 0..5 {
+        let object = JsObject::from_proto_and_data(None, Doubled(i));
+        global
+            .create_data_property_or_throw(JsString::from(format!("o{i}")), object, context)
+            .unwrap();
+    }
+    let answers = text(
+        context,
+        "const call = o => { try { return get.call(o) } catch (e) { return e.name } };
+         JSON.stringify([o0, o1, o2, o3, o4, {}, 7].map(call))",
+    );
+    assert_eq!(
+        answers,
+        "[null,true,-2,\"tre \u{e5}\u{1f600}\",\"slow 4\",\"TypeError\",\"TypeError\"]"
+    );
+    assert_eq!(slow.get(), 3);
 }

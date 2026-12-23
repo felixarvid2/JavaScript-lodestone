@@ -257,6 +257,12 @@ impl<T> JsObject<T> {
         self.cast()
     }
 
+    /// The value of the object in `heap`, if it has one there.
+    pub(crate) fn value_in(&self, heap: &oxide_core::heap::Heap) -> Option<oxide_core::Value> {
+        let root = self.root()?;
+        root.belongs_to(heap.handles()).then(|| root.value())
+    }
+
     /// Its handle, once it has a heap object.
     fn root(&self) -> Option<&Rooted> {
         match &self.repr {

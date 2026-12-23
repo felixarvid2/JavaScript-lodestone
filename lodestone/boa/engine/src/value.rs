@@ -188,7 +188,8 @@ impl JsValue {
         self.object().cloned()
     }
 
-    pub(crate) fn object(&self) -> Option<&JsObject> {
+    /// [`JsValue::as_object`] without a clone.
+    pub fn object(&self) -> Option<&JsObject> {
         match &self.0 {
             JsVariant::Object(object) => Some(object),
             _ => None,
