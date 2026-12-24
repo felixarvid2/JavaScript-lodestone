@@ -535,20 +535,6 @@
     }
     observations.push("conflict=" + conflict());
 
-    function named(argument) {
-        eval("var arguments=1; var named=2");
-        return [
-            arguments[0],
-            named,
-            eval("arguments"),
-            eval("named"),
-            eval("delete arguments"),
-            eval("delete named"),
-            arguments[0],
-            typeof named
-        ].join("|");
-    }
-    observations.push("special=" + named(7));
     return observations.join("\n");
 })()
 // case: private function expression names
@@ -1054,4 +1040,23 @@ observations.join("\n")
             + "|" + paddedChild()
     );
     return observations.join("\n");
+})()
+// case: eval's var arguments is the function's arguments binding
+// ECMA-262 10.2.11 makes `arguments` a binding of the function before the eval
+// runs (19.2.1.3 finds it there); QuickJS gives the eval a second one.
+(function () {
+    function named(argument) {
+        eval("var arguments=1; var named=2");
+        return [
+            arguments[0],
+            named,
+            eval("arguments"),
+            eval("named"),
+            eval("delete arguments"),
+            eval("delete named"),
+            arguments[0],
+            typeof named
+        ].join("|");
+    }
+    return named(7);
 })()

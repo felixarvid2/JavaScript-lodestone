@@ -185,3 +185,6 @@ control_flow/annex_b_statements / var initializer still observes a masked Progra
 class_initialization/base / a computed key is strict code	QUICKJS-SPEC-113
 async_functions/generator / await cannot name an async arrow's one parameter	QUICKJS-SPEC-114
 async_functions/generator / a generator or async expression cannot take its keyword as its name	QUICKJS-SPEC-115
+class_initialization/base / a computed key cannot make a global	QUICKJS-SPEC-113
+eval/intrinsic / eval's var arguments is the function's arguments binding	QUICKJS-SPEC-116
+parameters/direct_eval / parameter target / eval dynamic lookup precedes the private function name but authored lookup keeps the private name	QUICKJS-SPEC-117

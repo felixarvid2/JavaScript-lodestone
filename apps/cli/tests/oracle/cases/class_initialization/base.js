@@ -120,9 +120,6 @@
     var computedTdz;
     try { class During { [During]() {} } }
     catch (error) { computedTdz = error.name; }
-    var computedAssignment;
-    try { (class { [classBaseLeak = 1]() {} }); }
-    catch (error) { computedAssignment = error.name; }
     var strictOuterError;
     try {
         (function () {
@@ -137,10 +134,8 @@
     var recovered;
     try { (class { [(function () { throw 1; })()]() {} }); }
     catch (_) { recoveredAfterClass = 42; recovered = recoveredAfterClass; }
-    add("scope", [declarationTdz, computedTdz, computedAssignment,
-        typeof classBaseLeak, strictOuterError, typeof strictOuterClassLeak,
+    add("scope", [declarationTdz, computedTdz, strictOuterError, typeof strictOuterClassLeak,
         evalClassTdz, recovered].join("|"));
-    delete classBaseLeak;
     delete recoveredAfterClass;
 
     class PrimitiveReturn { constructor() { return 1; } }
@@ -162,4 +157,12 @@
         return error.name;
     }
     return "ran";
+})()
+// case: a computed key cannot make a global
+// ECMA-262 11.2.2; QuickJS runs the key sloppy here and creates `classBaseLeak`.
+(function () {
+    var computedAssignment;
+    try { (class { [classBaseLeak = 1]() {} }); }
+    catch (error) { computedAssignment = error.name; }
+    return computedAssignment + "|" + typeof classBaseLeak;
 })()
