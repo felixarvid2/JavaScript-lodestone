@@ -351,11 +351,12 @@ fn what_is_held_of_a_released_context_works_on() {
         .eval(Source::from_bytes(
             "var f = other.eval(`
                 var count = 0;
-                (function (x) { count++; return [name(), /b/.test('abc'), new Map([[x, count]]).get(x),
+                (function (x) { count++; const own = () => { try { return name() } catch (e) { return e instanceof TypeError ? 'gone' : e } };
+                    return [own(), /b/.test('abc'), new Map([[x, count]]).get(x),
                     x instanceof Array, (() => typeof arguments)(), [3, 1].sort().join('')].join() })`);
             var waiting = other.eval(`new Promise(done => { globalThis.done = done })`), done = other.done;
             waiting.then(value => { log = name() + value });
-            var log, then = other.Promise.resolve(1).then(other.eval('x => name() + x'));
+            var log, then = other.Promise.resolve(1).then(other.eval('x => `b${x}`'));
             then.then(value => { log2 = value }); var log2;
             other = null",
         ))
@@ -369,7 +370,7 @@ fn what_is_held_of_a_released_context_works_on() {
         context.release_realm(&other);
         assert_eq!(
             text(&mut context, "f([])"),
-            format!("b,true,{round},false,object,13")
+            format!("gone,true,{round},false,object,13")
         );
     }
     context.run_jobs().unwrap();
@@ -401,10 +402,81 @@ fn a_context_can_be_released_while_it_runs() {
     context
         .register_global_builtin_callable(js_string!("release"), 0, body)
         .unwrap();
-    let source = "const f = other.release, g = () => 1; other = null; f() + name() + g()";
+    let source = "const f = other.release, g = () => 1; other = null; \
+                  f() + (() => { try { name() } catch (e) { return e.name } })() + g()";
     let inner = context.in_realm(&handle, |context| text(context, source));
-    assert_eq!(inner.as_deref(), Some("ab1"));
+    assert_eq!(inner.as_deref(), Some("aTypeError1"));
     context.eval(Source::from_bytes("other = null")).unwrap();
     context.collect_garbage();
     assert!(context.in_realm(&handle, |_| ()).is_none());
+}
+
+#[test]
+fn the_host_moves_the_engine_between_contexts() {
+    let (mut context, handle) = two(Default::default());
+    let mut inner = Context::of_realm(&handle).unwrap();
+    assert!(context.has_engine() && !inner.has_engine());
+    assert_eq!(name_of(&inner), "b");
+    let kept = context
+        .eval(Source::from_bytes(
+            "Promise.resolve().then(() => { log = name() }); var log; ({ x: 1 })",
+        ))
+        .unwrap();
+    inner.set_engine(context.take_engine().unwrap());
+    assert!(context.take_engine().is_none());
+    assert!(!context.has_engine() && inner.has_engine());
+    assert_eq!(
+        text(&mut inner, "var y = 2; name() + other.name() + other.y"),
+        "baundefined"
+    );
+    // Its objects and jobs came along.
+    let object = kept.as_object().unwrap();
+    assert_eq!(
+        object.get(js_string!("x"), &mut inner).unwrap(),
+        JsValue::from(1)
+    );
+    inner.run_jobs().unwrap();
+    // Also the contexts made meanwhile share it.
+    let third = inner.create_realm(ContextBuilder::new()).unwrap();
+    assert_eq!(
+        inner
+            .in_realm(&third, |context| text(context, "typeof name"))
+            .unwrap(),
+        "undefined"
+    );
+    inner.set_deadline(Some(Instant::now() + Duration::from_millis(20)));
+    assert!(inner.eval(Source::from_bytes("for (;;);")).is_err());
+    inner.set_deadline(None);
+    context.set_engine(inner.take_engine().unwrap());
+    assert_eq!(
+        text(&mut context, "log + other.y + typeof y"),
+        "a2undefined"
+    );
+    // An engine goes with the context that has it; the others then have none.
+    // The engine can be nobody's, and makes and drops contexts then too.
+    let mut engine = context.take_engine().unwrap();
+    let made = engine.create_context(ContextBuilder::new());
+    let mut made = made.unwrap();
+    made.insert_data(Name("c"));
+    made.set_engine(engine);
+    assert_eq!(text(&mut made, "typeof other"), "undefined");
+    let mut engine = made.take_engine().unwrap();
+    engine.release_realm(&made.realm_handle());
+    assert_eq!(name_of(&made), "none");
+    context.set_engine(engine);
+    context.collect_garbage();
+    assert_eq!(text(&mut context, "name()"), "a");
+    // It goes with the context that has it.
+    drop(context);
+    assert!(!inner.has_engine() && !made.has_engine());
+    drop((inner, made, kept));
+}
+
+#[test]
+#[should_panic(expected = "the engine is with another context")]
+fn a_context_without_the_engine_runs_nothing() {
+    let (_context, handle) = two(Default::default());
+    let _ = Context::of_realm(&handle)
+        .unwrap()
+        .eval(Source::from_bytes("1"));
 }

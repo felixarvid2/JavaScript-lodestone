@@ -101,12 +101,15 @@ impl Bridge {
     fn enter<R>(
         &self,
         cx: &mut oxide_core::NativeCx<'_>,
-        run: impl FnOnce(&mut Context<'_>) -> R,
-    ) -> R {
+        run: impl FnOnce(&mut Context<'_>) -> Result<R, Throw>,
+    ) -> Result<R, Throw> {
         let realm = self.state.realm;
         let run = |cx: &mut oxide_core::NativeCx<'_>| {
             let mut context = Context::new_native(Cx::Native(cx.reborrow()), &self.state);
             context.announce();
+            if self.state.retired.get() {
+                return Err(crate::native_function::retired(&mut context));
+            }
             run(&mut context)
         };
         if cx.running_realm() == realm {

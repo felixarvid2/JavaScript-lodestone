@@ -75,6 +75,8 @@ impl Group {
 /// What a context and its host functions share. There is one per realm.
 pub(crate) struct State {
     pub realm: RealmId,
+    /// Its host data are gone, and its host functions throw.
+    pub retired: Cell<bool>,
     /// The engine's hooks own the group.
     pub group: Weak<Group>,
     data: RefCell<Rc<DataMap>>,
@@ -109,7 +111,11 @@ impl State {
 pub(crate) enum Cx<'a> {
     Owned(Box<Runtime>),
     Native(NativeCx<'a>),
+    /// Another context of the engine has it ([`Context::take_engine`]).
+    Away,
 }
+
+const AWAY: &str = "the engine is with another context";
 
 /// A JavaScript context.
 pub struct Context<'a> {
@@ -273,6 +279,7 @@ impl ContextBuilder {
     fn state(self, realm: RealmId, group: &Rc<Group>, watch: Rc<Watch>) -> Rc<State> {
         let state = Rc::new(State {
             realm,
+            retired: Cell::new(false),
             group: Rc::downgrade(group),
             data: RefCell::default(),
             classes: RefCell::default(),
@@ -354,6 +361,24 @@ impl Context<'_> {
         Ok(handle)
     }
 
+    /// The context of `handle` as one the host can own, like the one the
+    /// engine was built with. It can do nothing until it is given the engine
+    /// ([`Context::set_engine`]). `None` if the context is gone.
+    pub fn of_realm(handle: &RealmHandle) -> Option<Context<'static>> {
+        Some(Context {
+            cx: Cx::Away,
+            state: handle.0.upgrade()?,
+            data: OnceCell::new(),
+            realm: Realm::default(),
+        })
+    }
+
+    /// Whether this context can run something: it has the engine, or is the
+    /// one of a host function.
+    pub fn has_engine(&self) -> bool {
+        !matches!(self.cx, Cx::Away)
+    }
+
     /// This context, for [`Context::in_realm`].
     pub fn realm_handle(&self) -> RealmHandle {
         RealmHandle(Rc::downgrade(&self.state))
@@ -380,8 +405,8 @@ impl Context<'_> {
 
     /// Lets go of the context that [`Context::create_realm`] added: what is
     /// left of it is collected once nothing reaches one of its functions.
-    /// Until then they work, and find the host data that was not removed.
-    /// Host data that owns its objects keeps them, and so the context.
+    /// The language's own functions work until then. Its host data go now,
+    /// as what they hold would keep it, and its host functions throw.
     pub fn release_realm(&mut self, handle: &RealmHandle) {
         let Some(state) = handle.0.upgrade() else {
             return;
@@ -392,9 +417,14 @@ impl Context<'_> {
         if !Weak::ptr_eq(&state.group, &self.state.group) || state.realm == RealmId::MAIN {
             return;
         }
-        state.modules.borrow_mut().clear();
-        state.classes.borrow_mut().clear();
+        state.retired.set(true);
         self.cx().release_realm(state.realm);
+        let modules = state.modules.take();
+        let classes = state.classes.take();
+        let wide = state.wide.take();
+        let data = state.data.take();
+        // What they drop may ask for the context.
+        drop((modules, classes, wide, data));
         self.bury_states(&group);
     }
 
@@ -438,6 +468,70 @@ impl Context<'_> {
             let _ = self.interrupted();
         }
         result
+    }
+}
+
+/// The engine of a group of contexts, out of any of them.
+pub struct Engine(Box<Runtime>, Weak<Group>);
+
+impl Engine {
+    /// [`Context::create_realm`], as a context that the host owns and that
+    /// has yet to be given the engine.
+    pub fn create_context(&mut self, builder: ContextBuilder) -> JsResult<Context<'static>> {
+        let handle = self.with_first(|context| context.create_realm(builder))?;
+        Ok(Context::of_realm(&handle).expect("the context just made"))
+    }
+
+    /// [`Context::release_realm`].
+    pub fn release_realm(&mut self, handle: &RealmHandle) {
+        self.with_first(|context| context.release_realm(handle));
+    }
+
+    fn with_first<R>(&mut self, run: impl FnOnce(&mut Context<'_>) -> R) -> R {
+        let Engine(runtime, group) = self;
+        let state = group.upgrade().expect("a live engine").state(RealmId::MAIN);
+        runtime.native_cx().in_realm(RealmId::MAIN, |cx| {
+            run(&mut Context::new_native(Cx::Native(cx.reborrow()), &state))
+        })
+    }
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Engine")
+    }
+}
+
+impl Context<'static> {
+    /// Takes the engine out of this context, for another one of it. Without,
+    /// a context answers with a panic to all but questions about its host
+    /// data. `None` if it has none, and for a host function's context, which
+    /// cannot part with it.
+    pub fn take_engine(&mut self) -> Option<Engine> {
+        if !matches!(self.cx, Cx::Owned(_)) {
+            return None;
+        }
+        self.announce();
+        match std::mem::replace(&mut self.cx, Cx::Away) {
+            Cx::Owned(runtime) => Some(Engine(runtime, Weak::clone(&self.state.group))),
+            _ => unreachable!("just looked at"),
+        }
+    }
+
+    /// Gives this context its engine back.
+    ///
+    /// # Panics
+    ///
+    /// If it has one, or `engine` is that of other contexts.
+    pub fn set_engine(&mut self, engine: Engine) {
+        let Engine(mut runtime, group) = engine;
+        assert!(
+            Weak::ptr_eq(&self.state.group, &group),
+            "contexts of one engine"
+        );
+        assert!(!self.has_engine(), "one engine");
+        runtime.switch_realm(self.state.realm);
+        self.cx = Cx::Owned(runtime);
     }
 }
 
@@ -515,6 +609,7 @@ impl<'a> Context<'a> {
         debug_assert!(match &cx {
             Cx::Owned(runtime) => runtime.current_realm() == state.realm,
             Cx::Native(cx) => cx.running_realm() == state.realm,
+            Cx::Away => true,
         });
         Context {
             cx,
@@ -537,6 +632,7 @@ impl<'a> Context<'a> {
         match &mut self.cx {
             Cx::Owned(runtime) => runtime.native_cx(),
             Cx::Native(cx) => cx.reborrow(),
+            Cx::Away => panic!("{AWAY}"),
         }
     }
 
@@ -544,6 +640,7 @@ impl<'a> Context<'a> {
         match &self.cx {
             Cx::Owned(runtime) => runtime.heap(),
             Cx::Native(cx) => cx.heap(),
+            Cx::Away => panic!("{AWAY}"),
         }
     }
 
@@ -551,6 +648,7 @@ impl<'a> Context<'a> {
         match &self.cx {
             Cx::Owned(runtime) => runtime.realm(),
             Cx::Native(cx) => cx.realm(),
+            Cx::Away => panic!("{AWAY}"),
         }
     }
 
