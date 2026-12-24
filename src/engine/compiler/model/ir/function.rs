@@ -15,6 +15,7 @@ use crate::engine::code::function::metadata::FunctionKind as BytecodeFunctionKin
 use crate::engine::code::function::metadata::ParameterDefaultSource;
 use crate::engine::compiler::EVAL_RET_LOCAL_NAME;
 use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+use crate::engine::compiler::buffers;
 use crate::engine::compiler::lazy;
 use crate::engine::compiler::lexer::Span;
 use crate::engine::compiler::model::bindings::BindingId;
@@ -103,6 +104,9 @@ impl ExternalIndex {
 pub(in crate::engine::compiler) struct FunctionIr {
     /// Set for the stub of a function that is not compiled yet.
     pub(in crate::engine::compiler) lazy: Option<Box<lazy::LazyStub>>,
+    /// Whether the lists of operations and spans are kept for the next
+    /// function ([`buffers`]).
+    buffered: bool,
     /// Completed body boundary, retained for suspension metadata validation.
     pub(in crate::engine::compiler) body_parsed: bool,
     /// Where the assignment targets start whose Reference is resolved before
@@ -475,6 +479,7 @@ impl FunctionIr {
         }
         let mut function = Self {
             lazy: None,
+            buffered: false,
             body_parsed: false,
             parent,
             kind,
@@ -815,6 +820,16 @@ impl FunctionIr {
 const INITIAL_OPS: usize = 16;
 
 impl FunctionIr {
+    /// Moves the operations to the buffers that the last function left. It
+    /// is for a function that is compiled alone.
+    pub(in crate::engine::compiler) fn use_buffers(&mut self) {
+        let (mut ops, mut spans) = buffers::take();
+        ops.append(&mut self.ops);
+        spans.append(&mut self.operands.spans);
+        (self.ops, self.operands.spans) = (ops, spans);
+        self.buffered = true;
+    }
+
     /// Drop the spare capacity of the tables parsing grew. The tree keeps
     /// every function's IR until lowering, so growth slack would otherwise
     /// stay resident for the whole compilation.
@@ -826,8 +841,10 @@ impl FunctionIr {
                 table.shrink_to_fit();
             }
         }
-        release(&mut self.ops);
-        release(&mut self.operands.spans);
+        if !self.buffered {
+            release(&mut self.ops);
+            release(&mut self.operands.spans);
+        }
         release(&mut self.constants);
         release(&mut self.bindings);
         release(&mut self.scopes);

@@ -62,6 +62,7 @@ use crate::engine::code::function::metadata::{
     ClosureSource, ClosureVariableKind, ClosureVariableName, ConstructorKind, EvalBindingSource,
     EvalEnvironment, EvalKind, FunctionKind, FunctionMetadata,
 };
+use crate::engine::compiler::buffers;
 use crate::engine::compiler::lazy::LazyFunction;
 use crate::engine::value::{JsString, PrimitiveValue};
 
@@ -158,14 +159,12 @@ pub(crate) fn lower_lazy_into(
     stub: &CodeUnit,
     initialized: &[bool],
 ) -> Result<ObjectId, LowerError> {
-    let mut tree = TreeCache {
-        stub: Some(StubParts {
-            captures: stub.captures.clone(),
-            name: stub.debug_name.clone(),
-            name_atom: stub.name_atom,
-        }),
-        ..TreeCache::default()
-    };
+    let mut tree = TreeCache::take();
+    tree.stub = Some(StubParts {
+        captures: stub.captures.clone(),
+        name: stub.debug_name.clone(),
+        name_atom: stub.name_atom,
+    });
     let mark = runtime.heap_mut().roots().mark();
     let result = (|| {
         let mut constants = FxHashMap::default();
@@ -185,6 +184,7 @@ pub(crate) fn lower_lazy_into(
         Ok(runtime.instantiate(root, &tables)?)
     })();
     runtime.heap_mut().roots().truncate(mark);
+    tree.keep();
     result
 }
 
@@ -655,7 +655,37 @@ struct TreeCache {
     stub: Option<StubParts>,
 }
 
+thread_local! {
+    /// What the function compiled last left for the next one.
+    static KEPT: std::cell::Cell<Option<Box<TreeCache>>> = const { std::cell::Cell::new(None) };
+}
+
 impl TreeCache {
+    /// An empty one, with the buffers of the last function if it kept them.
+    fn take() -> Box<Self> {
+        KEPT.take().unwrap_or_default()
+    }
+
+    /// Keeps the buffers for the next function compiled at its first call,
+    /// unless this one was large.
+    fn keep(mut self: Box<Self>) {
+        self.keys.clear();
+        self.atoms.clear();
+        self.filename = None;
+        self.stub = None;
+        let sizes = [
+            // Emptying a table takes a pass over it.
+            self.keys.capacity() * 16,
+            self.atoms.capacity() * 16,
+            self.lowering.labels.capacity(),
+            self.lowering.origins.capacity(),
+            self.lowering.name_keys.capacity(),
+        ];
+        if self.analyses.len() <= 2 && sizes.iter().all(|&size| size <= buffers::LARGEST) {
+            KEPT.set(Some(self));
+        }
+    }
+
     fn atom(
         &mut self,
         runtime: &mut Compiler<'_>,

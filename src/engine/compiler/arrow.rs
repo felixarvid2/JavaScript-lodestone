@@ -141,6 +141,9 @@ impl<'source> Parser<'source> {
         self.functions[child].execution_kind = execution_kind;
         self.functions[child].arguments_forbidden = self.functions[parent].arguments_forbidden;
         self.current_function = child;
+        if self.whole_first && child == 1 {
+            self.functions[child].use_buffers();
+        }
 
         let mut parameter_context = parent_context;
         parameter_context.strict = parent_strict;

@@ -58,7 +58,40 @@ enum FunctionResolutionEvent {
     Resolve(FunctionId),
 }
 
+/// The events of an arena whose functions are in the order of their source, a
+/// function before those in it. The parser leaves most of them that way.
+fn preorder_events(tree: &FunctionTree) -> Option<Vec<FunctionResolutionEvent>> {
+    let mut events = Vec::with_capacity(tree.functions.len() * 2);
+    let mut open = Vec::with_capacity(8);
+    for (function_id, function) in tree.functions.iter().enumerate() {
+        let parent = function.parent.map(|parent| parent.function);
+        while let Some(&last) = open.last()
+            && Some(last) != parent
+        {
+            events.push(FunctionResolutionEvent::Resolve(last));
+            open.pop();
+        }
+        // Only the root has no parent, and the parent of any other is open.
+        if open.is_empty() != (function_id == 0) || parent.is_some() != (function_id > 0) {
+            return None;
+        }
+        events.push(FunctionResolutionEvent::Enter(function_id));
+        open.push(function_id);
+    }
+    let rest = open.into_iter().rev();
+    events.extend(rest.map(FunctionResolutionEvent::Resolve));
+    Some(events)
+}
+
 fn function_resolution_events(tree: &FunctionTree) -> Result<Vec<FunctionResolutionEvent>, Error> {
+    if let Some(events) = preorder_events(tree) {
+        debug_assert_eq!(arena_events(tree).as_ref().ok(), Some(&events));
+        return Ok(events);
+    }
+    arena_events(tree)
+}
+
+fn arena_events(tree: &FunctionTree) -> Result<Vec<FunctionResolutionEvent>, Error> {
     if tree.functions.is_empty() {
         return Err(Error::internal("compiler produced no root function"));
     }
@@ -135,66 +168,50 @@ pub(super) fn resolve_identifiers(tree: &mut FunctionTree) -> Result<(), Error> 
     let import_meta_name = tree
         .names
         .lookup(crate::engine::code::module::MODULE_IMPORT_META_BINDING_NAME);
-    let mut unresolved = Vec::new();
     for event in function_resolution_events(tree)? {
         match event {
             FunctionResolutionEvent::Enter(function_id) => {
                 link_eval_environments(tree, function_id)?;
             }
             FunctionResolutionEvent::Resolve(function_id) => {
-                unresolved.clear();
-                for (index, operation) in tree.functions[function_id].ops.iter().enumerate() {
-                    match &operation.op {
+                let count = tree.functions[function_id].ops.len();
+                for index in 0..count {
+                    let function = &tree.functions[function_id];
+                    let (name, span, scope, access) = match function.ops[index].op {
                         IrOp::Identifier {
                             name,
                             span,
                             scope,
                             access,
-                        } => unresolved.push((
-                            index,
-                            *name,
-                            tree.functions[function_id].operands.span(*span),
-                            *scope,
-                            UnresolvedAccess::Identifier(*access),
-                        )),
+                        } => (name, span, scope, UnresolvedAccess::Identifier(access)),
                         IrOp::IdentifierReference {
                             name,
                             span,
                             scope,
                             access,
-                        } => unresolved.push((
-                            index,
-                            *name,
-                            tree.functions[function_id].operands.span(*span),
-                            *scope,
-                            UnresolvedAccess::IdentifierReference(*access),
-                        )),
-                        IrOp::ImportMeta { span, scope } => unresolved.push((
-                            index,
+                        } => (
+                            name,
+                            span,
+                            scope,
+                            UnresolvedAccess::IdentifierReference(access),
+                        ),
+                        IrOp::ImportMeta { span, scope } => (
                             import_meta_name.ok_or_else(|| {
                                 Error::internal("import.meta binding name was not interned")
                             })?,
-                            tree.functions[function_id].operands.span(*span),
-                            *scope,
+                            span,
+                            scope,
                             UnresolvedAccess::ImportMeta,
-                        )),
+                        ),
                         IrOp::PrivateField {
                             name,
                             span,
                             scope,
                             access,
-                        } => unresolved.push((
-                            index,
-                            *name,
-                            tree.functions[function_id].operands.span(*span),
-                            *scope,
-                            UnresolvedAccess::PrivateField(*access),
-                        )),
-                        _ => {}
-                    }
-                }
-
-                for (operation_index, name, span, scope, access) in unresolved.drain(..) {
+                        } => (name, span, scope, UnresolvedAccess::PrivateField(access)),
+                        _ => continue,
+                    };
+                    let span = function.operands.span(span);
                     let operation = match access {
                         UnresolvedAccess::Identifier(access) => {
                             resolve_identifier(tree, function_id, scope, name, span, access)?
@@ -220,7 +237,7 @@ pub(super) fn resolve_identifiers(tree: &mut FunctionTree) -> Result<(), Error> 
                             )?
                         }
                     };
-                    tree.functions[function_id].ops[operation_index].op = operation;
+                    tree.functions[function_id].ops[index].op = operation;
                 }
                 finalize_eval_closure_suffixes(tree, function_id)?;
                 if tree.functions[function_id].lazy.is_some()

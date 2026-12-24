@@ -486,6 +486,9 @@ impl<'source> Parser<'source> {
         )?);
         self.functions[child].execution_kind = options.execution_kind;
         self.current_function = child;
+        if self.whole_first && child == 1 {
+            self.functions[child].use_buffers();
+        }
         let mut child_context = parent_context;
         child_context.strict = parent_strict;
         child_context.generator = matches!(
