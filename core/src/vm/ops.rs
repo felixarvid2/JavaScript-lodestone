@@ -769,7 +769,7 @@ fn short_big(cx: &mut Cx<'_>, op: Arith, a: Value, b: Value) -> Option<Result<Va
     )
 }
 
-/// `a % b`. `fmod` goes through the quotient bit by bit; whole numbers below 2^53 need one
+/// `a % b`. Whole numbers below 2^53 need one
 /// division. Their quotient is at least 1/b below the next whole number, which is more than it
 /// is rounded by, so that its whole part is exact, and so are the product and the difference.
 fn remainder(a: f64, b: f64) -> f64 {
@@ -779,7 +779,47 @@ fn remainder(a: f64, b: f64) -> f64 {
     if x < LIMIT && (1.0..LIMIT).contains(&y) && whole(x) == x && whole(y) == y {
         return (x - whole(x / y) * y).copysign(a);
     }
-    a % b
+    if x < y {
+        return a;
+    }
+    if x < f64::INFINITY && y > 0.0 {
+        return long_remainder(x, y).copysign(a);
+    }
+    f64::NAN
+}
+
+/// `x % y` of finite numbers, `x >= y > 0`. `fmod` finds the quotient a bit at a time; this
+/// takes as many bits per division as the divisor's leading zeros leave room for.
+#[inline(never)]
+fn long_remainder(x: f64, y: f64) -> f64 {
+    // The number is `mantissa * 2^exponent`, with 53 bits of mantissa.
+    let parts = |v: f64| {
+        let (bits, scale) = if v < f64::MIN_POSITIVE {
+            ((v * (1_u64 << 53) as f64).to_bits(), 53)
+        } else {
+            (v.to_bits(), 0)
+        };
+        let mantissa = bits & ((1 << 52) - 1) | 1 << 52;
+        (mantissa, (bits >> 52) as i32 - 1075 - scale)
+    };
+    let ((mut rest, high), (divisor, low)) = (parts(x), parts(y));
+    let mut left = (high - low) as u32;
+    let even = divisor.trailing_zeros().min(left);
+    let divisor = divisor >> even;
+    left -= even;
+    rest %= divisor;
+    while left > 0 && rest != 0 {
+        let step = left.min(divisor.leading_zeros());
+        rest = (rest << step) % divisor;
+        left -= step;
+    }
+    // The remainder is a multiple of `2^low`, so both products are exact.
+    let exponent = low + even as i32;
+    if exponent >= -1022 {
+        rest as f64 * f64::from_bits(((exponent + 1023) as u64) << 52)
+    } else {
+        rest as f64 * f64::MIN_POSITIVE * f64::from_bits(((exponent + 2045) as u64) << 52)
+    }
 }
 
 pub(crate) fn number_op(op: Arith, a: f64, b: f64) -> Value {
@@ -1186,7 +1226,7 @@ mod tests {
     use super::remainder;
 
     #[test]
-    fn whole_numbers_have_the_remainder_of_fmod() {
+    fn numbers_have_the_remainder_of_fmod() {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = || {
             state ^= state << 13;
@@ -1199,6 +1239,9 @@ mod tests {
             0.5,
             1.0,
             3.0,
+            1e-310,
+            5e-324,
+            1.5e-323,
             9_007_199_254_740_991.0,
             9_007_199_254_740_992.0,
             18_446_744_073_709_549_568.0,
