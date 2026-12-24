@@ -1296,7 +1296,7 @@ fn elide_discarded_assignment_ops(operations: &mut [SpannedIrOp]) -> Vec<bool> {
 fn lower_ops(
     mut operations: Vec<SpannedIrOp>,
     scopes: &[ScopeLifecycle],
-    parameter_var_copies: &[(u16, u16)],
+    parameter_var_copies: &[(u16, BindingStorage)],
     mut operands: crate::engine::compiler::model::ir::operands::IrOperands,
 ) -> Result<LoweredOps, Error> {
     let elided = elide_discarded_assignment_ops(&mut operations);
@@ -1437,10 +1437,14 @@ fn lower_ops(
                 }
             }
             IrOp::ParameterVarCopies => {
-                for &(local, argument) in parameter_var_copies {
+                for &(local, target) in parameter_var_copies {
                     code.push(Instruction::GetLocalCheck(local));
                     pc_sites.push(None);
-                    code.push(Instruction::PutArg(argument));
+                    code.push(match target {
+                        BindingStorage::Argument(argument) => Instruction::PutArg(argument),
+                        BindingStorage::Local(body) => Instruction::PutLocal(body),
+                        _ => return Err(Error::internal("a parameter copy left the frame")),
+                    });
                     pc_sites.push(None);
                 }
             }

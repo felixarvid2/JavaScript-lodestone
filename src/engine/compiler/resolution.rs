@@ -300,8 +300,12 @@ fn share_parameters(tree: &mut FunctionTree) -> Result<(), Error> {
                 binding.is_redeclared || (arguments_object && binding.declaration_span.is_some());
             binding.behind_eval_vars = body_eval && !declared_by_body;
             if binding.is_redeclared || arguments_object {
-                if let BindingStorage::Argument(argument) = binding.storage {
-                    function.parameter_var_copies.push((local, argument));
+                // The body's `arguments` starts with what the initializers left in theirs,
+                // which is apart from it only when both have a binding.
+                let copy = matches!(binding.storage, BindingStorage::Argument(_))
+                    || function.synthetic_parameter_arguments_local == Some(local);
+                if copy {
+                    function.parameter_var_copies.push((local, binding.storage));
                 }
             } else {
                 binding.storage = BindingStorage::Local(local);

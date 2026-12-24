@@ -290,3 +290,18 @@ print(eval('{{ {{ function g2(){{}} }} let g2 }} typeof g2'), 'undefined');
 "#
     ));
 }
+
+#[test]
+fn var_arguments_starts_with_what_the_initializers_left() {
+    check(
+        r#"
+function a(p=(arguments=5)){ var arguments; return arguments }        print(a(), 5);
+function b(p=(arguments=5), q=()=>arguments){ var arguments = 7; return [arguments, q()] }
+                                                                     print(b(), '7,5');
+function c(p=(arguments=5)){ function arguments(){}; return typeof arguments }
+                                                                     print(c(), 'function');
+function d(p=eval('arguments=5')){ var arguments; return arguments }  print(d(), 5);
+function e(p=eval('arguments=5')){ return arguments }                print(e(), 5);
+"#,
+    );
+}

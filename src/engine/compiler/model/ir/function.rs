@@ -231,8 +231,9 @@ pub(in crate::engine::compiler) struct FunctionIr {
     /// (ECMA-262 FunctionDeclarationInstantiation). Known once the body is parsed.
     pub(in crate::engine::compiler) shared_parameter_locals: Vec<u16>,
     /// For the other named arguments, the local that the initializers used and the argument
-    /// that starts with its value.
-    pub(in crate::engine::compiler) parameter_var_copies: Vec<(u16, u16)>,
+    /// that starts with its value; the same for an `arguments` the initializers had apart
+    /// from the body's, whose variable is a local.
+    pub(in crate::engine::compiler) parameter_var_copies: Vec<(u16, BindingStorage)>,
     /// Top-level formal initializers in source order. Pattern-leaf defaults
     /// create the argument scope but do not cut Function.length, so they are
     /// intentionally absent from this list.
