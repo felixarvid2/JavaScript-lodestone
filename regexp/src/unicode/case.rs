@@ -319,6 +319,11 @@ fn case_conversion(code_point: u32, to_lower: bool) -> CaseMapping {
         };
         return CaseMapping::one(converted);
     }
+    // The rest of Latin-1 lowers by one rule, without a table search.
+    if to_lower && code_point < 0x100 {
+        let capital = (0xc0..=0xde).contains(&code_point) && code_point != 0xd7;
+        return CaseMapping::one(code_point + if capital { 0x20 } else { 0 });
+    }
 
     let mut lower = 0;
     let mut upper = tables::CASE_CONV_TABLE1.len();
@@ -717,6 +722,19 @@ mod tests {
         assert_eq!(tables::CASED_INDEX.len(), 18);
         assert_eq!(tables::CASE_IGNORABLE_TABLE.len(), 785);
         assert_eq!(tables::CASE_IGNORABLE_INDEX.len(), 75);
+    }
+
+    #[test]
+    fn latin_1_lowers_as_unicode_says() {
+        for code_point in 0..0x100 {
+            let mapping = case_conversion(code_point, true);
+            let lowered = char::from_u32(code_point).unwrap().to_lowercase();
+            assert_eq!(
+                mapping.code_points[..mapping.len],
+                lowered.map(u32::from).collect::<Vec<_>>()[..],
+                "{code_point:x}"
+            );
+        }
     }
 
     #[test]

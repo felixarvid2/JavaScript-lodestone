@@ -38,11 +38,11 @@ pub(crate) fn actual_argument(cx: &Cx<'_>, frame: &Frame, unit: &CodeUnit, index
 }
 
 /// The value in a cell, or `value` itself: a register of a captured binding
-/// holds its cell, and cells (scope objects) are never JavaScript values.
+/// holds its cell, and cells are never JavaScript values.
 fn unwrap_cell(cx: &Cx<'_>, value: Value) -> Value {
     match value.as_object() {
-        Some(object) if cx.heap.object_kind(object) == ObjectKind::Scope => {
-            cx.heap.scope_get(ScopeId(object.index()), 0, 0)
+        Some(object) if cx.heap.object_kind(object) == ObjectKind::Cell => {
+            cx.heap.cell_get(ScopeId(object.index()))
         }
         _ => value,
     }
@@ -338,7 +338,7 @@ fn element(cx: &mut Cx<'_>, object: ObjectId, index: u32) -> Result<Value, Throw
         return Ok(value);
     }
     if let Some(cell) = mapped_cell(cx.heap, object, index) {
-        return Ok(cx.heap.scope_get(cell, 0, 0));
+        return Ok(cx.heap.cell_get(cell));
     }
     let key = crate::PropertyKey::index(index).expect("an index below 2^31");
     property::get_value(cx, object, key)
@@ -406,6 +406,12 @@ pub(crate) fn append_spread(
             if cx.heap.array_length(array) < end {
                 cx.heap.set_array_length(array, end);
             }
+            next = end;
+            return Ok(());
+        }
+        if let Some(set) = super::iter::pristine_set(cx, source)
+            && let Some(end) = super::iter::append_set(cx, set, array, next)?
+        {
             next = end;
             return Ok(());
         }

@@ -98,6 +98,64 @@ impl Value {
     /// slots. Never a JavaScript value.
     pub const EMPTY: Value = Value(boxed(TAG_SPECIAL, SPECIAL_EMPTY as u32));
 
+    /// `null`, `undefined` or a boolean from the low bits of its
+    /// representation, [`Value::special_payload`].
+    #[inline]
+    pub(crate) const fn special(payload: i16) -> Value {
+        Value(boxed(TAG_SPECIAL, payload as u32))
+    }
+
+    /// What [`Value::special`] makes this value of, if it can.
+    pub const fn special_payload(self) -> Option<i16> {
+        if self.0 >> TAG_SHIFT == TAG_SPECIAL {
+            Some(self.0 as i16)
+        } else {
+            None
+        }
+    }
+
+    /// The truth of a boolean, `undefined`, `null` or a value that is always
+    /// true, an object of a heap without an `IsHTMLDDA` one.
+    #[inline]
+    pub(crate) fn truth_quick(self, html_dda: bool) -> Option<bool> {
+        match self.0 >> TAG_SHIFT {
+            TAG_SPECIAL => Some(self.0 as u32 & SPECIAL_TRUE_BIT as u32 != 0),
+            TAG_OBJECT if !html_dda => Some(true),
+            _ => None,
+        }
+    }
+
+    /// `===` as far as the representation decides it at once: not for
+    /// strings, symbols, BigInts or numbers with a double among them.
+    #[inline]
+    pub(crate) fn strict_eq_quick(self, other: Value) -> Option<bool> {
+        let (x, y) = (self.0, other.0);
+        if x == y && x >= BOXED_MIN {
+            return Some(true);
+        }
+        // A special value, an object or an int32 equals nothing else of its
+        // kind, and the first two nothing of another kind either.
+        const UNIQUE: u64 = (TAG_STRING - TAG_SPECIAL) << TAG_SHIFT;
+        let unique = |bits: u64| bits.wrapping_sub(TAG_SPECIAL << TAG_SHIFT) < UNIQUE;
+        if unique(x) || unique(y) || (self.is_int32() && other.is_int32()) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// The low and the high half of the representation, for a record of `u32`s.
+    #[inline]
+    pub(crate) const fn halves(self) -> (u32, u32) {
+        (self.0 as u32, (self.0 >> 32) as u32)
+    }
+
+    /// The value whose [`Value::halves`] these are.
+    #[inline]
+    pub(crate) const fn from_halves(low: u32, high: u32) -> Value {
+        Value(low as u64 | (high as u64) << 32)
+    }
+
     /// A double; no attempt is made to produce an Int32. A NaN keeps its
     /// bits, as QuickJS's unboxed doubles do (x86's `0.0 / 0.0` is
     /// `0xFFF8_0000_0000_0000`, which a `Float64Array` shows), unless they

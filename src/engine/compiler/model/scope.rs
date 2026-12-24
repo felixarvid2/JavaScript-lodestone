@@ -60,7 +60,15 @@ pub(in crate::engine::compiler) struct IrScope {
     /// Last binding in declaration order for each name. The ordered list remains
     /// authoritative for validation, lowering and observable declaration order.
     /// Boxing keeps every small scope's header compact; only large scopes allocate it.
-    pub(in crate::engine::compiler) bindings_by_name: Option<Box<FxHashMap<NameId, BindingId>>>,
+    pub(in crate::engine::compiler) bindings_by_name: Option<Box<FxHashMap<NameId, NamedBinding>>>,
+}
+
+/// The bindings of one name in a scope.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine::compiler) struct NamedBinding {
+    last: BindingId,
+    /// There are others before the last.
+    repeated: bool,
 }
 
 impl IrScope {
@@ -70,12 +78,35 @@ impl IrScope {
         bindings: &[IrBinding],
     ) -> Option<BindingId> {
         if let Some(index) = &self.bindings_by_name {
-            return index.get(&name).copied();
+            return index.get(&name).map(|named| named.last);
         }
         self.bindings.iter().rev().copied().find(|id| {
             bindings
                 .get(id.0)
                 .is_some_and(|binding| binding.name == name)
+        })
+    }
+
+    /// The last binding of `name` that `fits`.
+    pub(in crate::engine::compiler) fn binding_named_where(
+        &self,
+        name: NameId,
+        bindings: &[IrBinding],
+        fits: impl Fn(&IrBinding) -> bool,
+    ) -> Option<BindingId> {
+        if let Some(index) = &self.bindings_by_name {
+            let named = index.get(&name)?;
+            if bindings.get(named.last.0).is_some_and(&fits) {
+                return Some(named.last);
+            }
+            if !named.repeated {
+                return None;
+            }
+        }
+        self.bindings.iter().rev().copied().find(|id| {
+            bindings
+                .get(id.0)
+                .is_some_and(|binding| binding.name == name && fits(binding))
         })
     }
 
@@ -86,7 +117,7 @@ impl IrScope {
         bindings: &[IrBinding],
     ) {
         if let Some(index) = &mut self.bindings_by_name {
-            index.insert(name, binding);
+            add_named(index, name, binding);
         } else if self.bindings.len() > 8 {
             self.rebuild_name_index(bindings);
         }
@@ -100,7 +131,22 @@ impl IrScope {
         let index = self.bindings_by_name.get_or_insert_with(Box::default);
         index.clear();
         for &binding in &self.bindings {
-            index.insert(bindings[binding.0].name, binding);
+            add_named(index, bindings[binding.0].name, binding);
         }
     }
+}
+
+fn add_named(index: &mut FxHashMap<NameId, NamedBinding>, name: NameId, last: BindingId) {
+    index
+        .entry(name)
+        .and_modify(|named| {
+            *named = NamedBinding {
+                last,
+                repeated: true,
+            }
+        })
+        .or_insert(NamedBinding {
+            last,
+            repeated: false,
+        });
 }

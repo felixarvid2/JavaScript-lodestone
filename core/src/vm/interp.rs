@@ -30,7 +30,6 @@ use crate::heap::Heap;
 use crate::heap::arena::Arena;
 use crate::heap::atom::PropertyKey;
 use crate::heap::object::{FunctionRecord, Internal, NONE, ObjectHeader, ObjectKind};
-use crate::heap::values::ValueHeap;
 use crate::runtime::{Intrinsic, Names};
 use crate::shape::PropertyFlags;
 use crate::value::{BytecodeId, ObjectId, ScopeId, ShapeId, Value};
@@ -107,6 +106,104 @@ fn entry_failed(
     let promise = promise?;
     super::jobs::reject_promise(cx, promise, throw.0);
     Ok(Value::object(promise))
+}
+
+/// The loop's own calls: prepares the registers of a call of `unit` and
+/// publishes its frame. The heap is borrowed once and the window checked
+/// once. Polling, growth and receiver allocation are left to
+/// [`enter_plain_slow`]. The parts of the frame come one by one: a frame
+/// made first and then copied would wait for the stores that made it.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn enter_plain(
+    cx: &mut Cx<'_>,
+    unit: &CodeUnit,
+    id: CodeUnitId,
+    function: ObjectId,
+    bytecode: BytecodeId,
+    base: usize,
+    argc: u8,
+    this: Value,
+    return_pc: usize,
+    return_dst: usize,
+) -> Result<(), Throw> {
+    /// What the clearing writes at once.
+    const BLOCK: usize = 4;
+    const _: () = assert!(BLOCK <= SPAN);
+    let slow = |cx: &mut Cx<'_>| {
+        enter_plain_slow(
+            cx, unit, id, function, bytecode, base, argc, this, return_pc, return_dst,
+        )
+    };
+    let vm = &mut cx.heap.vm;
+    let parameters = unit.parameter_count as usize;
+    let count = unit.register_count as usize;
+    if vm.poll > 1
+        && unit.ic_base().is_some()
+        && (argc as usize <= parameters || !unit.has(flags::ARGUMENTS))
+        && let Some(window) = vm.registers.get_mut(base..base + count + SPAN)
+        && vm.frames.len() < vm.frames.capacity()
+    {
+        let receiver = if this.is_undefined() && !unit.has(flags::STRICT) {
+            Value::object(cx.realm.global())
+        } else if this.as_object().is_some() || unit.has(flags::STRICT) {
+            this
+        } else {
+            return slow(cx);
+        };
+        vm.poll -= 1;
+        window[0] = receiver;
+        // The last block may reach past the frame, into registers that hold
+        // nothing.
+        let mut at = 1 + (argc as usize).min(parameters);
+        while at < count {
+            window[at..at + BLOCK].copy_from_slice(&[Value::UNDEFINED; BLOCK]);
+            at += BLOCK;
+        }
+        vm.top = (base + count) as u32;
+        vm.frames.push(Frame {
+            unit: id,
+            function,
+            bytecode,
+            base: base as u32,
+            return_pc: return_pc as u32,
+            return_dst: return_dst as u32,
+            argc: u32::from(argc),
+            flags: 0,
+        });
+        return Ok(());
+    }
+    slow(cx)
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn enter_plain_slow(
+    cx: &mut Cx<'_>,
+    unit: &CodeUnit,
+    id: CodeUnitId,
+    function: ObjectId,
+    bytecode: BytecodeId,
+    base: usize,
+    argc: u8,
+    this: Value,
+    return_pc: usize,
+    return_dst: usize,
+) -> Result<(), Throw> {
+    let top = prepare_frame(cx, unit, base, argc as usize, this, function)?;
+    cx.heap.vm.frames.push(Frame {
+        unit: id,
+        function,
+        bytecode,
+        base: base as u32,
+        return_pc: return_pc as u32,
+        return_dst: return_dst as u32,
+        argc: u32::from(argc),
+        flags: 0,
+    });
+    cx.heap.vm.top = top;
+    Ok(())
 }
 
 /// Admit a non-allocating entry before preparing its registers. Keeping all
@@ -340,6 +437,38 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
             let flags = PropertyFlags::accessor(true, true);
             return property::define_accessor(cx, object, insn.key(), function, setter, flags);
         }
+        Opcode::DefineField => {
+            let object = reg(cx, insn.a).as_object().expect("an object");
+            let value = reg(cx, insn.b);
+            return property::define(cx, object, insn.key(), value);
+        }
+        Opcode::DefineElem => {
+            let object = reg(cx, insn.a).as_object().expect("an object");
+            let (key, value) = (reg(cx, insn.b), reg(cx, insn.c));
+            let key = ops::to_property_key(cx, key)?;
+            return property::define(cx, object, key, value);
+        }
+        Opcode::DeleteField => {
+            let object = reg(cx, insn.b);
+            let deleted = property::delete(cx, object, insn.key(), unit.has(flags::STRICT))?;
+            (insn.a, Value::bool(deleted))
+        }
+        Opcode::DeleteElem => {
+            let (object, key) = (reg(cx, insn.b), reg(cx, insn.c));
+            let deleted = delete_elem(cx, object, key, unit.has(flags::STRICT))?;
+            (insn.a, Value::bool(deleted))
+        }
+        Opcode::DefineGlobal => {
+            let value = reg(cx, insn.a);
+            let configurable = insn.b & global_flags::EVAL != 0;
+            return define_global(cx, insn.key(), value, true, configurable);
+        }
+        Opcode::DeclareGlobal
+        | Opcode::DeclareGlobalLet
+        | Opcode::DeclareGlobalConst
+        | Opcode::CheckGlobalVar
+        | Opcode::CheckGlobalLexical => return declare_global(cx, insn),
+        Opcode::DeleteGlobal => (insn.a, delete_global(cx, insn.key())?),
         Opcode::ToTemplateString => {
             let value = reg(cx, insn.b);
             let value = if value.as_object().is_some() || value.as_symbol().is_some() {
@@ -1379,15 +1508,13 @@ fn prologue_error(
     error::throw_prologue(cx, kind, &String::from_utf16_lossy(&message))
 }
 
-/// A new cell (a one-slot scope object) holding `value`, which must be
-/// rooted by the caller.
+/// A new cell holding `value`.
 #[inline(never)]
 fn new_cell(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
     let cell = cx
         .heap
-        .alloc_scope(None, 1)
+        .alloc_cell(value)
         .map_err(|error| error::heap_error(cx, error))?;
-    cx.heap.scope_set(cell, 0, 0, value);
     Ok(Value::object(cell.object()))
 }
 
@@ -1410,21 +1537,18 @@ fn cell(value: Value) -> ScopeId {
     ScopeId(value.as_object().expect("a cell").index())
 }
 
-/// The cell of capture `index` of the running function.
+/// Where the captures of `function` start in the value heap.
 #[inline(always)]
-fn captured_cell(
+fn captures_of(
     objects: &Arena<ObjectHeader>,
     functions: &Arena<FunctionRecord>,
-    values: &ValueHeap,
     function: ObjectId,
-    index: u32,
-) -> ScopeId {
+) -> u32 {
     let function = objects.get(function.index());
     debug_assert_eq!(function.kind, ObjectKind::Function);
-    let captures = functions.get(function.payload).scope;
+    let captures = functions.get(function.payload).captures;
     assert_ne!(captures, NONE, "a closure with captures");
-    let captures = objects.get(captures).slots();
-    cell(values.get(captures, index))
+    captures
 }
 
 /// `MakeClosure`: a function over child `index` of the running unit, with the
@@ -2539,6 +2663,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
     let mut code: &[Insn] = &unit.code;
     let mut base = entry.base as usize;
     let mut ic_base = unit.active_ic_base();
+    // Where the running function's captures start, once it has read one.
+    let mut captures = NONE;
     let mut pc = start;
 
     macro_rules! window {
@@ -2566,6 +2692,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
             code = &unit.code;
             base = caller.base as usize;
             ic_base = unit.active_ic_base();
+            captures = NONE;
             raise_top(cx, frame_end(&caller, unit));
         }};
     }
@@ -2626,6 +2753,20 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
         }};
     }
 
+    // The cell of a capture of the running function.
+    macro_rules! captured {
+        ($index:expr) => {{
+            if captures == NONE {
+                captures = captures_of(
+                    &cx.heap.objects,
+                    &cx.heap.payloads.functions,
+                    current_frame!().function,
+                );
+            }
+            cell(cx.heap.values.get_at(captures + $index))
+        }};
+    }
+
     // Uncommon calls materialize the caller only for the helper's duration.
     macro_rules! called {
         ($dispatch:lifetime, $restore:lifetime, $insn:ident, $next_frame:ident => $result:expr) => {{
@@ -2644,6 +2785,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     base = $next_frame.base as usize;
 
                     ic_base = unit.active_ic_base();
+                    captures = NONE;
                     pc = 0;
                     regs = window!();
                     continue $dispatch;
@@ -2669,6 +2811,12 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     // ---- moves and constants ----
                     Opcode::Mov => {
                         reg!(insn.a) = reg!(insn.b);
+                        continue 'dispatch;
+                    }
+                    Opcode::MovMov => {
+                        reg!(insn.a) = reg!(insn.b);
+                        reg!(insn.c) = reg!(insn.imm as u8);
+                        pc += 1;
                         continue 'dispatch;
                     }
                     Opcode::Swap => {
@@ -2828,18 +2976,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         let x = reg!(insn.b);
                         reg!(insn.a) = Value::bool(x.is_undefined() || x.is_null());
                         continue 'dispatch;
-                    }
-                    Opcode::IsUndefined | Opcode::TypeOfIsUndefined => {
-                        reg!(insn.a) = Value::bool(reg!(insn.b).is_undefined());
-                        continue 'dispatch;
-                    }
-                    Opcode::IsNull => {
-                        reg!(insn.a) = Value::bool(reg!(insn.b).is_null());
-                        continue 'dispatch;
-                    }
-                    Opcode::TypeOfIsFunction => {
-                        let x = reg!(insn.b);
-                        set!('dispatch, insn.a, Value::bool(ops::is_callable(cx.heap, x)))
                     }
 
                     // ---- arithmetic ----
@@ -3006,7 +3142,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
                     Opcode::JTrue | Opcode::JFalse => {
                         let x = reg!(insn.a);
-                        let truthy = match x.as_bool() {
+                        let truthy = match x.truth_quick(cx.heap.html_dda) {
                             Some(value) => value,
                             None => {
                                 let truthy = ops::to_boolean(cx.heap, x);
@@ -3019,9 +3155,43 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         }
                         continue 'dispatch;
                     }
-                    Opcode::JUndefinedOrNull => {
+                    Opcode::JStrictEq | Opcode::JStrictNeq | Opcode::JIs | Opcode::JIsNot => {
+                        let mask = JUMP_MASKS[insn.op as usize];
                         let x = reg!(insn.a);
-                        if x.is_undefined() || x.is_null() {
+                        let y = if mask & IMMEDIATE != 0 {
+                            Value::special(insn.short())
+                        } else {
+                            reg!(insn.b)
+                        };
+                        let holds = match x.strict_eq_quick(y) {
+                            Some(holds) => holds,
+                            None => {
+                                let holds = ops::strict_eq(cx.heap, x, y);
+                                regs = window!();
+                                holds
+                            }
+                        };
+                        if holds == (mask & EQUAL != 0) {
+                            branch!('op, insn.imm as usize);
+                        }
+                        continue 'dispatch;
+                    }
+                    Opcode::JUndefinedOrNull
+                    | Opcode::JNotUndefinedOrNull
+                    | Opcode::JTypeIs
+                    | Opcode::JTypeIsNot => {
+                        let mask = JUMP_MASKS[insn.op as usize];
+                        let x = reg!(insn.a);
+                        let holds = if mask & NULLISH != 0 && (x.is_undefined() || x.is_null()) {
+                            true
+                        } else if mask & NULLISH != 0 && (insn.b == 0 || !cx.heap.html_dda) {
+                            false
+                        } else {
+                            let holds = special_test(cx.heap, x, *insn);
+                            regs = window!();
+                            holds
+                        };
+                        if holds == (mask & EQUAL != 0) {
                             branch!('op, insn.imm as usize);
                         }
                         continue 'dispatch;
@@ -3045,8 +3215,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::JNgte
                     | Opcode::JEq
                     | Opcode::JNeq
-                    | Opcode::JStrictEq
-                    | Opcode::JStrictNeq
                     | Opcode::JLtI
                     | Opcode::JLteI
                     | Opcode::JGtI
@@ -3138,17 +3306,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             fill,
                         )
                     }
-                    Opcode::DefineField => {
-                        let (object, value) = (reg!(insn.a), reg!(insn.b));
-                        let object = object.as_object().expect("an object");
-                        property::define(cx, object, unit.resolve(*insn).key(), value)
-                    }
-                    Opcode::DeleteField => {
-                        let object = reg!(insn.b);
-                        write!('dispatch, insn.a,
-                            property::delete(cx, object, unit.resolve(*insn).key(), unit.has(flags::STRICT)).map(Value::bool)
-                        )
-                    }
                     Opcode::GetElem => {
                         let insn = *insn;
                         let (object, key) = (reg!(insn.b), reg!(insn.c));
@@ -3221,17 +3378,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         }
                         set_elem(cx, object, key, value, unit.has(flags::STRICT))
                     }
-                    Opcode::DefineElem => {
-                        let (object, key, value) = (reg!(insn.a), reg!(insn.b), reg!(insn.c));
-                        let object = object.as_object().expect("an object");
-                        ops::to_property_key(cx, key)
-                            .and_then(|key| property::define(cx, object, key, value))
-                    }
-                    Opcode::DeleteElem => {
-                        let (object, key) = (reg!(insn.b), reg!(insn.c));
-                        let result = delete_elem(cx, object, key, unit.has(flags::STRICT));
-                        write!('dispatch, insn.a, result.map(Value::bool))
-                    }
 
                     // ---- globals ----
                     Opcode::GetGlobal | Opcode::GetGlobalOrUndefined => {
@@ -3264,19 +3410,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             site,
                         )
                     }
-                    Opcode::DefineGlobal => {
-                        let value = reg!(insn.a);
-                        let configurable = insn.b & global_flags::EVAL != 0;
-                        define_global(cx, unit.resolve(*insn).key(), value, true, configurable)
-                    }
-                    Opcode::DeclareGlobal
-                    | Opcode::DeclareGlobalLet
-                    | Opcode::DeclareGlobalConst
-                    | Opcode::CheckGlobalVar
-                    | Opcode::CheckGlobalLexical => declare_global(cx, unit.resolve(*insn)),
-                    Opcode::DeleteGlobal => {
-                        write!('dispatch, insn.a, delete_global(cx, unit.resolve(*insn).key()))
-                    }
 
                     // ---- captured bindings ----
                     Opcode::NewCell => {
@@ -3286,52 +3419,38 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     Opcode::NewCellEmpty => write!('dispatch, insn.a, new_cell(cx, Value::EMPTY)),
                     Opcode::CloseCell => {
                         let old = cell(reg!(insn.a));
-                        let value = cx.heap.scope_get(old, 0, 0);
+                        let value = cx.heap.cell_get(old);
                         write!('dispatch, insn.a, new_cell(cx, value))
                     }
                     Opcode::LoadCell => {
                         let cell = cell(reg!(insn.b));
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        reg!(insn.a) = cx.heap.values.get(slots, 0);
+                        reg!(insn.a) = cx.heap.objects.get(cell.index()).cell_value();
                         continue 'dispatch;
                     }
                     Opcode::StoreCell => {
                         let (cell, value) = (cell(reg!(insn.a)), reg!(insn.b));
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        cx.heap.values.set(slots, 0, value);
+                        cx.heap.objects.get_mut(cell.index()).set_cell_value(value);
                         continue 'dispatch;
                     }
                     Opcode::CheckCellInit => {
                         let cell = cell(reg!(insn.a));
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        if !cx.heap.values.get(slots, 0).is_empty() {
+                        let value = cx.heap.objects.get(cell.index()).cell_value();
+                        if !value.is_empty() {
                             continue 'dispatch;
                         }
                         Err(local_binding_error(cx, unit.resolve(*insn)))
                     }
                     Opcode::LoadCaptured => {
-                        let cell = captured_cell(
-                            &cx.heap.objects,
-                            &cx.heap.payloads.functions,
-                            &cx.heap.values,
-                            current_frame!().function,
-                            insn.imm,
-                        );
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        reg!(insn.a) = cx.heap.values.get(slots, 0);
+                        let cell = captured!(insn.imm);
+                        let value = cx.heap.objects.get(cell.index()).cell_value();
+                        reg!(insn.a) = value;
+                        pc += usize::from(insn.b) & usize::from(!value.is_empty());
                         continue 'dispatch;
                     }
                     Opcode::StoreCaptured => {
                         let value = reg!(insn.a);
-                        let cell = captured_cell(
-                            &cx.heap.objects,
-                            &cx.heap.payloads.functions,
-                            &cx.heap.values,
-                            current_frame!().function,
-                            insn.imm,
-                        );
-                        let slots = cx.heap.objects.get(cell.index()).slots();
-                        cx.heap.values.set(slots, 0, value);
+                        let cell = captured!(insn.imm);
+                        cx.heap.objects.get_mut(cell.index()).set_cell_value(value);
                         continue 'dispatch;
                     }
 
@@ -3349,6 +3468,17 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     // ---- rare forms, out of line ----
                     Opcode::DefineGetter
                     | Opcode::DefineSetter
+                    | Opcode::DefineField
+                    | Opcode::DefineElem
+                    | Opcode::DeleteField
+                    | Opcode::DeleteElem
+                    | Opcode::DefineGlobal
+                    | Opcode::DeclareGlobal
+                    | Opcode::DeclareGlobalLet
+                    | Opcode::DeclareGlobalConst
+                    | Opcode::CheckGlobalVar
+                    | Opcode::CheckGlobalLexical
+                    | Opcode::DeleteGlobal
                     | Opcode::NewSpill
                     | Opcode::LoadSlot
                     | Opcode::StoreSlot
@@ -3504,35 +3634,28 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                                 set!('dispatch, insn.a, value)
                                             }
                                         }
-                                        match prepare_frame(
+                                        match enter_plain(
                                             cx,
                                             next,
-                                            next_base,
-                                            insn.c as usize,
-                                            this,
+                                            id,
                                             object,
+                                            bytecode,
+                                            next_base,
+                                            insn.c,
+                                            this,
+                                            pc,
+                                            base + insn.a as usize,
                                         ) {
-                                            Ok(end) => {
-                                                let next_frame = Frame {
-                                                    unit: id,
-                                                    function: object,
-                                                    bytecode,
-                                                    base: (base + at) as u32,
-                                                    return_pc: pc as u32,
-                                                    return_dst: (base + insn.a as usize) as u32,
-                                                    argc: u32::from(insn.c),
-                                                    flags: 0,
-                                                };
-                                                cx.heap.vm.frames.push(next_frame);
-                                                cx.heap.vm.top = end;
+                                            Ok(()) => {
                                                 if held.is_some() {
                                                     clear_dynamic_unit(&mut held);
                                                 }
                                                 unit = next;
                                                 code = &unit.code;
-                                                base = next_frame.base as usize;
+                                                base = next_base;
 
                                                 ic_base = unit.active_ic_base();
+                                                captures = NONE;
                                                 pc = 0;
                                                 regs = window!();
                                                 continue 'dispatch;
@@ -3581,24 +3704,47 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                         } else {
                             Value::UNDEFINED
                         };
-                        let frame = cx.heap.vm.frames.pop().expect("a returning frame");
                         // A plain call's frame (not an entry, a construction or
                         // a tail call) returns to the frame below, loaded once;
                         // the backtrace's `VIA_*` marks do not matter here.
-                        if frame.flags
-                            & (frame_flags::ENTRY
-                                | frame_flags::CONSTRUCT
-                                | frame_flags::TAIL
-                                | frame_flags::WALK)
-                            == 0
+                        // Its fields are read one by one: a load of the whole
+                        // frame would wait for the call's stores to finish.
+                        let vm = &mut cx.heap.vm;
+                        if let [.., caller, frame] = &vm.frames[..]
+                            && frame.flags
+                                & (frame_flags::ENTRY
+                                    | frame_flags::CONSTRUCT
+                                    | frame_flags::TAIL
+                                    | frame_flags::WALK)
+                                == 0
                         {
-                            break 'restore Resume {
+                            let resume = Resume {
                                 pc: frame.return_pc,
                                 dst: frame.return_dst,
                                 value,
                             };
+                            if caller.unit.is_dynamic() | held.is_some() {
+                                vm.frames.truncate(vm.frames.len() - 1);
+                                break 'restore resume;
+                            }
+                            unit = cx.static_code.get(caller.unit);
+                            code = &unit.code;
+                            base = caller.base as usize;
+                            ic_base = unit.active_ic_base();
+                            captures = NONE;
+                            let end = frame_end(caller, unit);
+                            vm.frames.truncate(vm.frames.len() - 1);
+                            if end > vm.top {
+                                raise_top(cx, end);
+                            } else {
+                                vm.top = end;
+                            }
+                            pc = resume.pc as usize;
+                            regs = window!();
+                            regs[resume.dst as usize - base] = resume.value;
+                            continue 'dispatch;
                         }
-                        match finish_popped_return(cx, frame, value) {
+                        match finish_return(cx, value) {
                             Returned::Exit(value) => return value,
                             Returned::Resume(resume) => break 'restore resume,
                         }
@@ -3812,10 +3958,13 @@ const GREATER: u8 = 1 << 2;
 const UNORDERED: u8 = 1 << 3;
 /// A compare-jump's right operand is the `i16` literal.
 const IMMEDIATE: u8 = 1 << 4;
+/// A jump tests its operand for `undefined` and `null`.
+const NULLISH: u8 = 1 << 5;
 
 /// Per opcode, the orders of two numbers for which a compare-jump is taken or
 /// a comparison is true (`==` and `===` agree on numbers), and
-/// [`IMMEDIATE`]. Zero for every other opcode.
+/// [`IMMEDIATE`]. A test that is not of an order has [`EQUAL`] when it is
+/// taken for the values that pass. Zero for every other opcode.
 static JUMP_MASKS: [u8; 256] = {
     let mut masks = [0u8; 256];
     let mut index = 0;
@@ -3831,18 +3980,17 @@ static JUMP_MASKS: [u8; 256] = {
             Opcode::JNlte | Opcode::JNlteI => unordered_not & !(LESS | EQUAL),
             Opcode::JNgt | Opcode::JNgtI => unordered_not & !GREATER,
             Opcode::JNgte | Opcode::JNgteI => unordered_not & !(GREATER | EQUAL),
-            Opcode::JEq
-            | Opcode::JEqI
-            | Opcode::JStrictEq
-            | Opcode::JStrictEqI
-            | Opcode::Eq
-            | Opcode::StrictEq => EQUAL,
+            Opcode::JEq | Opcode::JEqI | Opcode::JStrictEqI | Opcode::Eq | Opcode::StrictEq => {
+                EQUAL
+            }
             Opcode::JNeq
             | Opcode::JNeqI
-            | Opcode::JStrictNeq
             | Opcode::JStrictNeqI
             | Opcode::Neq
             | Opcode::StrictNeq => unordered_not & !EQUAL,
+            Opcode::JStrictEq | Opcode::JIs | Opcode::JTypeIs => EQUAL,
+            Opcode::JUndefinedOrNull => EQUAL | NULLISH,
+            Opcode::JNotUndefinedOrNull => NULLISH,
             _ => 0,
         };
         let immediate = match op.format() {
@@ -3916,6 +4064,16 @@ impl Test {
     }
 }
 
+/// The compare-jumps' tests that read the heap: `typeof`, and whether an
+/// object is equal to `null`.
+#[inline(never)]
+fn special_test(heap: &Heap, value: Value, insn: Insn) -> bool {
+    match insn.op {
+        Opcode::JTypeIs | Opcode::JTypeIsNot => ops::type_is(heap, value, insn.short()),
+        _ => ops::is_html_dda(heap, value),
+    }
+}
+
 /// A value comparison's test and the result that makes it true, for the
 /// slow path.
 fn test_of(op: Opcode) -> (Test, bool) {
@@ -3946,8 +4104,6 @@ fn jump_of(op: Opcode) -> (Test, bool) {
         Opcode::JNgte => (T::Relation(R::Gte), false),
         Opcode::JEq => (T::Loose, true),
         Opcode::JNeq => (T::Loose, false),
-        Opcode::JStrictEq => (T::Strict, true),
-        Opcode::JStrictNeq => (T::Strict, false),
         Opcode::JLtI => (T::Relation(R::Lt), true),
         Opcode::JLteI => (T::Relation(R::Lte), true),
         Opcode::JGtI => (T::Relation(R::Gt), true),

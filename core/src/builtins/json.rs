@@ -10,6 +10,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::string::Text;
 use super::{Native, define, methods, to_string_tag};
 use crate::ErrorKind;
 use crate::PropertyKey;
@@ -18,7 +19,7 @@ use crate::heap::object::{InternalTag, ObjectKind};
 use crate::heap::string::UnitSlice;
 use crate::runtime::{Intrinsic, Names};
 use crate::shape::PropertyFlags;
-use crate::value::{Kind, ObjectId, StringId, Value};
+use crate::value::{Kind, ObjectId, ShapeId, StringId, Value};
 use crate::vm::native::CallSite;
 use crate::vm::object as internal;
 use crate::vm::{Cx, Throw, error, number, ops, property};
@@ -914,10 +915,44 @@ struct Serializer {
     gap: Vec<u16>,
     indent: Vec<u16>,
     /// The containers being serialized, for the cycle check.
-    stack: crate::heap::hash::FxHashSet<ObjectId>,
+    stack: Open,
     out: Vec<u16>,
     /// The output capacity the cap has been asked about.
     admitted: usize,
+}
+
+/// The units a serializer has room for at once: most texts are short.
+const FIRST_ROOM: usize = 96;
+
+/// The open containers, the innermost last. A set answers for those deeper
+/// than a few.
+#[derive(Default)]
+struct Open {
+    list: Vec<ObjectId>,
+    deep: crate::heap::hash::FxHashSet<ObjectId>,
+}
+
+impl Open {
+    const FEW: usize = 16;
+
+    fn push(&mut self, object: ObjectId) {
+        if self.list.len() >= Self::FEW {
+            self.deep.insert(object);
+        }
+        self.list.push(object);
+    }
+
+    fn pop(&mut self) {
+        let object = self.list.pop().expect("an open container");
+        if self.list.len() >= Self::FEW {
+            self.deep.remove(&object);
+        }
+    }
+
+    fn contains(&self, object: ObjectId) -> bool {
+        self.list.iter().take(Self::FEW).any(|&open| open == object)
+            || !self.deep.is_empty() && self.deep.contains(&object)
+    }
 }
 
 /// What `SerializeJSONProperty` found before serializing a value.
@@ -935,6 +970,10 @@ struct Level {
     object: ObjectId,
     /// The keys of an object; `None` for an array.
     keys: Option<Vec<PropertyKey>>,
+    /// The shape an object had when its keys were listed, if each key had
+    /// the slot of its position, and the collections so far: no other shape
+    /// has taken its id while the count is the same.
+    plain: Option<(ShapeId, u64)>,
     /// An array's length.
     length: u64,
     next: u64,
@@ -953,7 +992,7 @@ pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
         gap: Vec::new(),
         indent: Vec::new(),
         stack: Default::default(),
-        out: Vec::new(),
+        out: Vec::with_capacity(FIRST_ROOM),
         admitted: 0,
     };
     if ops::is_callable(cx.heap, replacer) {
@@ -963,6 +1002,12 @@ pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     }
     let space = site.arg(cx, 2);
     serializer.gap = gap(cx, space)?;
+    if serializer.replacer.is_none()
+        && let Some(string) = value.as_string()
+        && cx.heap.string_is_one_byte(string)
+    {
+        return quote_one_byte(cx, string);
+    }
     let empty = Names::key(cx.realm.names.empty);
     // Only a replacer sees the object that holds the value.
     let holder = if serializer.replacer.is_some() {
@@ -1120,7 +1165,7 @@ impl Serializer {
         let mark = cx.heap.roots().mark();
         let result = self.serialize(cx, holder, key, value, mark);
         cx.heap.roots().truncate(mark);
-        self.stack.clear();
+        self.stack = Open::default();
         result
     }
 
@@ -1178,9 +1223,38 @@ impl Serializer {
                     self.out.push(0x20);
                 }
             }
-            let child_mark = cx.heap.roots().mark();
             let holder = Value::object(object);
-            let value = internal::get(cx, object, member, holder)?;
+            let level = levels.last().expect("a level");
+            let known = match level.plain {
+                Some((shape, collections))
+                    if cx.heap.shape_of(object) == shape
+                        && cx.heap.gc.stats.collections == collections =>
+                {
+                    Some(cx.heap.get_slot(object, level.next as u32 - 1))
+                }
+                None if !is_object && cx.heap.object_kind(object) == ObjectKind::Array => {
+                    let index = u32::try_from(level.next - 1).ok();
+                    index
+                        .filter(|&index| index < cx.heap.array_length(object))
+                        .map(|index| cx.heap.get_element(object, index))
+                        .filter(|value| !value.is_empty())
+                }
+                _ => None,
+            };
+            // Nothing but the replacer sees a primitive that is no BigInt;
+            // its holder keeps it.
+            if self.replacer.is_none()
+                && let Some(value) = known
+                && self.primitive(cx, value)?
+            {
+                levels.last_mut().expect("a level").any = true;
+                continue;
+            }
+            let child_mark = cx.heap.roots().mark();
+            let value = match known {
+                Some(value) => value,
+                None => internal::get(cx, object, member, holder)?,
+            };
             match self.prepare(cx, holder, member, value)? {
                 Prepared::Done(serialized) => {
                     cx.heap.roots().truncate(child_mark);
@@ -1223,7 +1297,7 @@ impl Serializer {
         cx.heap.roots().push(value);
         if matches!(value.kind(), Kind::Object | Kind::BigInt) {
             let to_json = Names::key(cx.realm.names.to_json);
-            let method = property::get(cx, value, to_json)?;
+            let method = property::get_known(cx, value, to_json)?;
             if ops::is_callable(cx.heap, method) {
                 let name = super::object::key_string(cx, key)?;
                 cx.heap.roots().push(name);
@@ -1260,6 +1334,28 @@ impl Serializer {
             }
             cx.heap.roots().push(value);
         }
+        if self.primitive(cx, value)? {
+            return Ok(Prepared::Done(true));
+        }
+        match value.kind() {
+            Kind::BigInt => Err(error::type_error(
+                cx,
+                "Do not know how to serialize a BigInt",
+            )),
+            Kind::Object if !ops::is_callable(cx.heap, value) => {
+                let object = value.as_object().unwrap();
+                if self.stack.contains(object) {
+                    return Err(error::type_error(cx, "circular reference"));
+                }
+                let is_array = internal::is_array(cx, value)?;
+                Ok(Prepared::Container(object, is_array))
+            }
+            _ => Ok(Prepared::Done(false)),
+        }
+    }
+
+    /// Writes null, a boolean, a string or a number; false for anything else.
+    fn primitive(&mut self, cx: &mut Cx<'_>, value: Value) -> Result<bool, Throw> {
         match value.kind() {
             Kind::Null => self.text("null"),
             Kind::Bool => self.text(if value == Value::TRUE {
@@ -1267,37 +1363,36 @@ impl Serializer {
             } else {
                 "false"
             }),
-            Kind::String => {
-                self.quote_string(cx, value.as_string().unwrap())?;
-            }
-            Kind::Int32 | Kind::Number => {
+            Kind::String => self.quote_string(cx, value.as_string().unwrap())?,
+            Kind::Int32 => self.integer(value.as_int32().unwrap()),
+            Kind::Number => {
                 let number = value.as_f64().unwrap();
-                if let Some(digit) = value.as_int32().filter(|n| (0..10).contains(n)) {
-                    self.out.push(0x30 + digit as u16);
-                } else if number.is_finite() {
+                if number.is_finite() {
                     let text = number::to_string(number);
                     self.text(&text);
                 } else {
                     self.text("null");
                 }
             }
-            Kind::BigInt => {
-                return Err(error::type_error(
-                    cx,
-                    "Do not know how to serialize a BigInt",
-                ));
-            }
-            Kind::Object if !ops::is_callable(cx.heap, value) => {
-                let object = value.as_object().unwrap();
-                if self.stack.contains(&object) {
-                    return Err(error::type_error(cx, "circular reference"));
-                }
-                let is_array = internal::is_array(cx, value)?;
-                return Ok(Prepared::Container(object, is_array));
-            }
-            _ => return Ok(Prepared::Done(false)),
+            _ => return Ok(false),
         }
-        Ok(Prepared::Done(true))
+        Ok(true)
+    }
+
+    fn integer(&mut self, value: i32) {
+        if value < 0 {
+            self.out.push(0x2d);
+        }
+        let start = self.out.len();
+        let mut rest = value.unsigned_abs();
+        loop {
+            self.out.push(0x30 + (rest % 10) as u16);
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        self.out[start..].reverse();
     }
 
     /// Starts writing a container: its opening bracket, keys or length.
@@ -1308,15 +1403,21 @@ impl Serializer {
         is_array: bool,
         mark: crate::RootMark,
     ) -> Result<Level, Throw> {
-        self.stack.insert(object);
+        self.stack.push(object);
         let stepback = self.indent.len();
         self.indent.extend_from_slice(&self.gap.clone());
+        let mut plain = None;
         let (keys, length) = if is_array {
             (None, internal::length_of_array_like(cx, object)?)
         } else {
             let keys = match &self.keys {
                 Some(keys) => keys.clone(),
-                None => internal::enumerable_own_keys(cx, object)?,
+                None => {
+                    if cx.heap.plain_shape(object).is_some() {
+                        plain = Some((cx.heap.shape_of(object), cx.heap.gc.stats.collections));
+                    }
+                    internal::enumerable_own_keys(cx, object)?
+                }
             };
             (Some(keys), 0)
         };
@@ -1324,6 +1425,7 @@ impl Serializer {
         Ok(Level {
             object,
             keys,
+            plain,
             length,
             next: 0,
             any: false,
@@ -1340,7 +1442,7 @@ impl Serializer {
             self.separator();
         }
         self.out.push(if is_array { 0x5d } else { 0x7d });
-        self.stack.remove(&level.object);
+        self.stack.pop();
         cx.heap.roots().truncate(level.mark);
     }
 
@@ -1357,35 +1459,85 @@ impl Serializer {
 fn quote_chunk(out: &mut Vec<u16>, units: &[u16]) {
     let mut index = 0;
     while index < units.len() {
-        let unit = units[index];
-        index += 1;
-        let escape = match unit {
-            0x08 => "\\b",
-            0x09 => "\\t",
-            0x0a => "\\n",
-            0x0c => "\\f",
-            0x0d => "\\r",
-            0x22 => "\\\"",
-            0x5c => "\\\\",
-            0xd800..=0xdbff
-                if units
-                    .get(index)
-                    .is_some_and(|next| (0xdc00..=0xdfff).contains(next)) =>
-            {
-                out.push(unit);
-                out.push(units[index]);
-                index += 1;
-                continue;
-            }
-            0x00..=0x1f | 0xd800..=0xdfff => {
-                out.extend(format!("\\u{unit:04x}").encode_utf16());
-                continue;
-            }
-            _ => {
-                out.push(unit);
-                continue;
-            }
+        // The units that stand for themselves are copied in one run.
+        let plain = units[index..]
+            .iter()
+            .position(|&unit| unit < 0x20 || matches!(unit, 0x22 | 0x5c | 0xd800..=0xdfff))
+            .unwrap_or(units.len() - index);
+        out.extend_from_slice(&units[index..index + plain]);
+        index += plain;
+        let Some(&unit) = units.get(index) else {
+            break;
         };
-        out.extend(escape.encode_utf16());
+        index += 1;
+        match short_escape(unit) {
+            Some(escape) => out.extend(escape.encode_utf16()),
+            None => match units.get(index) {
+                Some(&next)
+                    if (0xd800..=0xdbff).contains(&unit) && (0xdc00..=0xdfff).contains(&next) =>
+                {
+                    out.extend([unit, next]);
+                    index += 1;
+                }
+                _ => out.extend(format!("\\u{unit:04x}").encode_utf16()),
+            },
+        }
     }
+}
+
+/// The two-character escape of `unit`, if it has one.
+fn short_escape(unit: u16) -> Option<&'static str> {
+    Some(match unit {
+        0x08 => "\\b",
+        0x09 => "\\t",
+        0x0a => "\\n",
+        0x0c => "\\f",
+        0x0d => "\\r",
+        0x22 => "\\\"",
+        0x5c => "\\\\",
+        _ => return None,
+    })
+}
+
+/// `JSON.stringify` of a one-byte string on its own: nothing is looked up,
+/// and the text stays one byte a unit.
+fn quote_one_byte(cx: &mut Cx<'_>, string: StringId) -> Result<Value, Throw> {
+    let length = cx.heap.string_len(string);
+    error::tick_n(cx, length >> 6)?;
+    // An escape takes six bytes at most.
+    let mut out = Vec::new();
+    let escaped = match cx.heap.string(string).repr().view() {
+        UnitSlice::OneByte(bytes) => bytes
+            .iter()
+            .filter(|&&byte| byte < 0x20 || byte == 0x22 || byte == 0x5c)
+            .count(),
+        UnitSlice::TwoByte(_) => unreachable!("a one-byte string"),
+    };
+    let size = length + 2 + 5 * escaped;
+    if size > ops::MAX_STRING_LEN {
+        return Err(error::string_too_long(cx));
+    }
+    error::reserve(cx, &mut out, size, &[Value::string(string)])?;
+    out.push(b'"');
+    let UnitSlice::OneByte(mut rest) = cx.heap.string(string).repr().view() else {
+        unreachable!("a one-byte string");
+    };
+    while !rest.is_empty() {
+        let plain = rest
+            .iter()
+            .position(|&byte| byte < 0x20 || byte == 0x22 || byte == 0x5c)
+            .unwrap_or(rest.len());
+        out.extend_from_slice(&rest[..plain]);
+        rest = &rest[plain..];
+        let Some((&byte, after)) = rest.split_first() else {
+            break;
+        };
+        rest = after;
+        match short_escape(u16::from(byte)) {
+            Some(escape) => out.extend_from_slice(escape.as_bytes()),
+            None => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
+        }
+    }
+    out.push(b'"');
+    Text::OneByte(out).finish(cx)
 }

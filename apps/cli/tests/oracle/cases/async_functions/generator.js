@@ -352,3 +352,24 @@ Promise.resolve()
     .then(function () {
         print(events.join("|"));
     });
+// case: await cannot name an async arrow's one parameter
+// ECMA-262 15.9.1; QuickJS accepts it.
+try {
+    eval("async await => 1");
+    print("accepted");
+} catch (error) {
+    print(error.name);
+}
+// case: a generator or async expression cannot take its keyword as its name
+// ECMA-262 15.5, 15.8; QuickJS accepts both inside a function of the same kind.
+[
+    "function* outer() { (function* yield() {}); }",
+    "async function outer() { (async function await() {}); }",
+].forEach(function (source) {
+    try {
+        eval(source);
+        print("accepted");
+    } catch (error) {
+        print(error.name);
+    }
+});

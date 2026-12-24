@@ -46,7 +46,7 @@ use std::fmt;
 use oxide_core::bytecode::builder::UnitLayout;
 use oxide_core::bytecode::opcode::dispose;
 use oxide_core::bytecode::{
-    Capture, CodeBuilder, CodeUnit, CodeUnitId, Handler, Opcode, ValidateError, flags,
+    Capture, CodeBuilder, CodeUnit, CodeUnitId, Handler, Opcode, TypeName, ValidateError, flags,
 };
 use oxide_core::vm::compile::Compiler;
 use oxide_core::{HeapError, ObjectId, PropertyKey, Runtime, StringId, Value as CoreValue};
@@ -62,6 +62,7 @@ use crate::engine::code::function::metadata::{
     ClosureSource, ClosureVariableKind, ClosureVariableName, ConstructorKind, EvalBindingSource,
     EvalEnvironment, EvalKind, FunctionKind, FunctionMetadata,
 };
+use crate::engine::compiler::buffers;
 use crate::engine::compiler::lazy::LazyFunction;
 use crate::engine::value::{JsString, PrimitiveValue};
 
@@ -158,14 +159,12 @@ pub(crate) fn lower_lazy_into(
     stub: &CodeUnit,
     initialized: &[bool],
 ) -> Result<ObjectId, LowerError> {
-    let mut tree = TreeCache {
-        stub: Some(StubParts {
-            captures: stub.captures.clone(),
-            name: stub.debug_name.clone(),
-            name_atom: stub.name_atom,
-        }),
-        ..TreeCache::default()
-    };
+    let mut tree = TreeCache::take();
+    tree.stub = Some(StubParts {
+        captures: stub.captures.clone(),
+        name: stub.debug_name.clone(),
+        name_atom: stub.name_atom,
+    });
     let mark = runtime.heap_mut().roots().mark();
     let result = (|| {
         let mut constants = FxHashMap::default();
@@ -185,6 +184,7 @@ pub(crate) fn lower_lazy_into(
         Ok(runtime.instantiate(root, &tables)?)
     })();
     runtime.heap_mut().roots().truncate(mark);
+    tree.keep();
     result
 }
 
@@ -359,6 +359,12 @@ fn negated_jump(op: Opcode) -> Option<Opcode> {
         JNeqI => JEqI,
         JStrictEqI => JStrictNeqI,
         JStrictNeqI => JStrictEqI,
+        JIs => JIsNot,
+        JIsNot => JIs,
+        JTypeIs => JTypeIsNot,
+        JTypeIsNot => JTypeIs,
+        JUndefinedOrNull => JNotUndefinedOrNull,
+        JNotUndefinedOrNull => JUndefinedOrNull,
         _ => return None,
     })
 }
@@ -649,7 +655,37 @@ struct TreeCache {
     stub: Option<StubParts>,
 }
 
+thread_local! {
+    /// What the function compiled last left for the next one.
+    static KEPT: std::cell::Cell<Option<Box<TreeCache>>> = const { std::cell::Cell::new(None) };
+}
+
 impl TreeCache {
+    /// An empty one, with the buffers of the last function if it kept them.
+    fn take() -> Box<Self> {
+        KEPT.take().unwrap_or_default()
+    }
+
+    /// Keeps the buffers for the next function compiled at its first call,
+    /// unless this one was large.
+    fn keep(mut self: Box<Self>) {
+        self.keys.clear();
+        self.atoms.clear();
+        self.filename = None;
+        self.stub = None;
+        let sizes = [
+            // Emptying a table takes a pass over it.
+            self.keys.capacity() * 16,
+            self.atoms.capacity() * 16,
+            self.lowering.labels.capacity(),
+            self.lowering.origins.capacity(),
+            self.lowering.name_keys.capacity(),
+        ];
+        if self.analyses.len() <= 2 && sizes.iter().all(|&size| size <= buffers::LARGEST) {
+            KEPT.set(Some(self));
+        }
+    }
+
     fn atom(
         &mut self,
         runtime: &mut Compiler<'_>,
@@ -835,6 +871,17 @@ enum Entry {
     Const(u32),
     /// A `Catch` marker; it has no register value.
     Marker,
+}
+
+/// What a [`Unit::literal_jump`] tests a value for.
+#[derive(Clone, Copy)]
+enum LiteralTest {
+    /// `undefined` or `null`; with 1 also an `IsHTMLDDA` object.
+    Nullish,
+    /// Exactly `undefined`, `null` or a boolean.
+    Is,
+    /// `typeof`.
+    Type,
 }
 
 /// Stack-code comparisons, for fusion with a following branch.
@@ -1692,6 +1739,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         let name = self.closure_key(closure)?;
         let a = self.scratch()?;
         self.emit(|b| b.a_capture(Opcode::LoadCaptured, a, u32::from(closure)));
+        self.builder.hint_checked_capture(a);
         self.emit(|b| b.a_key(Opcode::CheckInit, a, name));
         Ok(())
     }
@@ -1995,16 +2043,17 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         }
         if let Some(op) = unary(instruction) {
             if op == Opcode::IsUndefinedOrNull
-                && self.fusible(pc + 1)
-                && let I::IfTrue(target) = self.code[pc + 1]
+                && let Some((taken_when, target, length)) = self.branch_after(pc)
             {
                 let (_, [value]) = self.pop_operands::<1>()?;
                 self.materialize_all()?;
-                self.emit_jump(
-                    |b| b.a_jump(Opcode::JUndefinedOrNull, value, 0),
-                    target as usize,
-                );
-                return Ok(2);
+                self.literal_jump(LiteralTest::Nullish, taken_when, value, 0, target);
+                return Ok(1 + length);
+            }
+            if op == Opcode::TypeOf
+                && let Some(length) = self.type_test(pc)?
+            {
+                return Ok(length);
             }
             if let Some(&operand) = self.stack.last()
                 && let Some(entry) = Self::fold(op, operand)
@@ -2219,6 +2268,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 {
                     let name = self.closure_key(closure)?;
                     let value = self.operand(self.stack.len() - 1)?;
+                    self.builder.hint_checked_capture(value);
                     self.emit(|b| b.a_key(Opcode::CheckInit, value, name));
                 }
             }
@@ -2423,6 +2473,51 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
             I::Nip => self.permute(2, &[1])?,
             I::Swap => self.permute(2, &[1, 0])?,
+            // `a && b` as a value: the test needs no copy of `a`.
+            I::Dup
+                if self.fusible(pc + 1)
+                    && matches!(self.code[pc + 1], I::IfTrue(_) | I::IfFalse(_)) =>
+            {
+                let (I::IfTrue(target) | I::IfFalse(target)) = self.code[pc + 1] else {
+                    unreachable!("matched above");
+                };
+                let op = if matches!(self.code[pc + 1], I::IfTrue(_)) {
+                    Opcode::JTrue
+                } else {
+                    Opcode::JFalse
+                };
+                let condition = self.operand(self.stack.len() - 1)?;
+                self.materialize_all()?;
+                self.emit_jump(|b| b.a_jump(op, condition, 0), target as usize);
+                return Ok(2);
+            }
+            // The same for `a?.b` and `a ?? b`.
+            I::Dup
+                if self.fusible(pc + 1)
+                    && matches!(self.code[pc + 1], I::IsUndefinedOrNull)
+                    && self.branch_after(pc + 1).is_some() =>
+            {
+                let (taken_when, target, length) = self.branch_after(pc + 1).expect("found above");
+                let value = self.operand(self.stack.len() - 1)?;
+                self.materialize_all()?;
+                self.literal_jump(LiteralTest::Nullish, taken_when, value, 0, target);
+                return Ok(2 + length);
+            }
+            // A `case` compares in place.
+            I::Dup
+                if self.fusible(pc + 1)
+                    && self.fusible(pc + 2)
+                    && self.stack.last() == Some(&Entry::Canon)
+                    && !self.spilled(self.stack.len() - 1)
+                    && matches!(
+                        self.code[pc + 1],
+                        I::PushConst(_) | I::PushI32(_) | I::Null | I::Undefined
+                    )
+                    && matches!(self.code[pc + 2], I::StrictEq) =>
+            {
+                let register = self.temp(self.stack.len() - 1);
+                self.stack.push(Entry::Reg(register));
+            }
             I::Dup => self.permute(1, &[0, 0])?,
             I::Dup1 => self.permute(2, &[0, 0, 1])?,
             I::Dup3 => self.permute(3, &[0, 1, 2, 0, 1, 2])?,
@@ -2506,6 +2601,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             }
             I::DropGosub => {
                 self.pop()?;
+            }
+            I::Return if self.stack.last() == Some(&Entry::Undefined) => {
+                self.pop()?;
+                self.emit(|b| b.op(Opcode::ReturnUndefined));
             }
             I::Return => {
                 let (_, [value]) = self.pop_operands::<1>()?;
@@ -3195,6 +3294,32 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             _ => None,
         };
         let (left, right) = (self.stack[top - 2], self.stack[top - 1]);
+        let special = |entry: Entry| match entry {
+            Entry::Undefined => CoreValue::UNDEFINED.special_payload(),
+            Entry::Null => CoreValue::NULL.special_payload(),
+            Entry::Bool(value) => CoreValue::bool(value).special_payload(),
+            _ => None,
+        };
+        let literal = match (special(left), special(right)) {
+            (_, Some(literal)) => Some((top - 2, literal, right)),
+            (Some(literal), None) => Some((top - 1, literal, left)),
+            (None, None) => None,
+        };
+        let test = literal.and_then(|(depth, literal, entry)| match (compare, entry) {
+            (Compare::StrictEq, _) => Some((LiteralTest::Is, true, depth, literal)),
+            (Compare::StrictNeq, _) => Some((LiteralTest::Is, false, depth, literal)),
+            (_, Entry::Bool(_)) => None,
+            (Compare::Eq, _) => Some((LiteralTest::Nullish, true, depth, 1)),
+            (Compare::Neq, _) => Some((LiteralTest::Nullish, false, depth, 1)),
+            _ => None,
+        });
+        if let Some((test, equal, depth, literal)) = test {
+            let value = self.operand(depth)?;
+            self.stack.truncate(top - 2);
+            self.materialize_all()?;
+            self.literal_jump(test, taken_when == equal, value, literal, target);
+            return Ok(1 + length);
+        }
         // Order of evaluation is unaffected: a constant operand converts
         // without side effects, so `k < x` may become `x > k`.
         let (compare, register_depth, immediate) = match (short(left), short(right)) {
@@ -3215,6 +3340,75 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             self.emit_jump(|b| b.ab_jump(op, left, right, 0), target);
         }
         Ok(1 + length)
+    }
+
+    /// A jump to `target` when `value` is, or is not, what `literal` names.
+    fn literal_jump(
+        &mut self,
+        test: LiteralTest,
+        taken_when: bool,
+        value: u8,
+        literal: i16,
+        target: usize,
+    ) {
+        let op = match (test, taken_when) {
+            (LiteralTest::Nullish, true) => Opcode::JUndefinedOrNull,
+            (LiteralTest::Nullish, false) => Opcode::JNotUndefinedOrNull,
+            (LiteralTest::Is, true) => Opcode::JIs,
+            (LiteralTest::Is, false) => Opcode::JIsNot,
+            (LiteralTest::Type, true) => Opcode::JTypeIs,
+            (LiteralTest::Type, false) => Opcode::JTypeIsNot,
+        };
+        self.emit_jump(|b| b.a_short_jump(op, value, literal, 0), target);
+    }
+
+    /// Lowers the `typeof` at `pc` and the comparison with a constant it is
+    /// only for (`typeof x === 'function'`, or with the constant first) as
+    /// one jump; returns how many instructions it took.
+    fn type_test(&mut self, pc: usize) -> Result<Option<usize>, LowerError> {
+        let top = self.stack.len();
+        let constant = |index: usize| match self.function.constants().get(index)?.as_primitive()? {
+            PrimitiveValue::String(name) => TypeName::ALL
+                .iter()
+                .find(|(_, spelled)| name.utf16_units().eq(spelled.encode_utf16()))
+                .map(|&(name, _)| name as i16),
+            _ => None,
+        };
+        let mut at = pc + 1;
+        let name = match self.code.get(at) {
+            Some(&Instruction::PushConst(index)) if self.fusible(at) => {
+                at += 1;
+                constant(index as usize)
+            }
+            _ => match top.checked_sub(2).map(|below| self.stack[below]) {
+                Some(Entry::Const(slot)) => self
+                    .pool_index
+                    .iter()
+                    .position(|&index| index == slot)
+                    .and_then(constant),
+                _ => None,
+            },
+        };
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        let equal = match self.code.get(at).and_then(Compare::of) {
+            Some(Compare::Eq | Compare::StrictEq) => true,
+            Some(Compare::Neq | Compare::StrictNeq) => false,
+            _ => return Ok(None),
+        };
+        if !self.fusible(at) {
+            return Ok(None);
+        }
+        let Some((taken_when, target, length)) = self.branch_after(at) else {
+            return Ok(None);
+        };
+        let value = self.operand(top - 1)?;
+        self.stack
+            .truncate(if at == pc + 1 { top - 2 } else { top - 1 });
+        self.materialize_all()?;
+        self.literal_jump(LiteralTest::Type, taken_when == equal, value, name, target);
+        Ok(Some(at - pc + 1 + length))
     }
 
     /// How many more operands the `Add` at `pc` starts a chain of string

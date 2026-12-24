@@ -98,6 +98,11 @@ impl Heap {
                 value(self, v, format_args!("element {element} of object {index}"));
             }
             match header.kind {
+                ObjectKind::Cell => value(
+                    self,
+                    header.cell_value(),
+                    format_args!("value of cell {index}"),
+                ),
                 ObjectKind::Scope | ObjectKind::Arguments if header.payload != NONE => {
                     value(
                         self,
@@ -171,6 +176,11 @@ impl Heap {
                     );
                 }
             }
+            let start = match function.scope {
+                NONE => NONE,
+                scope => self.objects.get(scope).slots_start,
+            };
+            assert_eq!(function.captures, start, "captures of function {index}");
             if function.bytecode != NONE {
                 record(
                     &self.payloads.bytecode,

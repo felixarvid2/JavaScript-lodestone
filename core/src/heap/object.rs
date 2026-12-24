@@ -18,6 +18,9 @@ pub enum ObjectKind {
     /// A closure environment: `slots` holds the variables, `payload` the
     /// parent scope (or [`NONE`]).
     Scope,
+    /// A captured variable, never exposed to JavaScript: the header itself
+    /// holds the value ([`ObjectHeader::cell_value`]).
+    Cell,
     GlobalObject,
     /// An `arguments` object. Its elements hold the values of unmapped indices;
     /// a mapped one's `payload` is a scope object whose slot 0 is the mapped
@@ -150,7 +153,7 @@ pub struct ObjectHeader {
     pub slots_start: u32,
     pub elements_start: u32,
     /// Index into the kind's side arena, or an inline payload: the array
-    /// length, the parent scope.
+    /// length, the parent scope, half of a cell's value.
     pub payload: u32,
     pub slots_log: u8,
     pub elements_log: u8,
@@ -206,6 +209,20 @@ impl ObjectHeader {
         self.elements_log = range.log();
     }
 
+    /// The value of a [`ObjectKind::Cell`], in the words that name the
+    /// elements and the payload of other kinds.
+    #[inline]
+    pub fn cell_value(&self) -> Value {
+        debug_assert_eq!(self.kind, ObjectKind::Cell);
+        Value::from_halves(self.elements_start, self.payload)
+    }
+
+    #[inline]
+    pub fn set_cell_value(&mut self, value: Value) {
+        debug_assert_eq!(self.kind, ObjectKind::Cell);
+        (self.elements_start, self.payload) = value.halves();
+    }
+
     #[inline]
     pub fn has(&self, flag: u8) -> bool {
         self.flags & flag != 0
@@ -230,6 +247,9 @@ impl Record for ObjectHeader {
 pub struct FunctionRecord {
     /// The captured scope object, or [`NONE`].
     pub scope: u32,
+    /// Where the scope's slots start in the value heap, for the loop to read
+    /// a capture without the scope's header; or [`NONE`].
+    pub captures: u32,
     /// A [`FunctionBytecode`] index, or [`NONE`].
     pub bytecode: u32,
     /// A [`Native`](crate::vm::native::Native) index for a host function, or
@@ -249,6 +269,7 @@ impl Record for FunctionRecord {
     fn vacant() -> Self {
         FunctionRecord {
             scope: NONE,
+            captures: NONE,
             bytecode: NONE,
             native: NONE,
             home_object: NONE,
@@ -374,6 +395,9 @@ pub enum InternalData {
     /// A host function's body (`InternalTag::NativeData` of a host
     /// closure); the record's slots are the values it captured.
     HostFn(crate::vm::native::HostBody),
+    /// What a proxy with this handler answers in Rust
+    /// (`InternalTag::HostData`).
+    HostTraps(crate::vm::native::HostTrapsBody),
     /// An embedder's value attached to a host object
     /// (`InternalTag::HostData`).
     HostData(alloc::rc::Rc<dyn core::any::Any>),
@@ -422,6 +446,7 @@ impl InternalData {
             | Self::View(_)
             | Self::HostFn(_)
             | Self::HostData(_)
+            | Self::HostTraps(_)
             | Self::Traced(_) => 0,
         }
     }

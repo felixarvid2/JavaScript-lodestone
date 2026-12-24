@@ -167,6 +167,15 @@ pub(crate) fn substring_value(
     if let Some(slice) = cx.heap.slice_string(string, start, end) {
         return string_repr(cx, slice);
     }
+    if end - start == 1 {
+        // The atoms of single units are kept.
+        let unit = cx.heap.string(string).repr().unit(start);
+        return cx
+            .heap
+            .unit_atom(unit)
+            .map(Value::string)
+            .map_err(|error| error::heap_error(cx, error));
+    }
     cx.heap.vm.work(end - start);
     let repr = match cx.heap.string(string).repr().view() {
         UnitSlice::OneByte(bytes) => StringRepr::OneByte(bytes[start..end].into()),
@@ -318,16 +327,6 @@ impl Text {
             (Text::TwoByte(units), UnitSlice::TwoByte(more)) => {
                 units.extend_from_slice(&more[start..end]);
             }
-        }
-        Ok(())
-    }
-
-    /// Appends units already copied out.
-    pub(super) fn append_units(&mut self, cx: &mut Cx<'_>, more: &[u16]) -> Result<(), Throw> {
-        self.admit(cx, more.len(), more.iter().any(|&unit| unit > 0xFF), &[])?;
-        match self {
-            Text::OneByte(bytes) => bytes.extend(more.iter().map(|&unit| unit as u8)),
-            Text::TwoByte(units) => units.extend_from_slice(more),
         }
         Ok(())
     }
@@ -815,6 +814,17 @@ pub(super) fn locale_compare(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
         Ok(oxide_regexp::unicode::CodeUnitBuf::Utf16(units)) => units,
         Err(_) => text,
     };
+    // Latin-1 text is in NFC as it is: its units give the order.
+    if cx.heap.string_is_one_byte(string) && cx.heap.string_is_one_byte(that) {
+        let compared = length(cx, string).min(length(cx, that));
+        cx.heap.vm.work(compared);
+        let a = cx.heap.string(string).repr().view();
+        let b = cx.heap.string(that).repr().view();
+        let (UnitSlice::OneByte(a), UnitSlice::OneByte(b)) = (a, b) else {
+            unreachable!("one-byte strings");
+        };
+        return Ok(Value::int32(a.cmp(b) as i32));
+    }
     let (a, b) = (units(cx, string)?, units(cx, that)?);
     error::scratch(cx, (a.len() + b.len()).saturating_mul(8), &[])?;
     let (a, b) = (normalize(a), normalize(b));
@@ -841,6 +851,10 @@ pub(super) fn normalize(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
             _ => return Err(error::range_error(cx, "bad normalization form")),
         }
     };
+    // Latin-1 text is in NFC as it is.
+    if form == NormalizationForm::Nfc && cx.heap.string_is_one_byte(string) {
+        return Ok(Value::string(string));
+    }
     let text = units(cx, string)?;
     error::scratch(cx, text.len().saturating_mul(8), &[])?;
     cx.heap.vm.work(text.len().saturating_mul(8));
@@ -879,9 +893,7 @@ pub(super) fn split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if site.arg(cx, 0).is_undefined() {
         push_part(cx, array, string, 0, length)?;
     } else if cx.heap.string_len(separator) == 0 {
-        for at in 0..length.min(limit as usize) {
-            push_part(cx, array, string, at, at + 1)?;
-        }
+        split_units(cx, array, string, length.min(limit as usize))?;
     } else {
         let search = Search::new(cx, string, separator)?;
         let width = cx.heap.string_len(separator);
@@ -899,6 +911,32 @@ pub(super) fn split(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         }
     }
     Ok(Value::object(array))
+}
+
+/// Fills the rooted, empty result of `split('')` with the first `count`
+/// units. Their atoms are kept, so the elements are stored directly.
+fn split_units(
+    cx: &mut Cx<'_>,
+    array: ObjectId,
+    string: StringId,
+    count: usize,
+) -> Result<(), Throw> {
+    let count = count as u32;
+    cx.heap
+        .reserve_elements(array, count)
+        .map_err(|error| error::heap_error(cx, error))?;
+    cx.heap.set_array_length(array, count);
+    let elements = cx.heap.header(array).elements();
+    for at in 0..count {
+        error::tick(cx)?;
+        let unit = cx.heap.string(string).repr().unit(at as usize);
+        let part = cx
+            .heap
+            .unit_atom(unit)
+            .map_err(|error| error::heap_error(cx, error))?;
+        cx.heap.values.set(elements, at, Value::string(part));
+    }
+    Ok(())
 }
 
 /// Appends `string[start..end]` to the rooted result of `split`.
@@ -1066,18 +1104,17 @@ fn replace_impl(cx: &mut Cx<'_>, site: CallSite, all: bool) -> Result<Value, Thr
         _ => None,
     };
     let length = length(cx, string);
-    let mut out = Text::new();
-    let mut end_of_last = 0;
-    loop {
-        error::tick(cx)?;
-        out.append_range(cx, string, end_of_last, position)?;
+    // What takes the place of the occurrence at `position`, when it is not
+    // the replacement string itself.
+    let expand = |cx: &mut Cx<'_>, position: usize| -> Result<StringId, Throw> {
         if let Some((text, matched, template)) = &template {
             let room = cx.heap.text_room();
             let replaced = substitution(text, position, matched, &[], &|_| None, template, room)
                 .ok_or_else(|| error::string_too_long(cx))?;
-            out.append_units(cx, &replaced)?;
+            let replaced = string_units(cx, &replaced)?;
+            Ok(replaced.as_string().expect("a string"))
         } else if let Some(replacement) = replacement {
-            out.append(cx, replacement)?;
+            Ok(replacement)
         } else {
             let arguments = [
                 Value::string(search),
@@ -1085,12 +1122,33 @@ fn replace_impl(cx: &mut Cx<'_>, site: CallSite, all: bool) -> Result<Value, Thr
                 Value::string(string),
             ];
             let value = crate::vm::call(cx, replace_value, Value::UNDEFINED, &arguments)?;
-            let value = to_string_id(cx, value)?;
-            out.append(cx, value)?;
+            to_string_id(cx, value)
         }
+    };
+    if !all {
+        // One occurrence: join the parts, which makes a rope of a long
+        // result and shares the units of the long parts.
+        let replaced = expand(cx, position)?;
+        root(cx, Value::string(replaced));
+        let head = substring_value(cx, string, 0, position)?;
+        root(cx, head);
+        let head = ops::concat(cx, head.as_string().expect("a string"), replaced)?;
+        root(cx, head);
+        let tail = substring_value(cx, string, position + width, length)?;
+        root(cx, tail);
+        let [head, tail] = [head, tail].map(|part| part.as_string().expect("a string"));
+        return ops::concat(cx, head, tail);
+    }
+    let mut out = Text::new();
+    let mut end_of_last = 0;
+    loop {
+        error::tick(cx)?;
+        out.append_range(cx, string, end_of_last, position)?;
+        let replaced = expand(cx, position)?;
+        out.append(cx, replaced)?;
         end_of_last = position + width;
         let next = position + width.max(1);
-        if !all || next > length {
+        if next > length {
             break;
         }
         match occurrences.first(cx, next)? {

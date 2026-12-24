@@ -23,7 +23,7 @@ use core::fmt;
 
 pub use self::builder::CodeBuilder;
 pub use self::disasm::disassemble;
-pub use self::opcode::{Format, Opcode};
+pub use self::opcode::{Format, Opcode, TypeName};
 #[cfg(feature = "static-code")]
 pub use self::static_code::Instructions;
 pub use self::validate::{ValidateError, ValidateErrorKind};
@@ -555,23 +555,28 @@ impl StoredUnit {
 /// Marks the [`CodeUnitId`] of a unit in [`LateUnits`].
 pub(crate) const LATE: u32 = 1 << 30;
 
-/// The segments of [`LateUnits`]: segment `k` holds `FIRST << k` units.
-const SEGMENTS: usize = 24;
+/// The segments of [`LateUnits`]: segment `k` holds `FIRST << k` units. The
+/// id of one holds its segment and its place there, so that a call finds it
+/// without arithmetic.
+///
+/// There is a segment for every number an id can hold, though the later ones
+/// would hold more places than an id can name.
+const SEGMENTS: usize = 32;
 const FIRST: u32 = 32;
+const PLACE_BITS: u32 = 25;
 
 type Segment = Box<[core::cell::OnceCell<StoredUnit>]>;
 
 /// Units published while the store is borrowed: segments that are never
 /// moved, each twice the one before.
 #[derive(Default)]
-struct LateUnits {
+pub(crate) struct LateUnits {
     segments: [core::cell::OnceCell<Segment>; SEGMENTS],
     len: core::cell::Cell<u32>,
 }
 
 impl LateUnits {
     /// The segment of unit `index` and its place there.
-    #[inline(always)]
     const fn place(index: u32) -> (usize, usize) {
         let at = index + FIRST;
         let segment = at.ilog2() - FIRST.ilog2();
@@ -580,26 +585,30 @@ impl LateUnits {
 
     #[inline(always)]
     fn get(&self, id: CodeUnitId) -> Option<&StoredUnit> {
-        // An id without the mark is past the last segment's end.
-        let (segment, place) = Self::place(id.0 ^ LATE);
-        self.segments.get(segment)?.get()?.get(place)?.get()
+        debug_assert!(id.0 & LATE != 0);
+        let segment = (id.0 >> PLACE_BITS) as usize % SEGMENTS;
+        let place = id.0 & ((1 << PLACE_BITS) - 1);
+        self.segments[segment].get()?.get(place as usize)?.get()
+    }
+
+    /// The id of the unit pushed after `index` others.
+    pub(crate) fn id(index: u32) -> CodeUnitId {
+        let (segment, place) = Self::place(index);
+        CodeUnitId(LATE | (segment as u32) << PLACE_BITS | place as u32)
     }
 
     fn push(&self, entry: StoredUnit) -> CodeUnitId {
         let index = self.len.get();
         let (segment, place) = Self::place(index);
-        let segment = self
-            .segments
-            .get(segment)
-            .expect("code store overflow")
-            .get_or_init(|| {
-                (0..FIRST << segment)
-                    .map(|_| core::cell::OnceCell::new())
-                    .collect()
-            });
+        assert!(place < 1 << PLACE_BITS, "code store overflow");
+        let segment = self.segments[segment].get_or_init(|| {
+            (0..FIRST << segment)
+                .map(|_| core::cell::OnceCell::new())
+                .collect()
+        });
         assert!(segment[place].set(entry).is_ok(), "a free place");
         self.len.set(index + 1);
-        CodeUnitId(index | LATE)
+        Self::id(index)
     }
 
     fn iter(&self) -> impl Iterator<Item = &StoredUnit> {
@@ -655,9 +664,10 @@ impl CodeStore {
 
     #[inline(always)]
     fn entry(&self, id: CodeUnitId) -> Option<&StoredUnit> {
-        match self.units.get(id.0 as usize) {
-            Some(entry) => Some(entry),
-            None => self.late.get(id),
+        if id.0 & LATE != 0 {
+            self.late.get(id)
+        } else {
+            self.units.get(id.0 as usize)
         }
     }
 
@@ -675,6 +685,13 @@ impl CodeStore {
     pub fn get(&self, id: CodeUnitId) -> &CodeUnit {
         debug_assert!(!id.is_dynamic(), "a unit of the code store");
         &self.entry(id).expect("a unit of the code store").unit
+    }
+
+    /// How a call of unit `id` completes without a frame, for tests: a plan
+    /// matches exact code, so a change of the lowering can lose one.
+    #[doc(hidden)]
+    pub fn call_plan(&self, id: CodeUnitId) -> alloc::string::String {
+        alloc::format!("{:?}", self.call_entry(id).1)
     }
 
     #[inline]
@@ -705,11 +722,9 @@ impl CodeStore {
     /// Every unit with its id: the ones published between entries, then the
     /// ones published while the loop ran, each in publication order.
     pub fn units(&self) -> impl Iterator<Item = (CodeUnitId, &CodeUnit)> {
-        let early = (0..).zip(&self.units);
-        let late = (0..).zip(self.late.iter());
-        early
-            .chain(late.map(|(index, entry)| (index | LATE, entry)))
-            .map(|(id, entry)| (CodeUnitId(id), &entry.unit))
+        let early = (0..).map(CodeUnitId).zip(&self.units);
+        let late = (0..).map(LateUnits::id).zip(self.late.iter());
+        early.chain(late).map(|(id, entry)| (id, &entry.unit))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -832,6 +847,7 @@ mod late_tests {
                 }
             );
             last = (segment, place);
+            assert_eq!(LateUnits::id(index).0 & DYNAMIC, 0);
         }
     }
 }

@@ -361,13 +361,7 @@ fn create_from_constructor(
 fn species_of(cx: &mut Cx<'_>, exemplar: ObjectId) -> Result<Option<Value>, Throw> {
     let kind = kind_of(cx, exemplar);
     let default = constructor_intrinsic(kind);
-    let constructor = species::constructor(
-        cx,
-        exemplar,
-        prototype_intrinsic(kind),
-        default,
-        Intrinsic::TypedArray,
-    )?;
+    let constructor = species::constructor(cx, exemplar, default)?;
     Ok((constructor != Value::object(cx.realm.intrinsic(default))).then_some(constructor))
 }
 
@@ -491,6 +485,11 @@ fn construct(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
     }
     let key = WellKnown::key(cx.realm.symbols.iterator);
     let values = match internal::get_method_or(cx, first, key, "not a function")? {
+        Some(method) if let Some(length) = numbers(cx, kind, first, method) => {
+            let object = allocate(cx, kind, prototype, length as u64)?;
+            copy_numbers(cx, source, object, length)?;
+            return Ok(Value::object(object));
+        }
         Some(method) => {
             root(cx, method);
             let mut record = if method == Value::object(cx.realm.intrinsic(Intrinsic::ArrayValues))
@@ -523,6 +522,59 @@ fn construct(cx: &mut Cx<'_>, site: CallSite, kind: ElementKind) -> Result<Value
         set(cx, object, index, value)?;
     }
     Ok(Value::object(object))
+}
+
+/// The kind `constructor` makes, when it is this realm's own constructor.
+fn intrinsic_kind(cx: &Cx<'_>, constructor: Value) -> Option<ElementKind> {
+    ElementKind::ALL
+        .into_iter()
+        .find(|&kind| constructor == Value::object(cx.realm.intrinsic(constructor_intrinsic(kind))))
+}
+
+/// The length of `source` when iterating it with `method` and storing what
+/// comes in a `kind` array can run nothing: a pristine array of numbers
+/// only. Its elements can then be copied without collecting them first.
+fn numbers(cx: &mut Cx<'_>, kind: ElementKind, source: Value, method: Value) -> Option<usize> {
+    if kind.is_bigint()
+        || method != Value::object(cx.realm.intrinsic(Intrinsic::ArrayValues))
+        || !iter::is_pristine_array(cx, source)
+    {
+        return None;
+    }
+    let elements = cx.heap.dense_elements(source.as_object()?)?;
+    elements
+        .iter()
+        .all(|value| value.as_f64().is_some())
+        .then_some(elements.len())
+}
+
+/// Stores the `length` numbers of the rooted array `source`, which
+/// [`numbers`] has checked, in the new array `target`.
+fn copy_numbers(
+    cx: &mut Cx<'_>,
+    source: ObjectId,
+    target: ObjectId,
+    length: usize,
+) -> Result<(), Throw> {
+    error::tick_n(cx, length)?;
+    let (view, buffer) = typed::view(cx.heap, target);
+    // The new buffer's bytes are taken out of its record while the source's
+    // elements are borrowed.
+    let store = typed::writable(cx, buffer)?;
+    let mut memory = core::mem::take(store.owned_slice_mut().expect("a new buffer"));
+    let elements = cx.heap.dense_elements(source).expect("a dense array");
+    for (value, element) in elements
+        .iter()
+        .zip(memory.chunks_exact_mut(view.kind.size()))
+    {
+        let mut out = [0u8; 8];
+        typed::encode_number(view.kind, value.as_f64().expect("a number"), &mut out);
+        element.copy_from_slice(&out[..element.len()]);
+    }
+    *typed::buffer_mut(cx.heap, buffer)
+        .owned_slice_mut()
+        .expect("a new buffer") = memory;
+    Ok(())
 }
 
 /// Keeps one more value an iterator gave, rooted.
@@ -728,6 +780,18 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     }
     let key = WellKnown::key(cx.realm.symbols.iterator);
     let values = match internal::get_method(cx, source, key)? {
+        // With an intrinsic constructor nothing runs between reading the
+        // source and filling the result.
+        Some(method)
+            if mapper.is_undefined()
+                && let Some(kind) = intrinsic_kind(cx, constructor)
+                && let Some(length) = numbers(cx, kind, source, method) =>
+        {
+            let target = create(cx, kind, length as u64)?;
+            let source = source.as_object().expect("an array");
+            copy_numbers(cx, source, target, length)?;
+            return Ok(Value::object(target));
+        }
         Some(method) => {
             root(cx, method);
             let mut record = iter::from_method(cx, source, method)?;
@@ -1191,7 +1255,13 @@ pub(super) fn map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this_arg = site.arg(cx, 1);
     let result = species_create(cx, object, length as u64)?;
     for index in 0..length {
-        let value = get(cx, object, index)?;
+        let value = match typed::fast_element(cx.heap, object, index) {
+            Some(value) => {
+                error::tick(cx)?;
+                value
+            }
+            None => get(cx, object, index)?,
+        };
         let mark = cx.heap.roots().mark();
         root(cx, value);
         let mapped = crate::vm::call(
@@ -1200,8 +1270,11 @@ pub(super) fn map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             this_arg,
             &[value, Value::number(index as f64), Value::object(object)],
         )?;
-        root(cx, mapped);
-        set(cx, result, index, mapped)?;
+        // A number for a number array needs no conversion.
+        if !typed::fast_store(cx.heap, result, index, mapped) {
+            root(cx, mapped);
+            set(cx, result, index, mapped)?;
+        }
         cx.heap.roots().truncate(mark);
     }
     Ok(Value::object(result))

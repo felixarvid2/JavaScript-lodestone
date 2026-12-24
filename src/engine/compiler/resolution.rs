@@ -58,7 +58,40 @@ enum FunctionResolutionEvent {
     Resolve(FunctionId),
 }
 
+/// The events of an arena whose functions are in the order of their source, a
+/// function before those in it. The parser leaves most of them that way.
+fn preorder_events(tree: &FunctionTree) -> Option<Vec<FunctionResolutionEvent>> {
+    let mut events = Vec::with_capacity(tree.functions.len() * 2);
+    let mut open = Vec::with_capacity(8);
+    for (function_id, function) in tree.functions.iter().enumerate() {
+        let parent = function.parent.map(|parent| parent.function);
+        while let Some(&last) = open.last()
+            && Some(last) != parent
+        {
+            events.push(FunctionResolutionEvent::Resolve(last));
+            open.pop();
+        }
+        // Only the root has no parent, and the parent of any other is open.
+        if open.is_empty() != (function_id == 0) || parent.is_some() != (function_id > 0) {
+            return None;
+        }
+        events.push(FunctionResolutionEvent::Enter(function_id));
+        open.push(function_id);
+    }
+    let rest = open.into_iter().rev();
+    events.extend(rest.map(FunctionResolutionEvent::Resolve));
+    Some(events)
+}
+
 fn function_resolution_events(tree: &FunctionTree) -> Result<Vec<FunctionResolutionEvent>, Error> {
+    if let Some(events) = preorder_events(tree) {
+        debug_assert_eq!(arena_events(tree).as_ref().ok(), Some(&events));
+        return Ok(events);
+    }
+    arena_events(tree)
+}
+
+fn arena_events(tree: &FunctionTree) -> Result<Vec<FunctionResolutionEvent>, Error> {
     if tree.functions.is_empty() {
         return Err(Error::internal("compiler produced no root function"));
     }
@@ -135,66 +168,50 @@ pub(super) fn resolve_identifiers(tree: &mut FunctionTree) -> Result<(), Error> 
     let import_meta_name = tree
         .names
         .lookup(crate::engine::code::module::MODULE_IMPORT_META_BINDING_NAME);
-    let mut unresolved = Vec::new();
     for event in function_resolution_events(tree)? {
         match event {
             FunctionResolutionEvent::Enter(function_id) => {
                 link_eval_environments(tree, function_id)?;
             }
             FunctionResolutionEvent::Resolve(function_id) => {
-                unresolved.clear();
-                for (index, operation) in tree.functions[function_id].ops.iter().enumerate() {
-                    match &operation.op {
+                let count = tree.functions[function_id].ops.len();
+                for index in 0..count {
+                    let function = &tree.functions[function_id];
+                    let (name, span, scope, access) = match function.ops[index].op {
                         IrOp::Identifier {
                             name,
                             span,
                             scope,
                             access,
-                        } => unresolved.push((
-                            index,
-                            *name,
-                            tree.functions[function_id].operands.span(*span),
-                            *scope,
-                            UnresolvedAccess::Identifier(*access),
-                        )),
+                        } => (name, span, scope, UnresolvedAccess::Identifier(access)),
                         IrOp::IdentifierReference {
                             name,
                             span,
                             scope,
                             access,
-                        } => unresolved.push((
-                            index,
-                            *name,
-                            tree.functions[function_id].operands.span(*span),
-                            *scope,
-                            UnresolvedAccess::IdentifierReference(*access),
-                        )),
-                        IrOp::ImportMeta { span, scope } => unresolved.push((
-                            index,
+                        } => (
+                            name,
+                            span,
+                            scope,
+                            UnresolvedAccess::IdentifierReference(access),
+                        ),
+                        IrOp::ImportMeta { span, scope } => (
                             import_meta_name.ok_or_else(|| {
                                 Error::internal("import.meta binding name was not interned")
                             })?,
-                            tree.functions[function_id].operands.span(*span),
-                            *scope,
+                            span,
+                            scope,
                             UnresolvedAccess::ImportMeta,
-                        )),
+                        ),
                         IrOp::PrivateField {
                             name,
                             span,
                             scope,
                             access,
-                        } => unresolved.push((
-                            index,
-                            *name,
-                            tree.functions[function_id].operands.span(*span),
-                            *scope,
-                            UnresolvedAccess::PrivateField(*access),
-                        )),
-                        _ => {}
-                    }
-                }
-
-                for (operation_index, name, span, scope, access) in unresolved.drain(..) {
+                        } => (name, span, scope, UnresolvedAccess::PrivateField(access)),
+                        _ => continue,
+                    };
+                    let span = function.operands.span(span);
                     let operation = match access {
                         UnresolvedAccess::Identifier(access) => {
                             resolve_identifier(tree, function_id, scope, name, span, access)?
@@ -220,7 +237,7 @@ pub(super) fn resolve_identifiers(tree: &mut FunctionTree) -> Result<(), Error> 
                             )?
                         }
                     };
-                    tree.functions[function_id].ops[operation_index].op = operation;
+                    tree.functions[function_id].ops[index].op = operation;
                 }
                 finalize_eval_closure_suffixes(tree, function_id)?;
                 if tree.functions[function_id].lazy.is_some()
@@ -255,6 +272,12 @@ fn share_parameters(tree: &mut FunctionTree) -> Result<(), Error> {
         let Some(parameter_scope) = function.parameter_scope else {
             continue;
         };
+        // A direct eval in the body can declare a variable that hides a parameter.
+        let body_eval = function.eval_variable_object_local.is_some()
+            && function.ops.iter().any(|operation| {
+                matches!(operation.op, IrOp::EvalCall { scope, .. }
+                    if !function.scope_is_within(scope, parameter_scope))
+            });
         for index in 0..function.scopes[parameter_scope.index()].bindings.len() {
             let parameter = function.scopes[parameter_scope.index()].bindings[index];
             let (name, storage) = {
@@ -272,9 +295,17 @@ fn share_parameters(tree: &mut FunctionTree) -> Result<(), Error> {
             let arguments_object = function
                 .arguments_local
                 .is_some_and(|local| binding.storage == BindingStorage::Local(local));
+            // A `var arguments` that made the binding has its place in the source.
+            let declared_by_body =
+                binding.is_redeclared || (arguments_object && binding.declaration_span.is_some());
+            binding.behind_eval_vars = body_eval && !declared_by_body;
             if binding.is_redeclared || arguments_object {
-                if let BindingStorage::Argument(argument) = binding.storage {
-                    function.parameter_var_copies.push((local, argument));
+                // The body's `arguments` starts with what the initializers left in theirs,
+                // which is apart from it only when both have a binding.
+                let copy = matches!(binding.storage, BindingStorage::Argument(_))
+                    || function.synthetic_parameter_arguments_local == Some(local);
+                if copy {
+                    function.parameter_var_copies.push((local, binding.storage));
                 }
             } else {
                 binding.storage = BindingStorage::Local(local);
@@ -315,6 +346,9 @@ fn install_eval_variable_objects(tree: &mut FunctionTree) -> Result<(), Error> {
                 return Err(Error::internal(
                     "function retained unnecessary parameter-eval state",
                 ));
+            }
+            if body_declares_arguments(function, arguments_name) {
+                install_parameter_eval_arguments(function, arguments_name)?;
             }
             continue;
         }
@@ -366,6 +400,20 @@ fn allocate_hidden_eval_object(
         None,
     );
     Ok(index)
+}
+
+/// Whether the body of a function with parameter initializers has a `var` or a function
+/// named `arguments`. That is a second variable then: the initializers, and the closures made
+/// in them, keep the arguments object (FunctionDeclarationInstantiation).
+fn body_declares_arguments(function: &FunctionIr, arguments_name: NameId) -> bool {
+    matches!(function.kind, FunctionKind::Ordinary | FunctionKind::Method)
+        && function.parameter_scope.is_some()
+        && !function.parameter_names.contains(&arguments_name)
+        && function.scopes[function.var_scope.index()]
+            .bindings
+            .iter()
+            .filter_map(|binding| function.bindings.get(binding.0))
+            .any(|binding| binding.name == arguments_name && binding.declaration_span.is_some())
 }
 
 /// QuickJS gives sloppy ordinary functions with parameter direct eval two
@@ -708,19 +756,8 @@ fn link_eval_environment(
                     match binding.kind {
                         BindingKind::EvalVariableObject => 1_u8,
                         BindingKind::ArgEvalVariableObject => 2,
-                        BindingKind::FunctionName { .. } => 3,
-                        BindingKind::Normal
-                            if matches!(
-                                binding.storage,
-                                BindingStorage::Local(index)
-                                    if function.arguments_local == Some(index)
-                                        && function
-                                            .eval_variable_object_local
-                                            .is_some_and(|object| index > object)
-                            ) =>
-                        {
-                            3
-                        }
+                        BindingKind::Normal if binding.behind_eval_vars => 3,
+                        BindingKind::FunctionName { .. } => 4,
                         BindingKind::Normal
                         | BindingKind::Lexical { .. }
                         | BindingKind::WithObject
@@ -1651,6 +1688,9 @@ fn resolve_identifier(
     access: IdentifierAccess,
 ) -> Result<IrOp, Error> {
     if access == IdentifierAccess::AnnexBPut {
+        if let Some(object) = eval_caller_variable_object(&tree.functions[function_id]) {
+            return resolve_eval_annex_b_put(tree, function_id, name, object);
+        }
         let binding = find_or_create_own_binding(tree, function_id, use_scope, name, span)?
             .ok_or_else(|| Error::internal("Annex B root binding was not registered"))?;
         if binding.kind != BindingKind::Normal
@@ -1700,6 +1740,72 @@ fn resolve_identifier(
         access,
         path.sources,
         path.fallback,
+    )
+}
+
+/// The closure index of the variable object of the function whose code this sloppy direct
+/// eval is, when it has one.
+fn eval_caller_variable_object(function: &FunctionIr) -> Option<u16> {
+    if !matches!(function.kind, FunctionKind::Eval(EvalKind::Direct)) || function.strict {
+        return None;
+    }
+    match function.eval_caller_profile.variable_target {
+        EvalCallerVariableTarget::ExternalBinding(index) => Some(index),
+        _ => None,
+    }
+}
+
+/// Annex B.3.3.3's write of a block function to the `var` of a direct eval in a function. It
+/// goes to the caller's variable scope, past a `catch` parameter or a `with` object that an
+/// assignment by name would find first.
+fn resolve_eval_annex_b_put(
+    tree: &mut FunctionTree,
+    function_id: FunctionId,
+    name: NameId,
+    object: u16,
+) -> Result<IrOp, Error> {
+    let text = tree.names.name(name);
+    let declared = tree.functions[function_id]
+        .external_bindings
+        .iter()
+        .take(usize::from(object))
+        .enumerate()
+        .find(|(_, binding)| !binding.is_catch_parameter && binding.name.to_utf8_lossy() == text)
+        .map(|(index, binding)| {
+            let kind =
+                binding_kind_from_closure_flags(binding.kind, binding.is_lexical, binding.is_const);
+            (index, kind)
+        });
+    if let Some((index, kind)) = declared {
+        let index = u16::try_from(index)
+            .map_err(|_| Error::new(ErrorKind::JsInternal, "too many closure variables"))?;
+        let kind =
+            kind.ok_or_else(|| Error::internal("eval caller binding flags are inconsistent"))?;
+        let FunctionTree {
+            functions, names, ..
+        } = tree;
+        return closure_binding_operation(
+            &mut functions[function_id],
+            names,
+            index,
+            kind,
+            IdentifierAccess::Put,
+            name,
+        );
+    }
+    let global = capture_global_path(tree, function_id, name)?;
+    let FunctionTree {
+        functions, names, ..
+    } = tree;
+    wrap_dynamic_identifier(
+        &mut functions[function_id],
+        names,
+        name,
+        IdentifierAccess::Put,
+        vec![DynamicEnvironmentSource::Eval(EvalVariableSource::Closure(
+            object,
+        ))],
+        IrOp::Bytecode(Instruction::PutVar(global)),
     )
 }
 
@@ -1865,20 +1971,16 @@ fn resolve_identifier_path(
                     pseudo.is_some() || !matches!(binding.storage, BindingStorage::External(_))
                 };
                 let exact = current
-                    .binding_named(name, &function.bindings)
+                    .binding_named_where(name, &function.bindings, visible)
                     .and_then(|binding| function.bindings.get(binding.0))
-                    .and_then(|last| {
-                        if visible(last) {
-                            return Some(last);
-                        }
-                        current.bindings.iter().rev().find_map(|binding| {
-                            let binding = function.bindings.get(binding.0)?;
-                            (binding.name == name && visible(binding)).then_some(binding)
-                        })
-                    })
-                    .map(|binding| ResolvedBinding {
-                        storage: binding.storage,
-                        kind: binding.kind,
+                    .map(|binding| {
+                        (
+                            ResolvedBinding {
+                                storage: binding.storage,
+                                kind: binding.kind,
+                            },
+                            binding.behind_eval_vars,
+                        )
                     });
                 let with_binding = (pseudo.is_none() && current.kind == ScopeKind::With)
                     .then(|| {
@@ -1902,7 +2004,20 @@ fn resolve_identifier_path(
                 (current.kind, current.parent, exact, with_binding)
             };
 
-            if let Some(binding) = exact {
+            if let Some((binding, behind_eval_vars)) = exact {
+                // A function expression's own name is outside its variables too.
+                if pseudo.is_none()
+                    && (behind_eval_vars
+                        || matches!(binding.kind, BindingKind::FunctionName { .. }))
+                {
+                    push_owned_eval_variable_sources(
+                        tree,
+                        owner,
+                        consuming_function,
+                        ScopeKind::FunctionRoot,
+                        &mut sources,
+                    )?;
+                }
                 let fallback_readonly = binding_is_readonly(binding.kind);
                 let fallback = resolved_binding_operation(
                     tree,
@@ -1970,6 +2085,18 @@ fn resolve_identifier_path(
             }
         };
         if let Some(binding) = own_binding {
+            if pseudo.is_none()
+                && matches!(binding.kind, BindingKind::FunctionName { .. })
+                && !matches!(tree.functions[owner].kind, FunctionKind::Eval(_))
+            {
+                push_owned_eval_variable_sources(
+                    tree,
+                    owner,
+                    consuming_function,
+                    terminal_scope_kind,
+                    &mut sources,
+                )?;
+            }
             let fallback_readonly = binding_is_readonly(binding.kind);
             let fallback =
                 resolved_binding_operation(tree, owner, consuming_function, binding, access, name)?;

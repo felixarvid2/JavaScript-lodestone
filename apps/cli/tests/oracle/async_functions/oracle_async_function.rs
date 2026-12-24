@@ -10,24 +10,25 @@ async function await() {}
 async function outer(fromDefault = function await(){}) {
     var ordinary = function await(){};
     var generator = function* await(){};
-    var asynchronous = async function await(){};
+    var asynchronous = async function named(){};
     await 0;
     return [
         fromDefault.name,
         ordinary.name,
         generator.name,
-        asynchronous.name,
-        (async function strictParent() {
-            "use strict";
-            return (async function await(){}).name;
-        })()
+        asynchronous.name
     ];
 }
-outer().then(async function(values) {
-    values[4] = await values[4];
+outer().then(function(values) {
     print([globalThis.await.name].concat(values).join("|"));
 });
 "#;
+    // An async expression's own name is read with `[+Await]` (ECMA-262 15.8):
+    // QuickJS accepts these two (QUICKJS-SPEC-115).
+    const REJECTED_HERE: &[&str] = &[
+        "async function outer(){ return async function await(){}; }",
+        "async function outer(){ 'use strict'; return async function await(){}; }",
+    ];
     const INVALID: &[&str] = &[
         "(async function await(){})",
         "async function outer(){ function await(){} }",
@@ -46,9 +47,9 @@ outer().then(async function(values) {
     );
     assert_eq!(
         String::from_utf8_lossy(&oxide.stdout),
-        "await|await|await|await|await|await\n"
+        "await|await|await|await|named\n"
     );
-    for source in INVALID {
+    for source in INVALID.iter().chain(REJECTED_HERE) {
         let output = Command::new(env!("CARGO_BIN_EXE_qjs"))
             .args(["-e", source])
             .output()

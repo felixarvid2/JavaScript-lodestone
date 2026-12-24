@@ -1899,7 +1899,7 @@ fn only_back_edges_poll() {
     let (runtime, _) = runtime();
     let text = runtime
         .disassemble(
-            b"var i = 0; while (i < 3) { if (i) break; i++; }",
+            b"var i = 0; while (i < 3) { if (i) i = 5; else i++; }",
             "loop.js",
         )
         .unwrap();
@@ -1908,7 +1908,7 @@ fn only_back_edges_poll() {
         .filter_map(|line| line.split_whitespace().nth(1))
         .filter(|op| op.starts_with("Jmp"))
         .collect();
-    // The `break` jumps forward; the loop's end jumps back.
+    // The first branch jumps forward past the second; the loop's end jumps back.
     assert_eq!(jumps, ["Jmp", "JmpBack"], "{text}");
 }
 

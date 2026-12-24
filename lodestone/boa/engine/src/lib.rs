@@ -21,6 +21,7 @@ pub mod property;
 pub mod realm;
 pub mod script;
 pub mod string;
+pub mod traps;
 pub mod value;
 pub mod vm;
 

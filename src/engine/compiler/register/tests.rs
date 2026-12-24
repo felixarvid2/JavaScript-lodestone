@@ -59,6 +59,48 @@ pub(super) fn function(source: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// The core completes small functions without a frame when their code has
+/// exactly the shape it knows; this is the code it gets.
+#[test]
+fn small_functions_keep_their_call_plans() {
+    for (plan, body) in [
+        ("Register", "return a"),
+        ("Constant", ""),
+        ("Constant", "return 1"),
+        ("Field", "return this.x"),
+        ("Chain", "return this.x.y"),
+        ("Element", "return this.x[a]"),
+        ("Store", "this.x = a"),
+        ("StoreConstant", "this.x = null"),
+        ("Update", "this.x = this.x | G"),
+        ("Delegate", "return this.x.m(a)"),
+        ("Transfer", "this.p().v = this.q().v"),
+        ("GlobalStore", "this.x = G.y"),
+        ("Select", "return this.x == G.y ? this.p : this.q"),
+        ("GlobalCompare", "return this.x == G.y"),
+        ("Compare", "return this.x < a.x"),
+        (
+            "BitTestOrCompare",
+            "return (this.x & G) != 0 || this.y == H",
+        ),
+    ] {
+        let source = format!("var G, H; function f(a) {{ {body} }}");
+        let (runtime, root) = lower(&source).unwrap();
+        let code = runtime.code();
+        let unit = *code
+            .tree(root)
+            .iter()
+            .find(|unit| runtime.disassemble(**unit).starts_with("f:"))
+            .unwrap();
+        let found = code.call_plan(unit);
+        assert!(
+            found.starts_with(plan) && !found[plan.len()..].starts_with(char::is_alphabetic),
+            "{body}: {found}\n{}",
+            runtime.disassemble(unit)
+        );
+    }
+}
+
 #[test]
 fn locals_are_read_in_place_and_results_retarget_into_locals() {
     let code = function(

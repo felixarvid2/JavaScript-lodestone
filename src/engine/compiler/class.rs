@@ -46,6 +46,9 @@ use crate::engine::compiler::lexer::quickjs_simple_lookahead_has_line_terminator
 mod fields;
 mod private;
 mod static_block;
+mod strict_code;
+
+use strict_code::ClassExpression;
 
 use fields::ClassElementState;
 
@@ -82,13 +85,11 @@ impl<'source> Parser<'source> {
         let class_start = source_offset(class_token.span)?;
         let outer_strict = self.current_ir().strict;
 
-        // QuickJS temporarily parses the class under JS_MODE_STRICT, which
-        // controls reserved words and class-method compilation. Its later
-        // outer-function variable-resolution pass runs after restoring the
-        // surrounding mode, so evaluated computed keys retain that outer
-        // function's runtime strictness. Do not synthesize a frame-mode toggle
-        // here; the pinned oracle observably permits sloppy assignment/eval in
-        // a computed key inside a sloppy function.
+        // The class is parsed as strict code. Its heritage and computed keys are
+        // evaluated by the function around it; see `strict_code` for what keeps
+        // them strict there.
+        let outer_class_in_sloppy_code = self.class_in_sloppy_code;
+        self.class_in_sloppy_code = !outer_strict;
         self.current_ir_mut().strict = true;
         self.relex_current_with_strict(true)?;
         self.advance()?;
@@ -161,7 +162,10 @@ impl<'source> Parser<'source> {
             // QuickJS accepts precisely LeftHandSideExpression here. The
             // constructor check is deliberately deferred until after the
             // entire heritage value has been evaluated.
-            self.parse_left_hand_side_expression()?;
+            self.parse_class_expression_strictly(
+                ClassExpression::Heritage,
+                Self::parse_left_hand_side_expression,
+            )?;
             self.anonymous_function_definition = None;
             true
         } else {
@@ -251,6 +255,7 @@ impl<'source> Parser<'source> {
         self.pop_scope(class_scope)?;
 
         self.current_ir_mut().strict = outer_strict;
+        self.class_in_sloppy_code = outer_class_in_sloppy_code;
         self.relex_current_with_strict(outer_strict)?;
         if let Some(error) = deferred_redeclaration {
             return Err(error.with_span(self.current().span));
@@ -500,7 +505,10 @@ impl<'source> Parser<'source> {
             }
             TokenKind::Punctuator(Punctuator::LeftBracket) => {
                 self.advance_expression_start()?;
-                self.parse_assignment_allow_in()?;
+                self.parse_class_expression_strictly(
+                    ClassExpression::Key,
+                    Self::parse_assignment_allow_in,
+                )?;
                 self.emit_instruction(Instruction::ToPropKey)?;
                 self.expect_punctuator(Punctuator::RightBracket)?;
                 return Ok(ClassPropertyKey::Computed);

@@ -82,6 +82,26 @@ pub(crate) fn is_html_dda(heap: &Heap, value: Value) -> bool {
         })
 }
 
+/// Whether `typeof value` is the [`TypeName`] numbered `name`.
+///
+/// [`TypeName`]: crate::bytecode::TypeName
+pub(crate) fn type_is(heap: &Heap, value: Value, name: i16) -> bool {
+    use crate::bytecode::TypeName;
+    let is = match value.kind() {
+        Kind::Number | Kind::Int32 => TypeName::Number,
+        Kind::Bool => TypeName::Boolean,
+        Kind::Undefined | Kind::Empty => TypeName::Undefined,
+        Kind::Null => TypeName::Object,
+        Kind::String => TypeName::String,
+        Kind::Symbol => TypeName::Symbol,
+        Kind::BigInt => TypeName::BigInt,
+        Kind::Object if is_html_dda(heap, value) => TypeName::Undefined,
+        Kind::Object if is_callable(heap, value) => TypeName::Function,
+        Kind::Object => TypeName::Object,
+    };
+    is as i16 == name
+}
+
 #[inline(never)]
 pub(crate) fn type_of(cx: &Cx<'_>, value: Value) -> Value {
     let names = &cx.realm.names;
@@ -188,16 +208,20 @@ pub(crate) fn concat(cx: &mut Cx<'_>, a: StringId, b: StringId) -> Result<Value,
         let mut joined = Joined::<ROPE_MIN>::new();
         joined.push(left);
         joined.push(right);
-        return cx
-            .heap
-            .alloc_string_repr(joined.repr())
-            .map(Value::string)
-            .map_err(|error| heap_error(cx, error));
+        return alloc_joined(cx, joined);
     }
     let mut joined = Vec::with_capacity(left.len() + right.len());
     joined.extend(left.units());
     joined.extend(right.units());
     alloc_units(cx, &joined)
+}
+
+#[inline]
+fn alloc_joined(cx: &mut Cx<'_>, joined: Joined<ROPE_MIN>) -> Result<Value, Throw> {
+    cx.heap
+        .alloc_string_repr(joined.repr())
+        .map(Value::string)
+        .map_err(|error| heap_error(cx, error))
 }
 
 /// One operand of a [`concat_n`] join: a string, or a number's digits,
@@ -355,11 +379,7 @@ fn to_primitive_object(cx: &mut Cx<'_>, object: ObjectId, hint: Hint) -> Result<
     let names = cx.realm.names;
     // `@@toPrimitive` first (Date and Symbol prototypes have one).
     let key = crate::runtime::WellKnown::key(cx.realm.symbols.to_primitive);
-    let exotic = match property::lookup(cx.heap, &names, object, key) {
-        property::Lookup::Miss => Value::UNDEFINED,
-        property::Lookup::Hit(property::Found::Data(value)) => value,
-        _ => property::get(cx, Value::object(object), key)?,
-    };
+    let exotic = property::get_known(cx, Value::object(object), key)?;
     if !exotic.is_undefined() && !exotic.is_null() {
         if !is_callable(cx.heap, exotic) {
             return Err(error::type_error(cx, "not a function"));
@@ -391,7 +411,7 @@ pub(crate) fn ordinary_to_primitive(
         [names.value_of, names.to_string]
     };
     for name in order {
-        let method = property::get_value(cx, object, Names::key(name))?;
+        let method = property::get_known(cx, Value::object(object), Names::key(name))?;
         if is_callable(cx.heap, method) {
             let result = super::call(cx, method, Value::object(object), &[])?;
             if result.as_object().is_none() {
@@ -489,6 +509,11 @@ pub(crate) fn to_number(cx: &mut Cx<'_>, value: Value) -> Result<f64, Throw> {
         Kind::Bool => Ok(if value == Value::TRUE { 1.0 } else { 0.0 }),
         Kind::String => {
             let repr = &cx.heap.string(value.as_string().unwrap()).repr();
+            if let UnitSlice::OneByte(bytes) = repr.view()
+                && let Some(number) = number::parse_digits(bytes)
+            {
+                return Ok(number);
+            }
             Ok(number::parse(&repr.units().collect::<Vec<_>>()))
         }
         Kind::Symbol => Err(error::type_error(cx, "cannot convert symbol to number")),
@@ -618,6 +643,26 @@ pub(crate) fn add(cx: &mut Cx<'_>, x: Value, y: Value) -> Result<Value, Throw> {
     if let (Some(a), Some(b)) = (x.as_string(), y.as_string()) {
         return concat(cx, a, b);
     }
+    // The digits of a number need no string of their own.
+    let digits = &mut [0; 11];
+    if let (Some(string), Some(number)) = (x.as_string(), y.as_int32())
+        && cx.heap.string_len(string) < ROPE_MIN - digits.len()
+        && let StringRepr::OneByte(text) = cx.heap.string(string).repr()
+    {
+        let mut joined = Joined::<ROPE_MIN>::new();
+        joined.push(text);
+        joined.push(int32_digits(number, digits).as_bytes());
+        return alloc_joined(cx, joined);
+    }
+    if let (Some(number), Some(string)) = (x.as_int32(), y.as_string())
+        && cx.heap.string_len(string) < ROPE_MIN - digits.len()
+        && let StringRepr::OneByte(text) = cx.heap.string(string).repr()
+    {
+        let mut joined = Joined::<ROPE_MIN>::new();
+        joined.push(int32_digits(number, digits).as_bytes());
+        joined.push(text);
+        return alloc_joined(cx, joined);
+    }
     // Two BigInts convert to nothing, and are read before the result is made.
     if x.as_bigint().is_some() && y.as_bigint().is_some() {
         return numeric(cx, Arith::Add, x, y);
@@ -642,6 +687,10 @@ pub(crate) fn add(cx: &mut Cx<'_>, x: Value, y: Value) -> Result<Value, Throw> {
 pub(crate) fn arith(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Value, Throw> {
     if op == Arith::Add {
         return add(cx, x, y);
+    }
+    // Numbers need no conversion, so nothing here needs a root.
+    if let (Some(a), Some(b)) = (x.as_f64(), y.as_f64()) {
+        return Ok(number_op(op, a, b));
     }
     if x.as_bigint().is_some() && y.as_bigint().is_some() {
         return numeric(cx, op, x, y);
@@ -725,6 +774,59 @@ fn short_big(cx: &mut Cx<'_>, op: Arith, a: Value, b: Value) -> Option<Result<Va
     )
 }
 
+/// `a % b`. Whole numbers below 2^53 need one
+/// division. Their quotient is at least 1/b below the next whole number, which is more than it
+/// is rounded by, so that its whole part is exact, and so are the product and the difference.
+fn remainder(a: f64, b: f64) -> f64 {
+    const LIMIT: f64 = (1_u64 << 53) as f64;
+    let whole = |x: f64| x as i64 as f64;
+    let (x, y) = (a.abs(), b.abs());
+    if x < LIMIT && (1.0..LIMIT).contains(&y) && whole(x) == x && whole(y) == y {
+        return (x - whole(x / y) * y).copysign(a);
+    }
+    if x < y {
+        return a;
+    }
+    if x < f64::INFINITY && y > 0.0 {
+        return long_remainder(x, y).copysign(a);
+    }
+    f64::NAN
+}
+
+/// `x % y` of finite numbers, `x >= y > 0`. `fmod` finds the quotient a bit at a time; this
+/// takes as many bits per division as the divisor's leading zeros leave room for.
+#[inline(never)]
+fn long_remainder(x: f64, y: f64) -> f64 {
+    // The number is `mantissa * 2^exponent`, with 53 bits of mantissa.
+    let parts = |v: f64| {
+        let (bits, scale) = if v < f64::MIN_POSITIVE {
+            ((v * (1_u64 << 53) as f64).to_bits(), 53)
+        } else {
+            (v.to_bits(), 0)
+        };
+        let mantissa = bits & ((1 << 52) - 1) | 1 << 52;
+        (mantissa, (bits >> 52) as i32 - 1075 - scale)
+    };
+    let ((mut rest, high), (divisor, low)) = (parts(x), parts(y));
+    let mut left = (high - low) as u32;
+    let even = divisor.trailing_zeros().min(left);
+    let divisor = divisor >> even;
+    left -= even;
+    rest %= divisor;
+    while left > 0 && rest != 0 {
+        let step = left.min(divisor.leading_zeros());
+        rest = (rest << step) % divisor;
+        left -= step;
+    }
+    // The remainder is a multiple of `2^low`, so both products are exact.
+    let exponent = low + even as i32;
+    if exponent >= -1022 {
+        rest as f64 * f64::from_bits(((exponent + 1023) as u64) << 52)
+    } else {
+        rest as f64 * f64::MIN_POSITIVE * f64::from_bits(((exponent + 2045) as u64) << 52)
+    }
+}
+
 pub(crate) fn number_op(op: Arith, a: f64, b: f64) -> Value {
     let int = |value: i32| Value::int32(value);
     match op {
@@ -732,7 +834,7 @@ pub(crate) fn number_op(op: Arith, a: f64, b: f64) -> Value {
         Arith::Sub => number::number(a - b),
         Arith::Mul => number::number(a * b),
         Arith::Div => number::number(a / b),
-        Arith::Mod => number::number(a % b),
+        Arith::Mod => number::number(remainder(a, b)),
         Arith::Pow => number::number(number::pow(a, b)),
         Arith::Shl => int(number::to_int32(a).wrapping_shl(number::to_uint32(b) & 31)),
         Arith::Sar => int(number::to_int32(a) >> (number::to_uint32(b) & 31)),
@@ -1018,11 +1120,7 @@ pub(crate) fn instance_of(cx: &mut Cx<'_>, x: Value, f: Value) -> Result<bool, T
     let handler = if plain_closure {
         Value::UNDEFINED
     } else {
-        match property::lookup(cx.heap, &cx.realm.names, function, key) {
-            property::Lookup::Hit(property::Found::Data(handler)) => handler,
-            property::Lookup::Miss => Value::UNDEFINED,
-            _ => property::get(cx, f, key)?,
-        }
+        property::get_known(cx, f, key)?
     };
     let intrinsic = plain_closure
         || handler.as_object().is_some_and(|handler| {
@@ -1085,17 +1183,7 @@ fn ordinary_instance_of(
         return super::object::ordinary_has_instance(cx, f, x);
     }
     let names = cx.realm.names;
-    // The constructor's own data `prototype` is read straight from its slot
-    // (measured on Earley-Boyer's `instanceof` tests).
-    let prototype = match cx.heap.lookup_own(function, Names::key(names.prototype)) {
-        Some((slot, flags))
-            if !flags.has(crate::shape::PropertyFlags::ACCESSOR)
-                && !flags.has(crate::shape::PropertyFlags::AUTOINIT) =>
-        {
-            cx.heap.get_slot(function, slot)
-        }
-        _ => property::get_value(cx, function, Names::key(names.prototype))?,
-    };
+    let prototype = property::get_known(cx, Value::object(function), Names::key(names.prototype))?;
     let Some(prototype) = prototype.as_object() else {
         return Err(error::type_error(
             cx,
@@ -1136,4 +1224,62 @@ pub(crate) fn has_property(cx: &mut Cx<'_>, key: Value, object: Value) -> Result
     };
     let key = to_property_key(cx, key)?;
     property::has(cx, target, key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remainder;
+
+    #[test]
+    fn numbers_have_the_remainder_of_fmod() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let special = [
+            0.0,
+            0.5,
+            1.0,
+            3.0,
+            1e-310,
+            5e-324,
+            1.5e-323,
+            9_007_199_254_740_991.0,
+            9_007_199_254_740_992.0,
+            18_446_744_073_709_549_568.0,
+            18_446_744_073_709_551_616.0,
+            1e300,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        let mut number = |i: usize| {
+            let size = next() % 66;
+            // Near a multiple of the divisor now and then.
+            let near = (next() % 1000 * (next() % 1_000_000_007)) as f64;
+            let whole = (next() >> size.min(63)) as f64;
+            let sign = if next() & 1 == 0 { 1.0 } else { -1.0 };
+            sign * match i % 7 {
+                0 => special[next() as usize % special.len()],
+                1 => whole / 8.0,
+                2 => f64::from_bits(next()).abs(),
+                3 => near - (next() % 3) as f64,
+                _ => whole,
+            }
+        };
+        for i in 0..200_000 {
+            let (mut a, b) = (number(i), number(i / 7));
+            if i % 3 == 0 && (a * b).abs() < 1e16 {
+                a = a.trunc() * b + (i % 5) as f64 - 2.0;
+            }
+            let (got, want) = (remainder(a, b), a % b);
+            assert!(
+                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                "{a} % {b} = {got}, not {want}"
+            );
+        }
+    }
 }

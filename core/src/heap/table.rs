@@ -167,6 +167,18 @@ impl Heap {
         (mixed >> 32) as u32 ^ mixed as u32
     }
 
+    /// Stores the keys of `set` as the elements of `array` from `at`, in
+    /// iteration order; the caller has reserved room for them.
+    pub(crate) fn copy_set_keys(&mut self, set: ObjectId, array: ObjectId, at: u32) {
+        let elements = self.objects.get(array.0).elements();
+        let header = self.objects.get(set.0);
+        let internal = self.payloads.internals.get(header.payload);
+        let keys = internal.slots.iter().filter(|key| !key.is_empty());
+        for (to, &key) in (at..).zip(keys) {
+            self.values.set(elements, to, key);
+        }
+    }
+
     pub(crate) fn table(&self, object: ObjectId) -> &Table {
         match &self.internal(object).data {
             InternalData::Table(table) => table,

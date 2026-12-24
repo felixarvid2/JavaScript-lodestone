@@ -199,7 +199,8 @@ impl<'source> QuickJsSourceIndex<'source> {
         }
         let mut cursor = self.cursor();
         let mut ranks = Vec::with_capacity(words.len());
-        let mut positions = Vec::new();
+        let count = words.iter().map(|word| word.count_ones() as usize).sum();
+        let mut positions = Vec::with_capacity(count);
         let mut errors = Vec::new();
         for (word_index, &word) in words.iter().enumerate() {
             ranks.push(positions.len());
@@ -337,6 +338,19 @@ fn advance_position(
 ) -> Result<LineColumn, DebugMetadataError> {
     let overflow = DebugMetadataError::LineOrColumnOverflow;
     let count = |counted: usize| u32::try_from(counted).map_err(|_| overflow);
+    // The sites of a function are mostly a few bytes apart.
+    if bytes.len() <= 24 {
+        for &byte in bytes {
+            if byte == b'\n' {
+                position.line = position.line.checked_add(1).ok_or(overflow)?;
+                position.column = 0;
+            } else {
+                let begins = u32::from(byte & 0xc0 != 0x80);
+                position.column = position.column.checked_add(begins).ok_or(overflow)?;
+            }
+        }
+        return Ok(position);
+    }
     let mut last_line = bytes;
     let lines = count_bytes(bytes, |byte| byte == b'\n');
     if lines != 0

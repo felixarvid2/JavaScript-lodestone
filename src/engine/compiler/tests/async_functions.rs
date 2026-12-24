@@ -745,9 +745,6 @@ fn async_arrows_publish_arrow_grammar_async_execution_and_full_source_ranges() {
 fn async_arrow_lexical_context_matches_quickjs_token_timing() {
     for source in [
         "const arrow = async value => await value;",
-        "const arrow = async await => 42;",
-        "'use strict'; const arrow = async await => 42;",
-        r"const arrow = async \u0061wait => 42;",
         "const arrow = async yield => 42;",
         "const arrow = async () => { function nested(){ var await=1; return await; } return await 42; }; var await=1;",
         "function* outer(){ return async (value) => await value; }",
@@ -775,6 +772,20 @@ fn async_arrow_lexical_context_matches_quickjs_token_timing() {
     assert_eq!(newline_arrow.source.span.start.byte_offset, "async\n".len());
 
     for (source, message) in [
+        // `await` is reserved in an async arrow's one parameter wherever the arrow
+        // is (15.9.1). QuickJS accepts these three.
+        (
+            "const arrow = async await => 42;",
+            "'await' is a reserved identifier",
+        ),
+        (
+            "'use strict'; const arrow = async await => 42;",
+            "'await' is a reserved identifier",
+        ),
+        (
+            r"const arrow = async \u0061wait => 42;",
+            "'await' is a reserved identifier",
+        ),
         // `await` stays reserved in the parameters of an arrow nested in the
         // parameters of another one; QuickJS allows these.
         (
@@ -903,13 +914,11 @@ fn async_function_lexical_context_and_async_generator_frontiers_match_quickjs() 
 }
 
 #[test]
-fn function_expression_await_name_preserves_quickjs_parent_token_asymmetry() {
+fn function_expression_await_name_follows_the_kind_of_the_expression() {
     for source in [
         "async function outer(){ return function await(){}; }",
         "async function outer(){ return function* await(){}; }",
-        "async function outer(){ return async function await(){}; }",
         "async function outer(value = function await(){}) { return value; }",
-        "async function outer(){ 'use strict'; return async function await(){}; }",
         "async function await(){}",
     ] {
         compile_unlinked_script(source)
@@ -918,6 +927,10 @@ fn function_expression_await_name_preserves_quickjs_parent_token_asymmetry() {
 
     for source in [
         "(async function await(){})",
+        // An async expression's own name is read with `[+Await]` wherever it is.
+        // QuickJS accepts these two inside an async function.
+        "async function outer(){ return async function await(){}; }",
+        "async function outer(){ 'use strict'; return async function await(){}; }",
         "async function outer(){ function await(){} }",
         "async function outer(){ function* await(){} }",
         "async function outer(){ async function await(){} }",

@@ -347,17 +347,7 @@ fn place_free((digits, exponent): (String, i32), radix: u32) -> String {
     let exponential =
         radix == 10 && (sequence_exponent <= -6 || sequence_exponent > DTOA_MAX_DIGITS[8] + 4);
     if exponential {
-        let mut out = String::with_capacity(digits.len() + 8);
-        out.push_str(&digits[..1]);
-        if digits.len() > 1 {
-            out.push('.');
-            out.push_str(&digits[1..]);
-        }
-        let exponent = sequence_exponent - 1;
-        out.push('e');
-        out.push(if exponent < 0 { '-' } else { '+' });
-        out.push_str(&exponent.abs().to_string());
-        return out;
+        return place_exponential(&digits, sequence_exponent);
     }
     let exponent = sequence_exponent;
     if exponent <= 0 {
@@ -376,6 +366,21 @@ fn place_free((digits, exponent): (String, i32), radix: u32) -> String {
         out.insert(exponent as usize, '.');
         out
     }
+}
+
+/// Places digits in exponential notation.
+fn place_exponential(digits: &str, sequence_exponent: i32) -> String {
+    let mut out = String::with_capacity(digits.len() + 8);
+    out.push_str(&digits[..1]);
+    if digits.len() > 1 {
+        out.push('.');
+        out.push_str(&digits[1..]);
+    }
+    let exponent = sequence_exponent - 1;
+    out.push('e');
+    out.push(if exponent < 0 { '-' } else { '+' });
+    out.push_str(&exponent.abs().to_string());
+    out
 }
 
 /// Walks down from QuickJS's maximum digit count, rounding the exact value
@@ -935,7 +940,11 @@ pub fn to_exponential(value: f64, fraction_digits: Option<i32>) -> String {
             digits: 1,
             exponent: 1,
         },
-        None => shortest_sequence(magnitude, 10),
+        // The digits that `toString` has.
+        None => {
+            let (digits, exponent) = decimal_sequence(magnitude);
+            return signed(place_exponential(&digits, exponent), negative);
+        }
     };
     signed(exponential(&sequence), negative)
 }

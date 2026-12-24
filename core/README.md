@@ -169,6 +169,14 @@ check nothing.
 - The relational compare-jumps have negated forms (`JNlt`, `JNlte`, `JNgt`,
   `JNgte`): `if (!(a < b))` is not `a >= b` when an operand is NaN.
 - A handler entry stores the register the thrown value lands in (`T(depth)`).
+- A condition is jumps only. `optimize::thread_conditions` sends the jumps of
+  `a && b`, `a || b`, `c ? x : y` and `a?.b` straight to the condition's own
+  targets, and `JIs`, `JTypeIs`, `JUndefinedOrNull` and their negations test
+  against `null`, `undefined`, a boolean or a `typeof` name without loading
+  it. `lodestone/fuzz/g_cond.py` compares random control flow with Node.
+- `CodeBuilder::finish_code` fuses pairs the loop often meets (`MovMov`,
+  `AddSarGet`, …). The second instruction stays in place for jumps to it, and
+  the fused one passes over it. A jump to a return becomes the return.
 - `CheckInit` carries the binding's key for the `ReferenceError` message.
 - `NewArray a, b, imm` takes its elements from the `imm` registers starting at
   `b`, where the stack code's `ArrayFrom` left them.
@@ -232,16 +240,16 @@ and caches.
 
 ## Bindings and cells
 
-- Bindings captured by an inner function live in *cells* (one-slot scope
-  objects). The lowering consumes the front end's finished stack code, where
+- Bindings captured by an inner function live in *cells* (`ObjectKind::Cell`,
+  whose header holds the value itself). The lowering consumes the front end's finished stack code, where
   block structure is expanded into QuickJS's `close_loc` discipline; cells
   reproduce that discipline. The binding's register holds its cell
   (`NewCell`, `LoadCell`, `StoreCell`), the stack code's `CloseLocal` is
   `CloseCell` (a fresh cell holding the current value: a `for (let …)`
   iteration), and a closure holds one cell per captured binding, listed by
   the child unit's `captures` and read with `LoadCaptured`/`StoreCaptured`.
-  A function reaches its captures through its function object; a frame has
-  no scope field.
+  A function reaches its captures through its function object, whose record
+  names where they start in the value heap; a frame has no scope field.
 - Entering a scope gives each captured lexical binding a new cell
   (`NewCellEmpty`, or `NewCell` at the initializer when nothing can see the
   binding before it). QuickJS resets the old cell instead, which closures
@@ -356,6 +364,8 @@ and caches.
   it starts at 256 entries (6 KiB) and doubles on repeated collisions up
   to 4,096 entries (96 KiB). If the heap cap prevents growth, reads keep
   using the existing table.
+- The engine's own reads of fixed keys (`@@iterator`, `then`, `toJSON`,
+  `constructor`, …) go through `property::get_known` and share that table.
 - The `ic-stats` counters exist with the feature and in debug builds, so
   tests see hits. `Runtime::ic_report` prints them, and `qjs --ic-stats`
   (CLI feature `ic-stats`) prints the report to stderr at exit.

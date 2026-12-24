@@ -256,6 +256,7 @@ impl<'source> Parser<'source> {
             lazy: None,
             whole_first: function_constructor,
             block_functions: Default::default(),
+            class_in_sloppy_code: false,
             module: is_module.then(module::IrModule::default),
             module_declaration_export: ModuleDeclarationExport::None,
             module_declaration_export_target: None,

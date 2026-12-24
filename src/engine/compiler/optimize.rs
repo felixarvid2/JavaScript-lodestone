@@ -55,6 +55,199 @@ pub(super) fn fold_quickjs_constant_branches(code: &mut [Instruction]) {
     }
 }
 
+/// Where a value of known truth ends up after a jump to an instruction.
+#[derive(Debug, PartialEq, Eq)]
+enum Threaded {
+    /// Only its truth mattered: the code goes on here without it.
+    Consumed(u32),
+    /// The code here needs the value itself.
+    Kept(u32),
+}
+
+/// Follows a value on top of the stack, whose truth is `truth`, from `target`
+/// through jumps and through tests of nothing but that truth.
+fn follow_truth(code: &[Instruction], target: u32, mut truth: bool) -> Threaded {
+    /// More than any source nests in practice; stops at a cycle of gotos.
+    const STEPS: usize = 32;
+    let mut at = target;
+    let mut kept = Some(target);
+    for _ in 0..STEPS {
+        // `Not` replaces the value, so what follows cannot be jumped to.
+        let untouched = kept.is_some();
+        match code.get(at as usize) {
+            Some(Instruction::Nop) => at += 1,
+            Some(&Instruction::Goto(next)) => at = next,
+            Some(Instruction::Not) => {
+                truth = !truth;
+                kept = None;
+                at += 1;
+                continue;
+            }
+            Some(Instruction::Drop) => return Threaded::Consumed(at + 1),
+            Some(&Instruction::IfTrue(next)) => {
+                return Threaded::Consumed(if truth { next } else { at + 1 });
+            }
+            Some(&Instruction::IfFalse(next)) => {
+                return Threaded::Consumed(if truth { at + 1 } else { next });
+            }
+            Some(Instruction::Dup) => {
+                let taken = match code.get(at as usize + 1) {
+                    Some(&Instruction::IfTrue(next)) => (truth, next),
+                    Some(&Instruction::IfFalse(next)) => (!truth, next),
+                    _ => break,
+                };
+                match taken {
+                    (true, next) => at = next,
+                    (false, _) => at += 2,
+                }
+            }
+            _ => break,
+        }
+        if untouched {
+            kept = Some(at);
+        }
+    }
+    Threaded::Kept(kept.unwrap_or(target))
+}
+
+/// The jump targets of the code, found when first asked for.
+struct Labels(Vec<bool>);
+
+impl Labels {
+    fn has(&mut self, code: &[Instruction], pc: usize) -> bool {
+        if self.0.is_empty() {
+            self.0.resize(code.len(), false);
+            for instruction in code {
+                if let Some(target) = instruction.control_effect().target() {
+                    self.add(target);
+                }
+            }
+        }
+        self.0.get(pc).is_none_or(|&label| label)
+    }
+
+    fn add(&mut self, target: u32) {
+        if let Some(label) = self.0.get_mut(target as usize) {
+            *label = true;
+        }
+    }
+}
+
+fn follow_nops(code: &[Instruction], mut at: usize) -> usize {
+    while matches!(code.get(at), Some(Instruction::Nop)) {
+        at += 1;
+    }
+    at
+}
+
+/// Where a forward jump at `pc` to `target` ends up: past the jumps it leads
+/// to, unless they go back. (A loop's back edge stays where it is: the
+/// lowering repeats the loop's test there.)
+fn settled(code: &[Instruction], pc: usize, target: u32) -> u32 {
+    if target as usize <= pc {
+        return target;
+    }
+    let at = follow_nops(code, target as usize);
+    match code.get(at) {
+        // Settled itself: the pass runs backwards.
+        Some(&Instruction::Goto(next)) if next as usize > at => next,
+        _ => at as u32,
+    }
+}
+
+/// Sends the jumps of `a && b`, `a || b`, `c ? x : y` and `a?.b` in a
+/// condition to where the condition's own jump would lead: a value that is
+/// only tested is not kept, and tested once. Keeps instruction slots, as
+/// [`fold_quickjs_constant_branches`] does.
+pub(super) fn thread_conditions(code: &mut [Instruction]) {
+    use Instruction as I;
+    let mut labels = Labels(Vec::new());
+    // Backwards: a jump leads forward to one that is already settled.
+    for pc in (0..code.len().saturating_sub(1)).rev() {
+        let truth = match code[pc] {
+            I::Dup => {
+                let (when, target) = match code[pc + 1] {
+                    I::IfTrue(target) => (true, target),
+                    I::IfFalse(target) => (false, target),
+                    _ => continue,
+                };
+                let jump = |target| {
+                    if when {
+                        I::IfTrue(target)
+                    } else {
+                        I::IfFalse(target)
+                    }
+                };
+                match follow_truth(code, target, when) {
+                    Threaded::Consumed(target)
+                        if matches!(code.get(pc + 2), Some(I::Drop))
+                            && !labels.has(code, pc + 1)
+                            && !labels.has(code, pc + 2) =>
+                    {
+                        code[pc] = jump(target);
+                        code[pc + 1] = I::Nop;
+                        code[pc + 2] = I::Nop;
+                        labels.add(target);
+                    }
+                    Threaded::Consumed(_) => {}
+                    Threaded::Kept(target) => {
+                        code[pc + 1] = jump(target);
+                        labels.add(target);
+                    }
+                }
+                continue;
+            }
+            I::IfTrue(target) | I::IfFalse(target) => {
+                let mut target = settled(code, pc, target);
+                let mut when = matches!(code[pc], I::IfTrue(_));
+                // A jump over a jump.
+                if let I::Goto(next) = code[pc + 1]
+                    && next as usize > pc
+                    && follow_nops(code, pc + 2) == target as usize
+                    && !labels.has(code, pc + 1)
+                {
+                    when = !when;
+                    target = next;
+                    code[pc + 1] = I::Nop;
+                }
+                code[pc] = if when {
+                    I::IfTrue(target)
+                } else {
+                    I::IfFalse(target)
+                };
+                labels.add(target);
+                continue;
+            }
+            I::Goto(target) => {
+                let target = settled(code, pc, target);
+                code[pc] = I::Goto(target);
+                labels.add(target);
+                continue;
+            }
+            I::Undefined | I::Null | I::PushFalse => false,
+            I::PushTrue => true,
+            I::PushI32(value) => value != 0,
+            _ => continue,
+        };
+        match code[pc + 1] {
+            I::Goto(target) => {
+                if let Threaded::Consumed(target) = follow_truth(code, target, truth) {
+                    code[pc] = I::Goto(target);
+                    labels.add(target);
+                }
+            }
+            // The last value of a conditional falls into its test.
+            I::IfTrue(_) | I::IfFalse(_) | I::Not | I::Dup | I::Nop => {
+                if let Threaded::Consumed(target) = follow_truth(code, pc as u32 + 1, truth) {
+                    code[pc] = I::Goto(target);
+                    labels.add(target);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn apply_quickjs_late_throw_sites(
     code: &[Instruction],
     pc_sites: &mut [Option<SourceOffset>],

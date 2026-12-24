@@ -21,7 +21,7 @@ use crate::heap::object::{InternalData, InternalTag, flags};
 use crate::heap::string::StringRepr;
 use crate::runtime::{Realm, Runtime, WellKnown};
 use crate::value::{Kind, ObjectId, Value};
-use crate::vm::native::{HostBody, HostFn};
+use crate::vm::native::{HostBody, HostFn, HostTraps, HostTrapsBody};
 use crate::vm::object::Descriptor;
 use crate::vm::{Cx, ErrorKind, Services, Throw, ops};
 use crate::{Heap, HeapError, ObjectKind};
@@ -372,6 +372,32 @@ impl NativeCx<'_> {
         data: Rc<dyn Any>,
     ) -> Result<ObjectId, HeapError> {
         host_object(self.heap, prototype, data)
+    }
+
+    /// A handler, inheriting from nothing, for proxies that ask `traps`
+    /// before the traps it has as properties.
+    pub fn new_host_handler(&mut self, traps: Rc<dyn HostTraps>) -> Result<ObjectId, HeapError> {
+        self.heap.alloc_internal(
+            ObjectKind::Builtin,
+            InternalTag::HostData,
+            None,
+            8,
+            &[],
+            InternalData::HostTraps(HostTrapsBody(traps)),
+            0,
+        )
+    }
+
+    /// `ProxyCreate`, for objects.
+    pub fn new_proxy(&mut self, target: ObjectId, handler: ObjectId) -> Result<ObjectId, Throw> {
+        let (target, handler) = (Value::object(target), Value::object(handler));
+        crate::vm::proxy::create(&mut self.cx(), target, handler)
+    }
+
+    /// The target of a proxy whose handler is one of
+    /// [`Self::new_host_handler`]: no script made it, and none runs here.
+    pub fn host_proxy_target(&self, object: ObjectId) -> Option<ObjectId> {
+        crate::vm::proxy::host_traps(self.heap, object).map(|(target, _)| target)
     }
 
     /// [`Self::new_host_object`] with a datum whose references the
@@ -936,6 +962,14 @@ impl NativeCx<'_> {
         if self.heap.gc().worthwhile() {
             self.heap.collect();
         }
+    }
+
+    /// Tells that everything allocated so far stays in use, such as the
+    /// globals an embedder made. [`run_gc_if_worthwhile`](Self::run_gc_if_worthwhile)
+    /// then looks at what is allocated from here on until the first
+    /// collection.
+    pub fn settle_heap(&mut self) {
+        self.heap.gc_mut().settle();
     }
 }
 

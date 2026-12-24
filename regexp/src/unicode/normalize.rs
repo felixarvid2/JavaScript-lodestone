@@ -287,6 +287,11 @@ fn append_decomposed(
         return Ok(());
     }
 
+    // Nothing below the no-break space decomposes.
+    if code_point < 0xa0 {
+        return push_fallible(output, code_point);
+    }
+
     let mut mapped = [0_u32; DECOMPOSITION_MAX_LEN];
     let mapped_len = decomposition(&mut mapped, code_point, compatibility);
     if mapped_len == 0 {
@@ -299,7 +304,14 @@ fn append_decomposed(
     }
 }
 
+/// The first combining mark. Below it every class is 0 and no code point is
+/// the second of a composed pair, so ordinary text needs no table search.
+const FIRST_COMBINING: u32 = 0x300;
+
 fn combining_class(code_point: u32) -> u32 {
+    if code_point < FIRST_COMBINING {
+        return 0;
+    }
     let Some((mut code, mut position)) = index_position(code_point, &tables::UNICODE_CC_INDEX)
     else {
         return 0;
@@ -403,7 +415,9 @@ fn unicode_compose_pair(first: u32, second: u32) -> Option<u32> {
 }
 
 fn compose_pair(first: u32, second: u32) -> Option<u32> {
-    if (0x1100..0x1100 + 19).contains(&first) && (0x1161..0x1161 + 21).contains(&second) {
+    if second < FIRST_COMBINING {
+        None
+    } else if (0x1100..0x1100 + 19).contains(&first) && (0x1161..0x1161 + 21).contains(&second) {
         Some(0xac00 + (first - 0x1100) * 588 + (second - 0x1161) * 28)
     } else if (0xac00..0xac00 + 11_172).contains(&first)
         && (first - 0xac00).is_multiple_of(28)
@@ -605,6 +619,35 @@ mod tests {
         assert_eq!(tables::UNICODE_DECOMP_TABLE2.len(), 709);
         assert_eq!(tables::UNICODE_DECOMP_DATA.len(), 9_452);
         assert_eq!(tables::UNICODE_COMP_TABLE.len(), 965);
+    }
+
+    #[test]
+    fn the_shortcuts_skip_nothing_the_tables_hold() {
+        for code_point in 0..0x300 {
+            assert_eq!(combining_class(code_point), 0);
+            let mut mapped = [0; DECOMPOSITION_MAX_LEN];
+            if code_point < 0xa0 {
+                assert_eq!(decomposition(&mut mapped, code_point, true), 0);
+            }
+        }
+        // The second code point of every composed pair is at least U+0300.
+        for &entry in &tables::UNICODE_COMP_TABLE {
+            let table_index = usize::from(entry >> 6);
+            let run = tables::UNICODE_DECOMP_TABLE1[table_index];
+            let (run_start, run_len, run_type) = (run >> 14, (run >> 7) & 0x7f, (run >> 1) & 0x3f);
+            let mut pair = [0; DECOMPOSITION_MAX_LEN];
+            let code_point = run_start + u32::from(entry & 0x3f);
+            let len = decomposition_entry(
+                &mut pair,
+                code_point,
+                table_index,
+                run_start,
+                run_len,
+                run_type,
+            );
+            assert_eq!(len, 2);
+            assert!(pair[1] >= 0x300, "{code_point:x}");
+        }
     }
 
     #[test]

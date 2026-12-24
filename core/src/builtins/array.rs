@@ -3,8 +3,8 @@
 //! array-likes, with direct element access for a plain array (an `Array` whose
 //! elements are dense and whose prototypes have no index properties).
 //! The methods that create an array go through `ArraySpeciesCreate`
-//! ([`species`]). `sort` is QuickJS's `rqsort` with its
-//! comparison and write-back shortcuts.
+//! ([`species`]). `sort` merges runs for a comparator and is QuickJS's
+//! `rqsort` for the default order, with its write-back shortcuts.
 
 use alloc::format;
 use alloc::vec;
@@ -156,11 +156,11 @@ fn root(cx: &mut Cx<'_>, value: Value) {
 // ---- element access ----
 
 /// Whether `object` is an array whose elements may be read directly: dense
-/// and with no index property on any prototype.
+/// and with no index property on its prototypes.
 #[inline]
 fn plain(cx: &Cx<'_>, object: ObjectId) -> bool {
     let header = cx.heap.header(object);
-    header.kind == ObjectKind::Array && !header.has(flags::SPARSE) && cx.heap.holes_writable()
+    header.kind == ObjectKind::Array && !header.has(flags::SPARSE) && cx.heap.holes_plain(object)
 }
 
 /// Whether elements may also be written directly: extensible, with a
@@ -529,6 +529,17 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (items, map, this_arg) = (site.arg(cx, 0), site.arg(cx, 1), site.arg(cx, 2));
     if !map.is_undefined() && !ops::is_callable(cx.heap, map) {
         return Err(error::type_error(cx, "not a function"));
+    }
+    // `Array.from(set)` defines the set's entries on a new array.
+    if map.is_undefined()
+        && constructor == Value::object(cx.realm.intrinsic(Intrinsic::Array))
+        && let Some(set) = iter::pristine_set(cx, items)
+    {
+        let target = internal::array_create(cx, 0)?;
+        root(cx, Value::object(target));
+        if iter::append_set(cx, set, target, 0)?.is_some() {
+            return Ok(Value::object(target));
+        }
     }
     let key = WellKnown::key(cx.realm.symbols.iterator);
     let using_iterator = internal::get_method(cx, items, key)?;
@@ -1234,11 +1245,11 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 /// `IsConcatSpreadable(O)`.
 fn is_concat_spreadable(cx: &mut Cx<'_>, value: Value) -> Result<bool, Throw> {
-    let Some(object) = value.as_object() else {
+    if value.as_object().is_none() {
         return Ok(false);
-    };
+    }
     let key = WellKnown::key(cx.realm.symbols.is_concat_spreadable);
-    let spreadable = internal::get_property(cx, object, key)?;
+    let spreadable = crate::vm::property::get_known(cx, value, key)?;
     if !spreadable.is_undefined() {
         return Ok(ops::to_boolean(cx.heap, spreadable));
     }
@@ -1673,7 +1684,8 @@ pub(super) fn flat_map(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
 // ---- sort ----
 
 /// A stable merge sort with any fallible comparison; `values` stay rooted by
-/// the caller.
+/// the caller. It merges the runs already in order, so sorted or reversed
+/// input takes one comparison for each element.
 pub(crate) fn merge_sort_by(
     cx: &mut Cx<'_>,
     values: &mut Vec<Value>,
@@ -1683,47 +1695,97 @@ pub(crate) fn merge_sort_by(
     if length < 2 {
         return Ok(());
     }
-    // Insertion-sort short runs, then merge.
+    // Short runs are lengthened by insertion.
     const RUN: usize = 8;
+    let mut ends = Vec::new();
     let mut start = 0;
     while start < length {
-        let end = (start + RUN).min(length);
-        for index in start + 1..end {
-            let mut at = index;
+        let mut end = start + 1;
+        if end < length {
+            // A descending run is reversed; only a strict one, which keeps
+            // equal values in their order.
+            let descending = compare(cx, values[start], values[end])? == Ordering::Greater;
+            end += 1;
+            while end < length
+                && (compare(cx, values[end - 1], values[end])? == Ordering::Greater) == descending
+            {
+                end += 1;
+            }
+            if descending {
+                values[start..end].reverse();
+            }
+        }
+        while end < length && end < start + RUN {
+            let mut at = end;
             while at > start && compare(cx, values[at - 1], values[at])? == Ordering::Greater {
                 values.swap(at - 1, at);
                 at -= 1;
             }
+            end += 1;
         }
+        ends.push(end);
         start = end;
     }
+    if ends.len() == 1 {
+        return Ok(());
+    }
     let mut buffer = values.clone();
-    let mut width = RUN;
-    while width < length {
-        let mut left = 0;
-        while left < length {
-            let middle = (left + width).min(length);
-            let right = (left + 2 * width).min(length);
+    while ends.len() > 1 {
+        let (mut left, mut merged) = (0, 0);
+        for pair in 0..ends.len().div_ceil(2) {
+            let middle = ends[2 * pair];
+            let right = ends.get(2 * pair + 1).copied().unwrap_or(middle);
             let (mut i, mut j, mut k) = (left, middle, left);
-            while i < middle && j < right {
-                if compare(cx, values[i], values[j])? == Ordering::Greater {
-                    buffer[k] = values[j];
-                    j += 1;
-                } else {
-                    buffer[k] = values[i];
-                    i += 1;
+            // Two runs already in order are only copied.
+            if j < right && compare(cx, values[middle - 1], values[middle])? == Ordering::Greater {
+                while i < middle && j < right {
+                    if compare(cx, values[i], values[j])? == Ordering::Greater {
+                        buffer[k] = values[j];
+                        j += 1;
+                    } else {
+                        buffer[k] = values[i];
+                        i += 1;
+                    }
+                    k += 1;
                 }
-                k += 1;
             }
             buffer[k..k + middle - i].copy_from_slice(&values[i..middle]);
             k += middle - i;
             buffer[k..k + right - j].copy_from_slice(&values[j..right]);
             left = right;
+            ends[merged] = right;
+            merged += 1;
         }
+        ends.truncate(merged);
         core::mem::swap(values, &mut buffer);
-        width *= 2;
     }
     Ok(())
+}
+
+/// The order a user comparator gives two elements. Raw-identical values are
+/// equal without a call, as QuickJS has it.
+fn call_comparator(
+    cx: &mut Cx<'_>,
+    comparator: Value,
+    x: Value,
+    y: Value,
+) -> Result<Ordering, Throw> {
+    error::tick(cx)?;
+    if x == y {
+        return Ok(Ordering::Equal);
+    }
+    let result = crate::vm::call(cx, comparator, Value::UNDEFINED, &[x, y])?;
+    let number = match result.as_int32() {
+        Some(int) => f64::from(int),
+        None => ops::to_number(cx, result)?,
+    };
+    Ok(if number > 0.0 {
+        Ordering::Greater
+    } else if number < 0.0 {
+        Ordering::Less
+    } else {
+        Ordering::Equal
+    })
 }
 
 /// One element of QuickJS's `js_array_sort`: the value, its string once the
@@ -1734,12 +1796,11 @@ struct Slot {
     position: u64,
 }
 
-/// QuickJS's `js_array_cmp_generic`: the comparator's sign (skipped for
-/// raw-identical values) or the order of the lazily converted strings, then
-/// the original positions. After a throw every comparison is 0.
+/// QuickJS's `js_array_cmp_generic` without a comparator: the order of the
+/// lazily converted strings, then the original positions. After a throw every
+/// comparison is 0.
 fn compare_slots(
     cx: &mut Cx<'_>,
-    comparator: Value,
     failure: &mut Option<Throw>,
     slots: &mut [Slot],
     a: usize,
@@ -1750,18 +1811,6 @@ fn compare_slots(
     }
     let result = (|| -> Result<i32, Throw> {
         error::tick(cx)?;
-        if !comparator.is_undefined() {
-            let (x, y) = (slots[a].value, slots[b].value);
-            if x == y {
-                return Ok(0);
-            }
-            let result = crate::vm::call(cx, comparator, Value::UNDEFINED, &[x, y])?;
-            let number = match result.as_int32() {
-                Some(int) => f64::from(int),
-                None => ops::to_number(cx, result)?,
-            };
-            return Ok(i32::from(number > 0.0) - i32::from(number < 0.0));
-        }
         for index in [a, b] {
             if slots[index].text.is_none() {
                 let text = ops::to_string(cx, slots[index].value)?;
@@ -1994,14 +2043,27 @@ fn sort_primitives(cx: &mut Cx<'_>, slots: &mut [Slot]) -> Result<bool, Throw> {
     Ok(true)
 }
 
-/// Sorts what `js_array_sort` gathered, as its `rqsort` does.
+/// Sorts what `js_array_sort` gathered: by the comparator with a merge sort,
+/// which keeps equal elements in order, and by strings as `rqsort` does.
 fn sort_gathered(cx: &mut Cx<'_>, slots: &mut [Slot], comparator: Value) -> Result<(), Throw> {
-    if comparator.is_undefined() && sort_primitives(cx, slots)? {
+    if !comparator.is_undefined() {
+        // The slots' values are rooted; only the values are needed from here.
+        error::scratch(cx, slots.len().saturating_mul(2 * size_of::<Value>()), &[])?;
+        let mut values: Vec<Value> = slots.iter().map(|slot| slot.value).collect();
+        merge_sort_by(cx, &mut values, |cx, x, y| {
+            call_comparator(cx, comparator, x, y)
+        })?;
+        for (slot, value) in slots.iter_mut().zip(values) {
+            slot.value = value;
+        }
+        return Ok(());
+    }
+    if sort_primitives(cx, slots)? {
         return Ok(());
     }
     let mut failure = None;
     rqsort(slots, |slots, a, b| {
-        compare_slots(cx, comparator, &mut failure, slots, a, b)
+        compare_slots(cx, &mut failure, slots, a, b)
     });
     match failure {
         Some(throw) => Err(throw),

@@ -11,8 +11,9 @@ use alloc::vec::Vec;
 use super::{Cx, Throw};
 use crate::builtins::Native;
 use crate::embed::NativeCx;
+use crate::heap::atom::PropertyKey;
 use crate::heap::object::InternalData;
-use crate::value::Value;
+use crate::value::{ObjectId, Value};
 
 /// Where a native finds its receiver (register `this`) and its arguments
 /// (`argc` registers from `args`), whether `new` called it and with which
@@ -88,6 +89,48 @@ pub(crate) fn call(cx: &mut Cx<'_>, native: Native, site: CallSite) -> Result<Va
 /// A host function's body: the embedder's Rust code, called with the
 /// engine's view and the call.
 pub type HostFn = dyn Fn(&mut NativeCx<'_>, NativeCall) -> Result<Value, Throw>;
+
+/// What an embedder's proxy answers in Rust before the traps of its handler
+/// are asked: the common reads and writes of an object with a behaviour of
+/// its own, as a DOM list has. The embedder vouches for the invariants of
+/// 10.5; what it leaves (`Trap`, `None`) takes the way of any proxy. Only
+/// asked when the proxy itself is the receiver.
+pub trait HostTraps {
+    fn get(
+        &self,
+        cx: &mut NativeCx<'_>,
+        target: ObjectId,
+        key: PropertyKey,
+    ) -> Result<HostAnswer, Throw>;
+
+    fn set(
+        &self,
+        cx: &mut NativeCx<'_>,
+        target: ObjectId,
+        key: PropertyKey,
+        value: Value,
+    ) -> Result<Option<bool>, Throw>;
+}
+
+/// What [`HostTraps::get`] found.
+#[derive(Clone, Copy, Debug)]
+pub enum HostAnswer {
+    Value(Value),
+    /// The target's own `[[Get]]` with the proxy as receiver answers.
+    Target,
+    /// The handler's trap answers.
+    Trap,
+}
+
+/// `Rc<dyn HostTraps>` with a `Debug` that names the kind.
+#[derive(Clone)]
+pub struct HostTrapsBody(pub Rc<dyn HostTraps>);
+
+impl core::fmt::Debug for HostTrapsBody {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("HostTrapsBody")
+    }
+}
 
 /// `Rc<HostFn>` with a `Debug` that names the kind and not the closure.
 #[derive(Clone)]

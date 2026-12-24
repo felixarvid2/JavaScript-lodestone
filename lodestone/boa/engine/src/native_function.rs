@@ -1,6 +1,7 @@
 //! Rust functions JavaScript can call.
 
 use std::any::Any;
+use std::cell::Ref;
 use std::fmt;
 use std::rc::Rc;
 
@@ -11,7 +12,9 @@ use oxide_core::{ObjectClass, ObjectId, Value};
 
 use crate::builtins_js::JsFunction;
 use crate::context::{Cx, State};
-use crate::object::{FunctionRecipe, JsData, JsObject, host_datum, read_datum};
+use crate::object::{
+    FunctionRecipe, JsData, JsObject, NativeObject, host_datum, host_ref, read_datum,
+};
 use crate::realm::Realm;
 use crate::{Context, JsResult, JsString, JsValue};
 
@@ -58,6 +61,50 @@ enum Inner {
     Pointer(NativeFunctionPointer),
     Closure(Rc<Closure>),
     Captures(Rc<ClosureWithCaptures>, Rc<CapturesBox<dyn Captures>>),
+    /// The answers of [`NativeFunction::with_quick`], and who gives the
+    /// others.
+    Quick(Rc<Quick>, Rc<NativeFunction>),
+}
+
+type Quick = dyn Fn(&This, Reply<'_, '_>) -> Option<Replied>;
+
+/// The data of the host object a quick function is called on.
+pub struct This(Rc<dyn Any>);
+
+impl This {
+    pub fn downcast_ref<T: NativeObject + JsData>(&self) -> Option<Ref<'_, T>> {
+        host_ref(&*self.0)
+    }
+}
+
+/// How a quick function answers: with a value the engine has or makes at
+/// once, without a [`JsValue`] in between. What cannot be made is `None`.
+pub struct Reply<'a, 'cx>(&'a mut oxide_core::NativeCx<'cx>);
+
+/// The answer of a quick function.
+pub struct Replied(Value);
+
+impl Reply<'_, '_> {
+    pub fn null(self) -> Replied {
+        Replied(Value::NULL)
+    }
+
+    pub fn bool(self, value: bool) -> Replied {
+        Replied(Value::bool(value))
+    }
+
+    pub fn int(self, value: i32) -> Replied {
+        Replied(Value::int32(value))
+    }
+
+    /// `object`, if this context has seen it.
+    pub fn object(self, object: &JsObject) -> Option<Replied> {
+        object.value_in(self.0.heap()).map(Replied)
+    }
+
+    pub fn text(self, text: &str) -> Option<Replied> {
+        self.0.new_string(text).ok().map(Replied)
+    }
 }
 
 /// A Rust function JavaScript can call.
@@ -116,6 +163,19 @@ impl NativeFunction {
         NativeFunction(Inner::Captures(call, captures))
     }
 
+    /// The function, asking `quick` first when it is called on a host object.
+    /// `quick` sees neither arguments nor a context: it is for getters that
+    /// mostly answer with something that is there. It runs no script, and
+    /// where it answers, it answers as the function does. The function must
+    /// not have captures.
+    pub fn with_quick<F>(self, quick: F) -> Self
+    where
+        F: Fn(&This, Reply<'_, '_>) -> Option<Replied> + Copy + 'static,
+    {
+        debug_assert!(!matches!(self.0, Inner::Captures(..)));
+        NativeFunction(Inner::Quick(Rc::new(quick), Rc::new(self)))
+    }
+
     pub fn call(
         &self,
         this: &JsValue,
@@ -123,6 +183,7 @@ impl NativeFunction {
         context: &mut Context<'_>,
     ) -> JsResult<JsValue> {
         match &self.0 {
+            Inner::Quick(_, function) => function.call(this, args, context),
             Inner::Pointer(function) => function(this, args, context),
             Inner::Closure(function) => function(this, args, context),
             Inner::Captures(function, captures) => {
@@ -218,6 +279,22 @@ impl Context<'_> {
                 let function = Rc::clone(function);
                 let body: Rc<HostFn> =
                     Rc::new(move |cx, site| enter(&state, cx, site, |t, a, c| function(t, a, c)));
+                self.cx()
+                    .new_host_function(&name, length, constructor, &[], body)
+            }
+            Inner::Quick(quick, function) => {
+                let (quick, function) = (Rc::clone(quick), Rc::clone(function));
+                let body: Rc<HostFn> = Rc::new(move |cx, site| {
+                    if !site.is_construct()
+                        && let Some(object) = site.this(cx).as_object()
+                        && let Some(data) = cx.host_data(object)
+                        && !cx.heap().has_news()
+                        && let Some(replied) = quick(&This(data), Reply(cx))
+                    {
+                        return Ok(replied.0);
+                    }
+                    enter(&state, cx, site, |t, a, c| function.call(t, a, c))
+                });
                 self.cx()
                     .new_host_function(&name, length, constructor, &[], body)
             }

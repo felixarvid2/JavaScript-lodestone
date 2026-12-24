@@ -165,6 +165,10 @@ fn every_opcode_round_trips_through_the_disassembler() {
                 builder.abc(op, 5, 1, 2);
                 "t0, p0, p1".into()
             }
+            Format::ABCD => {
+                builder.raw(Insn::new(op, 5, 1, 2, 3));
+                "t0, p0; p1, l0".into()
+            }
             Format::AInt => {
                 builder.a_int(op, 3, -5);
                 "l0, -5".into()

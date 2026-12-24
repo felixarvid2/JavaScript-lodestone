@@ -205,7 +205,7 @@ pub struct Heap {
     /// No object used as a prototype has an index property or is exotic: a
     /// write into an element hole cannot meet an inherited setter or read-only
     /// index, so the loop's dense write may fill it. Cleared for good the first
-    /// time that stops holding.
+    /// time that stops holding; then [`Heap::holes_plain`] asks each chain.
     pub(crate) holes_writable: bool,
     /// The shapes every realm compares its regular expressions and their
     /// prototype with, marked as roots: a freed shape's number would be
@@ -511,6 +511,7 @@ impl Heap {
             }
             ObjectKind::Function => panic!("function objects are created by alloc_function"),
             ObjectKind::Free => panic!("ObjectKind::Free is the poison value"),
+            ObjectKind::Cell => panic!("cells are created by alloc_cell"),
             _ => panic!("{kind:?} objects are created by alloc_internal"),
         }
     }
@@ -832,6 +833,19 @@ impl Heap {
         }
     }
 
+    /// The elements of an array that stores every index below its length
+    /// (a hole among them is `Value::EMPTY`), for a bulk read; `None` for any
+    /// other object.
+    pub(crate) fn dense_elements(&self, array: ObjectId) -> Option<&[Value]> {
+        let header = self.objects.get(array.0);
+        if header.kind != ObjectKind::Array {
+            return None;
+        }
+        self.values
+            .slice(header.elements())
+            .get(..header.payload as usize)
+    }
+
     /// Stores an element, growing the dense range; indices skipped over become
     /// holes. An array's length follows. There is no sparse fallback here: the
     /// heap cap bounds a far index, and an object goes sparse only through
@@ -975,10 +989,33 @@ impl Heap {
         }
     }
 
-    /// Whether a write into an element hole may skip the prototype chain.
+    /// Whether an element hole of `object` may be read as `undefined` and
+    /// written without its prototype chain: nothing in the chain answers for
+    /// an index.
     #[inline]
-    pub fn holes_writable(&self) -> bool {
-        self.holes_writable
+    pub fn holes_plain(&self, object: ObjectId) -> bool {
+        self.holes_writable || self.chain_without_indices(object)
+    }
+
+    /// Some prototype in this heap has indices (an embedder's window has one
+    /// for its frames, a page may make its own); this chain seldom has.
+    #[inline(never)]
+    fn chain_without_indices(&self, object: ObjectId) -> bool {
+        let mut next = self.prototype_of(object);
+        while let Some(prototype) = next {
+            let header = self.objects.get(prototype.0);
+            // An object that is not sparse has every index in its element
+            // range; of the others only their names could tell.
+            if !header.kind.has_elements()
+                || header.kind == ObjectKind::Arguments
+                || header.has(flags::SPARSE)
+                || header.elements().len != 0
+            {
+                return false;
+            }
+            next = self.prototype_of(prototype);
+        }
+        true
     }
 
     pub fn push_element(&mut self, array: ObjectId, value: Value) -> Result<(), HeapError> {
@@ -1013,6 +1050,32 @@ impl Heap {
         let object =
             self.alloc_object_with(ObjectKind::Scope, None, slots, 0, payload, Need::default())?;
         Ok(ScopeId(object.0))
+    }
+
+    /// A cell holding `value`: a variable that closures share.
+    pub fn alloc_cell(&mut self, value: Value) -> Result<ScopeId, HeapError> {
+        let need = Need {
+            objects: 1,
+            shapes: 1,
+            ..Need::default()
+        };
+        self.safepoint(&need, &[value])?;
+        let kind = ObjectKind::Cell;
+        let shape = self.root_shape(None, kind, &need);
+        let (none, flags) = (Range::EMPTY, flags::EXTENSIBLE);
+        let mut header = ObjectHeader::new(kind, shape, none, none, NONE, flags);
+        header.set_cell_value(value);
+        Ok(ScopeId(self.objects.alloc(header, &mut self.gc.room)))
+    }
+
+    #[inline]
+    pub fn cell_get(&self, cell: ScopeId) -> Value {
+        self.objects.get(cell.0).cell_value()
+    }
+
+    #[inline]
+    pub fn cell_set(&mut self, cell: ScopeId, value: Value) {
+        self.objects.get_mut(cell.0).set_cell_value(value);
     }
 
     pub fn scope_parent(&self, scope: ScopeId) -> Option<ScopeId> {
@@ -1077,6 +1140,7 @@ impl Heap {
         let object = result?;
         let record = FunctionRecord {
             scope: scope.map_or(NONE, |scope| scope.0),
+            captures: scope.map_or(NONE, |scope| self.scope_start(scope)),
             bytecode: NONE,
             native: NONE,
             home_object: NONE,
@@ -1094,13 +1158,22 @@ impl Heap {
         self.payloads.functions.get_mut(header.payload)
     }
 
+    /// Where the slots of `scope` start in the value heap. A scope is made
+    /// with all of them, so they stay there.
+    fn scope_start(&self, scope: ScopeId) -> u32 {
+        self.objects.get(scope.0).slots_start
+    }
+
     /// Sets the captures of a function made without them (a module's root,
     /// whose environment is made after it is compiled).
     pub(crate) fn set_function_scope(&mut self, function: ObjectId, scope: ScopeId) {
         let header = self.objects.get(function.0);
         debug_assert_eq!(header.kind, ObjectKind::Function);
         let payload = header.payload;
-        self.payloads.functions.get_mut(payload).scope = scope.0;
+        let captures = self.scope_start(scope);
+        let record = self.payloads.functions.get_mut(payload);
+        record.scope = scope.0;
+        record.captures = captures;
     }
 
     pub fn function_scope(&self, function: ObjectId) -> Option<ScopeId> {
@@ -1240,6 +1313,7 @@ impl Heap {
         debug_assert!(self.payloads.bytecode.is_live(bytecode.0));
         let record = FunctionRecord {
             scope: scope.map_or(NONE, |scope| scope.0),
+            captures: scope.map_or(NONE, |scope| self.scope_start(scope)),
             bytecode: bytecode.0,
             native: NONE,
             home_object: NONE,

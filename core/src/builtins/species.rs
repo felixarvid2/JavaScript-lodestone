@@ -8,58 +8,27 @@
 use super::Native;
 use crate::heap::object::ObjectKind;
 use crate::runtime::{Intrinsic, Names, WellKnown};
-use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, Value};
 use crate::vm::object::{self as internal};
-use crate::vm::{Cx, Throw, error, number};
+use crate::vm::{Cx, Throw, error, number, property};
 
 /// Whether reading `object.constructor[@@species]` is unobservable and gives
-/// `constructor`: `object` inherits directly from `prototype` and has no own
-/// `constructor`, `prototype.constructor` is still `constructor`, and the
-/// `@@species` found on `constructor` is the intrinsic getter of `holder`
-/// (`constructor` itself, or `%TypedArray%` above a concrete typed array
-/// constructor).
-pub(super) fn is_pristine(
-    cx: &Cx<'_>,
-    object: ObjectId,
-    prototype: Intrinsic,
-    constructor: Intrinsic,
-    holder: Intrinsic,
-) -> bool {
-    let heap = &*cx.heap;
-    let prototype = cx.realm.intrinsic(prototype);
+/// `constructor`: `object.constructor` is a data property that holds it, and
+/// the `@@species` found on it is an intrinsic getter, which answers with its
+/// receiver. `object` must be rooted.
+fn is_pristine(cx: &mut Cx<'_>, object: ObjectId, constructor: Intrinsic) -> bool {
     let constructor = cx.realm.intrinsic(constructor);
-    let holder = cx.realm.intrinsic(holder);
     let key = Names::key(cx.realm.names.constructor);
-    if heap.object_kind(object) == ObjectKind::Proxy
-        || heap.prototype_of(object) != Some(prototype)
-        || heap.lookup_own(object, key).is_some()
-    {
+    if property::known_data(cx, object, key) != Some(Value::object(constructor)) {
         return false;
-    }
-    match heap.lookup_own(prototype, key) {
-        Some((slot, flags))
-            if !flags.has(PropertyFlags::ACCESSOR)
-                && heap.get_slot(prototype, slot) == Value::object(constructor) => {}
-        _ => return false,
     }
     let species = WellKnown::key(cx.realm.symbols.species);
-    if constructor != holder
-        && (heap.lookup_own(constructor, species).is_some()
-            || heap.prototype_of(constructor) != Some(holder))
-    {
-        return false;
-    }
-    match heap.lookup_own(holder, species) {
-        Some((slot, flags)) if flags.has(PropertyFlags::ACCESSOR) => heap
-            .get_slot(holder, slot)
-            .as_object()
-            .is_some_and(|getter| {
-                heap.object_kind(getter) == ObjectKind::Function
-                    && heap.function_record(getter).native == Native::SpeciesGetter.index()
-            }),
-        _ => false,
-    }
+    property::known_getter(cx, constructor, species)
+        .and_then(Value::as_object)
+        .is_some_and(|getter| {
+            cx.heap.object_kind(getter) == ObjectKind::Function
+                && cx.heap.function_record(getter).native == Native::SpeciesGetter.index()
+        })
 }
 
 /// `SpeciesConstructor(O, defaultConstructor)`, rooted. An `object` that
@@ -67,16 +36,14 @@ pub(super) fn is_pristine(
 pub(super) fn constructor(
     cx: &mut Cx<'_>,
     object: ObjectId,
-    prototype: Intrinsic,
     default: Intrinsic,
-    holder: Intrinsic,
 ) -> Result<Value, Throw> {
     let intrinsic = Value::object(cx.realm.intrinsic(default));
-    if is_pristine(cx, object, prototype, default, holder) {
+    if is_pristine(cx, object, default) {
         return Ok(intrinsic);
     }
     let key = Names::key(cx.realm.names.constructor);
-    let constructor = internal::get_property(cx, object, key)?;
+    let constructor = property::get_known(cx, Value::object(object), key)?;
     if constructor.is_undefined() {
         return Ok(intrinsic);
     }
@@ -85,7 +52,7 @@ pub(super) fn constructor(
     };
     cx.heap.roots().push(Value::object(constructor));
     let key = WellKnown::key(cx.realm.symbols.species);
-    let species = internal::get_property(cx, constructor, key)?;
+    let species = property::get_known(cx, Value::object(constructor), key)?;
     if species.is_undefined() || species.is_null() {
         return Ok(intrinsic);
     }
@@ -106,16 +73,14 @@ pub(super) fn array_create(
     length: u64,
 ) -> Result<Option<ObjectId>, Throw> {
     let array = Intrinsic::Array;
-    if cx.heap.object_kind(original) == ObjectKind::Array
-        && is_pristine(cx, original, Intrinsic::ArrayPrototype, array, array)
-    {
+    if cx.heap.object_kind(original) == ObjectKind::Array && is_pristine(cx, original, array) {
         return Ok(None);
     }
     if !internal::is_array(cx, Value::object(original))? {
         return Ok(None);
     }
     let key = Names::key(cx.realm.names.constructor);
-    let mut constructor = internal::get_property(cx, original, key)?;
+    let mut constructor = property::get_known(cx, Value::object(original), key)?;
     // Step 4: another realm's `%Array%` counts as none.
     if let Some(object) = constructor.as_object()
         && internal::is_constructor(cx, constructor)
@@ -128,7 +93,7 @@ pub(super) fn array_create(
     if let Some(object) = constructor.as_object() {
         cx.heap.roots().push(constructor);
         let key = WellKnown::key(cx.realm.symbols.species);
-        constructor = internal::get_property(cx, object, key)?;
+        constructor = property::get_known(cx, Value::object(object), key)?;
         if constructor.is_null() {
             constructor = Value::UNDEFINED;
         }

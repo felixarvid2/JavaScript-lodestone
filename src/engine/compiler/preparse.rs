@@ -1294,6 +1294,10 @@ impl<'s> Preparser<'s, '_> {
         name: Option<u32>,
         in_allowed: bool,
     ) -> Walk<Kind> {
+        // An error the parser reports.
+        if asynchronous && name.is_some_and(|name| self.text(name) == "await") {
+            return Err(GiveUp);
+        }
         let at = u32::try_from(at).map_err(|_| GiveUp)?;
         self.lists.open.push(at);
         let outer = self.function;

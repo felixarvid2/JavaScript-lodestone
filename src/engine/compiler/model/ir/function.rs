@@ -15,6 +15,7 @@ use crate::engine::code::function::metadata::FunctionKind as BytecodeFunctionKin
 use crate::engine::code::function::metadata::ParameterDefaultSource;
 use crate::engine::compiler::EVAL_RET_LOCAL_NAME;
 use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+use crate::engine::compiler::buffers;
 use crate::engine::compiler::lazy;
 use crate::engine::compiler::lexer::Span;
 use crate::engine::compiler::model::bindings::BindingId;
@@ -103,6 +104,9 @@ impl ExternalIndex {
 pub(in crate::engine::compiler) struct FunctionIr {
     /// Set for the stub of a function that is not compiled yet.
     pub(in crate::engine::compiler) lazy: Option<Box<lazy::LazyStub>>,
+    /// Whether the lists of operations and spans are kept for the next
+    /// function ([`buffers`]).
+    buffered: bool,
     /// Completed body boundary, retained for suspension metadata validation.
     pub(in crate::engine::compiler) body_parsed: bool,
     /// Where the assignment targets start whose Reference is resolved before
@@ -227,8 +231,9 @@ pub(in crate::engine::compiler) struct FunctionIr {
     /// (ECMA-262 FunctionDeclarationInstantiation). Known once the body is parsed.
     pub(in crate::engine::compiler) shared_parameter_locals: Vec<u16>,
     /// For the other named arguments, the local that the initializers used and the argument
-    /// that starts with its value.
-    pub(in crate::engine::compiler) parameter_var_copies: Vec<(u16, u16)>,
+    /// that starts with its value; the same for an `arguments` the initializers had apart
+    /// from the body's, whose variable is a local.
+    pub(in crate::engine::compiler) parameter_var_copies: Vec<(u16, BindingStorage)>,
     /// Top-level formal initializers in source order. Pattern-leaf defaults
     /// create the argument scope but do not cut Function.length, so they are
     /// intentionally absent from this list.
@@ -475,6 +480,7 @@ impl FunctionIr {
         }
         let mut function = Self {
             lazy: None,
+            buffered: false,
             body_parsed: false,
             parent,
             kind,
@@ -655,6 +661,7 @@ impl FunctionIr {
             is_scoped_generator: false,
             is_catch_parameter: false,
             is_redeclared: false,
+            behind_eval_vars: false,
             declaration_span,
         });
         self.scopes[storage_scope.index()].bindings.push(binding);
@@ -815,6 +822,16 @@ impl FunctionIr {
 const INITIAL_OPS: usize = 16;
 
 impl FunctionIr {
+    /// Moves the operations to the buffers that the last function left. It
+    /// is for a function that is compiled alone.
+    pub(in crate::engine::compiler) fn use_buffers(&mut self) {
+        let (mut ops, mut spans) = buffers::take();
+        ops.append(&mut self.ops);
+        spans.append(&mut self.operands.spans);
+        (self.ops, self.operands.spans) = (ops, spans);
+        self.buffered = true;
+    }
+
     /// Drop the spare capacity of the tables parsing grew. The tree keeps
     /// every function's IR until lowering, so growth slack would otherwise
     /// stay resident for the whole compilation.
@@ -826,8 +843,10 @@ impl FunctionIr {
                 table.shrink_to_fit();
             }
         }
-        release(&mut self.ops);
-        release(&mut self.operands.spans);
+        if !self.buffered {
+            release(&mut self.ops);
+            release(&mut self.operands.spans);
+        }
         release(&mut self.constants);
         release(&mut self.bindings);
         release(&mut self.scopes);

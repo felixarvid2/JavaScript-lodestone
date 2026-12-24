@@ -29,54 +29,86 @@ pub(crate) enum Iter {
 
 /// Whether `value` iterates as an unmodified array: an `Array` whose
 /// `@@iterator` and `%ArrayIteratorPrototype%.next` are the intrinsic ones.
-pub(crate) fn is_pristine_array(cx: &Cx<'_>, value: Value) -> bool {
+pub(crate) fn is_pristine_array(cx: &mut Cx<'_>, value: Value) -> bool {
     let Some(array) = value.as_object() else {
         return false;
     };
-    if cx.heap.object_kind(array) != ObjectKind::Array {
-        return false;
-    }
-    let array_prototype = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
-    if cx.heap.prototype_of(array) != Some(array_prototype) {
-        return false;
-    }
-    let iterator = WellKnown::key(cx.realm.symbols.iterator);
-    if cx.heap.lookup_own(array, iterator).is_some() {
-        return false;
-    }
-    array_iteration_pristine(cx)
-}
-
-/// Whether `%Array.prototype%[@@iterator]` is `%Array.prototype.values%`
-/// and `%ArrayIteratorPrototype%.next` the intrinsic `next`: the
-/// conditions under which walking an array by index is unobservable.
-pub(crate) fn array_iteration_pristine(cx: &Cx<'_>) -> bool {
-    let heap = &*cx.heap;
     let values = cx.realm.intrinsic(Intrinsic::ArrayValues);
-    let array_prototype = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
-    if values == cx.realm.intrinsic(Intrinsic::ObjectPrototype) {
+    if cx.heap.object_kind(array) != ObjectKind::Array
         // Array iterators are not installed.
+        || values == cx.realm.intrinsic(Intrinsic::ObjectPrototype)
+    {
         return false;
     }
     let iterator = WellKnown::key(cx.realm.symbols.iterator);
-    match heap.lookup_own(array_prototype, iterator) {
-        Some((slot, flags))
-            if !flags.has(crate::shape::PropertyFlags::ACCESSOR)
-                && heap.get_slot(array_prototype, slot) == Value::object(values) => {}
-        _ => return false,
+    if property::known_data(cx, array, iterator) != Some(Value::object(values)) {
+        return false;
     }
     let iterator_prototype = cx.realm.intrinsic(Intrinsic::ArrayIteratorPrototype);
-    match heap.lookup_own(iterator_prototype, Names::key(cx.realm.names.next)) {
-        Some((slot, flags)) if !flags.has(crate::shape::PropertyFlags::ACCESSOR) => {
-            let next = heap.get_slot(iterator_prototype, slot);
-            next.as_object().is_some_and(|next| {
-                heap.object_kind(next) == ObjectKind::Function
-                    && heap.function_record(next).native
-                        == crate::builtins::Native::ArrayIteratorNext.index()
-            })
-        }
-        _ => false,
+    let next = Names::key(cx.realm.names.next);
+    property::known_data(cx, iterator_prototype, next)
+        .and_then(Value::as_object)
+        .is_some_and(|next| {
+            cx.heap.object_kind(next) == ObjectKind::Function
+                && cx.heap.function_record(next).native
+                    == crate::builtins::Native::ArrayIteratorNext.index()
+        })
+}
+
+/// The `Set` that iterating `value` walks, when nothing can tell it apart
+/// from reading its entries: its `@@iterator` and
+/// `%SetIteratorPrototype%.next` are this realm's intrinsic ones.
+pub(crate) fn pristine_set(cx: &mut Cx<'_>, value: Value) -> Option<ObjectId> {
+    use crate::builtins::Native;
+    use crate::heap::object::InternalTag;
+    let set = value.as_object()?;
+    if cx.heap.object_kind(set) != ObjectKind::Builtin
+        || cx.heap.internal_tag(set) != InternalTag::Set
+    {
+        return None;
     }
+    let iterator = WellKnown::key(cx.realm.symbols.iterator);
+    let prototype = cx.realm.intrinsic(Intrinsic::SetIteratorPrototype);
+    let next = Names::key(cx.realm.names.next);
+    let intrinsic = |cx: &Cx<'_>, function: Option<Value>, native: Native| {
+        function.and_then(Value::as_object).is_some_and(|function| {
+            cx.heap.object_kind(function) == ObjectKind::Function
+                && cx.heap.is_current_native(function, native.index())
+        })
+    };
+    let values = property::known_data(cx, set, iterator);
+    if !intrinsic(cx, values, Native::SetValues) {
+        return None;
+    }
+    let next = property::known_data(cx, prototype, next);
+    intrinsic(cx, next, Native::SetIteratorNext).then_some(set)
+}
+
+/// Appends the entries of a set [`pristine_set`] named to `array` from
+/// `index`, and returns the index past them; `None` if there is no such
+/// index. Both objects are rooted.
+pub(crate) fn append_set(
+    cx: &mut Cx<'_>,
+    set: ObjectId,
+    array: ObjectId,
+    index: u32,
+) -> Result<Option<u32>, Throw> {
+    let length = cx.heap.table(set).len();
+    let Some(end) = u32::try_from(length)
+        .ok()
+        .and_then(|length| index.checked_add(length))
+    else {
+        return Ok(None);
+    };
+    error::tick_n(cx, length)?;
+    cx.heap
+        .reserve_elements(array, end)
+        .map_err(|error| error::heap_error(cx, error))?;
+    cx.heap.copy_set_keys(set, array, index);
+    if cx.heap.array_length(array) < end {
+        cx.heap.set_array_length(array, end);
+    }
+    Ok(Some(end))
 }
 
 /// `GetIterator(value, sync)`.
@@ -101,7 +133,7 @@ pub(crate) fn from_method(cx: &mut Cx<'_>, value: Value, method: Value) -> Resul
         return Err(error::type_error(cx, "not an object"));
     }
     cx.heap.roots().push(iterator);
-    let next = property::get(cx, iterator, Names::key(cx.realm.names.next))?;
+    let next = property::get_known(cx, iterator, Names::key(cx.realm.names.next))?;
     cx.heap.roots().push(next);
     Ok(Iter::Protocol { iterator, next })
 }
@@ -113,7 +145,7 @@ pub(crate) fn direct(cx: &mut Cx<'_>, iterator: Value) -> Result<Iter, Throw> {
         return Err(error::type_error(cx, "not an object"));
     }
     cx.heap.roots().push(iterator);
-    let next = property::get(cx, iterator, Names::key(cx.realm.names.next))?;
+    let next = property::get_known(cx, iterator, Names::key(cx.realm.names.next))?;
     cx.heap.roots().push(next);
     Ok(Iter::Protocol { iterator, next })
 }
@@ -142,7 +174,11 @@ impl Stepped {
 /// Steps an iterator whose `next` is the running realm's intrinsic one
 /// without the result object, which nothing could observe: `value` and
 /// `done` would be its own data properties. `None` for any other iterator.
-fn native_step(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Option<Result<Stepped, Throw>> {
+pub(crate) fn native_step(
+    cx: &mut Cx<'_>,
+    iterator: Value,
+    next: Value,
+) -> Option<Result<Stepped, Throw>> {
     use crate::builtins::{self, Native};
     use crate::heap::object::InternalTag;
     let object = iterator.as_object()?;
@@ -154,6 +190,8 @@ fn native_step(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Option<Result<S
         InternalTag::StringIterator => Native::StringIteratorNext,
         InternalTag::MapIterator => Native::MapIteratorNext,
         InternalTag::SetIterator => Native::SetIteratorNext,
+        InternalTag::IteratorHelper => Native::IteratorHelperNext,
+        InternalTag::RegExpStringIterator => Native::RegExpStringIteratorNext,
         _ => return None,
     };
     if cx.heap.object_kind(next) != ObjectKind::Function
@@ -166,6 +204,18 @@ fn native_step(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Option<Result<S
         InternalTag::Generator => builtins::step_generator(cx, object),
         InternalTag::ArrayIterator => builtins::step_array(cx, object),
         InternalTag::StringIterator => builtins::step_string(cx, object),
+        InternalTag::RegExpStringIterator => builtins::step_regexp_string(cx, object),
+        // A helper steps the iterator under it from here: a long chain is
+        // counted against the native-stack budget, as its calls were.
+        InternalTag::IteratorHelper => {
+            if cx.heap.vm.enter_native() {
+                let stepped = builtins::step_helper(cx, object);
+                cx.heap.vm.leave_native();
+                stepped
+            } else {
+                Err(error::stack_overflow(cx))
+            }
+        }
         _ => builtins::step_collection(cx, object, tag),
     };
     cx.heap.roots().truncate(mark);

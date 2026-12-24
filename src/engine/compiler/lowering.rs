@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::engine::compiler::buffers;
 use crate::engine::compiler::lazy;
 use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
 use crate::engine::compiler::model::ir::function::FunctionIr;
@@ -42,7 +43,7 @@ use crate::engine::code::function::metadata::ParameterEnvironmentLayout;
 use crate::engine::code::function::metadata::ParameterPatternCopy;
 use crate::engine::compiler::flow::lowered_max_stack;
 use crate::engine::compiler::optimize::{
-    apply_quickjs_late_throw_sites, fold_quickjs_constant_branches,
+    apply_quickjs_late_throw_sites, fold_quickjs_constant_branches, thread_conditions,
 };
 use crate::engine::compiler::relocation::relocate_lowered_instruction;
 use crate::engine::value::JsString;
@@ -366,6 +367,7 @@ pub(super) fn lower_subtree(
     let mut functions = tree_functions.into_iter().map(Some).collect::<Vec<_>>();
     let mut lowered = (0..function_count).map(|_| None).collect::<Vec<_>>();
 
+    let mut line_entries = Vec::with_capacity(32);
     for function_id in (top..function_count).rev() {
         let mut function = *functions[function_id]
             .take()
@@ -707,6 +709,7 @@ pub(super) fn lower_subtree(
                     None
                 },
                 &lowered_ops.pc_sites,
+                &mut line_entries,
             )?),
             DebugInfoMode::StripDebug => None,
         };
@@ -1221,8 +1224,10 @@ fn emit_dynamic_identifier_reference(
 /// superinstructions (`code/exec.rs`) select exactly that shape, and those
 /// results are Numbers or Strings rather than shared object owners.
 fn elide_discarded_assignment_ops(operations: &mut [SpannedIrOp]) -> Vec<bool> {
-    let mut elided = vec![false; operations.len()];
-    let mut targets = vec![false; operations.len() + 1];
+    let len = operations.len();
+    // The second half, one longer, tells the targets of jumps.
+    let mut marks = vec![false; 2 * len + 1];
+    let (elided, targets) = marks.split_at_mut(len);
     for operation in operations.iter() {
         if let IrOp::Bytecode(instruction) = &operation.op
             && let Some(target) = super::relocation::instruction_target(instruction)
@@ -1284,13 +1289,14 @@ fn elide_discarded_assignment_ops(operations: &mut [SpannedIrOp]) -> Vec<bool> {
             index += 1;
         }
     }
-    elided
+    marks.truncate(len);
+    marks
 }
 
 fn lower_ops(
     mut operations: Vec<SpannedIrOp>,
     scopes: &[ScopeLifecycle],
-    parameter_var_copies: &[(u16, u16)],
+    parameter_var_copies: &[(u16, BindingStorage)],
     mut operands: crate::engine::compiler::model::ir::operands::IrOperands,
 ) -> Result<LoweredOps, Error> {
     let elided = elide_discarded_assignment_ops(&mut operations);
@@ -1373,7 +1379,7 @@ fn lower_ops(
     let mut code = Vec::with_capacity(code_len);
     let mut pc_sites = Vec::with_capacity(code_len);
     let mut parameter_initialization_end = None;
-    for (operation, elided) in operations.into_iter().zip(elided) {
+    for (operation, elided) in operations.drain(..).zip(elided) {
         if elided {
             continue;
         }
@@ -1431,10 +1437,14 @@ fn lower_ops(
                 }
             }
             IrOp::ParameterVarCopies => {
-                for &(local, argument) in parameter_var_copies {
+                for &(local, target) in parameter_var_copies {
                     code.push(Instruction::GetLocalCheck(local));
                     pc_sites.push(None);
-                    code.push(Instruction::PutArg(argument));
+                    code.push(match target {
+                        BindingStorage::Argument(argument) => Instruction::PutArg(argument),
+                        BindingStorage::Local(body) => Instruction::PutLocal(body),
+                        _ => return Err(Error::internal("a parameter copy left the frame")),
+                    });
                     pc_sites.push(None);
                 }
             }
@@ -1558,6 +1568,8 @@ fn lower_ops(
     }
     apply_quickjs_late_throw_sites(&code, &mut pc_sites)?;
     fold_quickjs_constant_branches(&mut code);
+    thread_conditions(&mut code);
+    buffers::keep(operations, operands.spans);
     Ok(LoweredOps {
         code,
         pc_sites,
@@ -1572,13 +1584,14 @@ fn build_unlinked_debug(
     definition: SourceOffset,
     source_range: Option<Range<SourceOffset>>,
     pc_sites: &[Option<SourceOffset>],
+    entries: &mut Vec<Pc2LineEntry>,
 ) -> Result<UnlinkedFunctionDebug, Error> {
     let carrier = source.carrier();
     let mut previous_site = definition;
     let definition = located
         .locate(definition)
         .map_err(|error| Error::internal(error.to_string()))?;
-    let mut entries = Vec::with_capacity(pc_sites.len());
+    entries.clear();
     let mut previous_position = Some(definition);
     for (pc, site) in pc_sites.iter().copied().enumerate() {
         let Some(site) = site else {
@@ -1622,7 +1635,7 @@ fn build_unlinked_debug(
 
     Ok(UnlinkedFunctionDebug {
         filename,
-        pc2line: Some(Pc2LineTable::new(definition, entries)),
+        pc2line: Some(Pc2LineTable::new(definition, entries.as_slice())),
         source,
     })
 }
@@ -1703,6 +1716,7 @@ mod tests {
                 definition,
                 range,
                 sites,
+                &mut Vec::new(),
             )
         };
         // Raw continuation bytes do not advance columns, so distinct offsets

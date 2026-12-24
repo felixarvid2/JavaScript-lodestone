@@ -27,9 +27,11 @@ use crate::engine::compiler::model::ir::IdentifierAccess;
 use crate::engine::compiler::model::ir::IrOp;
 use crate::engine::compiler::model::ir::function::FunctionIr;
 use crate::engine::compiler::model::ir::function::FunctionKind;
+use crate::engine::compiler::model::scope::ScopeId;
 use crate::engine::compiler::model::scope::ScopeKind;
 use crate::engine::compiler::module;
 use crate::engine::compiler::names::NameId;
+use crate::engine::compiler::parser::context::BlockFunction;
 use crate::engine::compiler::parser::context::Parser;
 use crate::engine::compiler::parser::context::PreparedScopedFunction;
 
@@ -333,16 +335,11 @@ impl<'source> Parser<'source> {
             }
             EvalDeclarationMode::Local => {
                 let function = self.current_ir_mut();
-                let existing = function.scopes[function.ir.var_scope.index()]
-                    .bindings
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|binding| {
-                        let binding = &function.bindings[binding.0];
-                        binding.name == name
-                            && !matches!(binding.storage, BindingStorage::External(_))
-                    });
+                let existing = function.scopes[function.ir.var_scope.index()].binding_named_where(
+                    name,
+                    &function.bindings,
+                    |binding| !matches!(binding.storage, BindingStorage::External(_)),
+                );
                 if existing.is_some() {
                     return Ok(());
                 }
@@ -385,15 +382,11 @@ impl<'source> Parser<'source> {
                 if caller_lexical_conflict && function.eval_redeclaration.is_none() {
                     function.eval_redeclaration = Some(name);
                 }
-                let existing = function.scopes[function.ir.var_scope.index()]
-                    .bindings
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|binding| {
-                        let binding = &function.bindings[binding.0];
-                        binding.name == name && binding.storage == BindingStorage::Global
-                    });
+                let existing = function.scopes[function.ir.var_scope.index()].binding_named_where(
+                    name,
+                    &function.bindings,
+                    |binding| binding.storage == BindingStorage::Global,
+                );
                 if existing.is_none() {
                     function.ir.add_binding(
                         function.ir.var_scope,
@@ -526,10 +519,7 @@ impl<'source> Parser<'source> {
 
         let block_function =
             (is_global || is_eval_body) && self.block_functions.hoisted.contains(&name);
-        if block_function {
-            let text = self.names.name(name).into();
-            self.block_functions.conflicts.insert(text);
-        }
+        self.note_block_function_conflicts(name, scope);
         let function = &mut self.functions[self.current_function];
         if is_eval_body
             && !block_function
@@ -805,15 +795,12 @@ impl<'source> Parser<'source> {
                 if caller_lexical_conflict && function.eval_redeclaration.is_none() {
                     function.eval_redeclaration = Some(name);
                 }
-                let has_global = function.scopes[function.ir.var_scope.index()]
-                    .bindings
-                    .iter()
-                    .copied()
-                    .any(|binding| {
-                        let binding = &function.bindings[binding.0];
-                        binding.name == name && binding.storage == BindingStorage::Global
-                    });
-                if !has_global {
+                let global = function.scopes[function.ir.var_scope.index()].binding_named_where(
+                    name,
+                    &function.bindings,
+                    |binding| binding.storage == BindingStorage::Global,
+                );
+                if global.is_none() {
                     function.ir.add_binding(
                         function.ir.var_scope,
                         function.context.current_scope,
@@ -828,14 +815,8 @@ impl<'source> Parser<'source> {
                 self.register_eval_var_binding(name, declaration_span, conflict_span)?;
                 let function = self.current_ir_mut();
                 let binding = function.scopes[function.ir.var_scope.index()]
-                    .bindings
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|binding| {
-                        let binding = &function.bindings[binding.0];
-                        binding.name == name
-                            && !matches!(binding.storage, BindingStorage::External(_))
+                    .binding_named_where(name, &function.bindings, |binding| {
+                        !matches!(binding.storage, BindingStorage::External(_))
                     })
                     .ok_or_else(|| {
                         Error::internal("eval-local function binding was not registered")
@@ -883,6 +864,7 @@ impl<'source> Parser<'source> {
             ));
         }
         let conflict_span = self.current().span;
+        let known = self.current_ir().bindings.len();
         self.register_var_binding(name, declaration_span, conflict_span)?;
 
         let function = &mut self.functions[self.current_function];
@@ -900,10 +882,12 @@ impl<'source> Parser<'source> {
                 "function declaration did not resolve to an ordinary frame binding",
             ));
         }
-        if let Some(existing) = function
-            .hoisted_functions
-            .iter_mut()
-            .find(|hoist| hoist.binding == binding)
+        // A name that is new here has no function yet.
+        if binding.0 < known
+            && let Some(existing) = function
+                .hoisted_functions
+                .iter_mut()
+                .find(|hoist| hoist.binding == binding)
         {
             existing.constant = parsed.constant;
         } else {
@@ -913,6 +897,28 @@ impl<'source> Parser<'source> {
             });
         }
         Ok(())
+    }
+
+    /// Notes the block functions inside `scope` whose `var` a lexical declaration of `name`
+    /// in `scope` rules out: it comes after them.
+    fn note_block_function_conflicts(&mut self, name: NameId, scope: ScopeId) {
+        let Some(declared) = self.block_functions.declared.get(&name) else {
+            return;
+        };
+        let scopes = &self.functions[self.current_function].ir.scopes;
+        for declaration in declared {
+            if declaration.function != self.current_function {
+                continue;
+            }
+            let mut inner = declaration.scope;
+            while let Some(parent) = scopes.get(inner.index()).and_then(|scope| scope.parent) {
+                if parent == scope {
+                    self.block_functions.conflicts.insert(declaration.offset);
+                    break;
+                }
+                inner = parent;
+            }
+        }
     }
 
     pub(in crate::engine::compiler) fn parse_annex_b_function_declaration(
@@ -1017,15 +1023,21 @@ impl<'source> Parser<'source> {
             ));
         }
 
-        let annex_binding = if prepared.create_annex_binding {
+        if prepared.create_annex_binding {
             if self.current_function == 0 {
                 self.block_functions.hoisted.insert(name);
             }
-            Some(self.ensure_annex_b_binding(name, declaration_span)?)
-        } else {
-            None
-        };
-        if let Some(annex_binding) = annex_binding {
+            let declaration = BlockFunction {
+                function: self.current_function,
+                scope: self.current_ir().context.current_scope,
+                offset: declaration_span.start.byte_offset,
+            };
+            self.block_functions
+                .declared
+                .entry(name)
+                .or_default()
+                .push(declaration);
+            self.ensure_annex_b_binding(name, declaration_span)?;
             // Annex B.3.2.1: at the declaration, the `var` gets what the block's own binding
             // holds by now.
             let (block_scope, root_scope) = {
@@ -1038,12 +1050,12 @@ impl<'source> Parser<'source> {
                 block_scope,
                 IdentifierAccess::Get,
             )?;
-            let access = if annex_binding == IrAnnexBinding::Dynamic {
-                IdentifierAccess::Put
-            } else {
-                IdentifierAccess::AnnexBPut
-            };
-            self.emit_identifier_inherited(name, declaration_span, root_scope, access)?;
+            self.emit_identifier_inherited(
+                name,
+                declaration_span,
+                root_scope,
+                IdentifierAccess::AnnexBPut,
+            )?;
         }
         self.current_ir_mut()
             .scoped_functions
@@ -1077,7 +1089,12 @@ impl<'source> Parser<'source> {
         // Annex B.3.2 applies only to synchronous ordinary
         // FunctionDeclarations. Generator and async declarations remain
         // lexical even in sloppy blocks.
-        let create_annex_binding = !lexical_only && self.scoped_function_is_annex_b_eligible(name);
+        let create_annex_binding = !lexical_only
+            && !self
+                .block_functions
+                .kept
+                .contains(&declaration_span.start.byte_offset)
+            && self.scoped_function_is_annex_b_eligible(name);
         let conflict_span = self.current().span;
         let binding = self.register_scoped_function_binding(
             name,
@@ -1097,12 +1114,6 @@ impl<'source> Parser<'source> {
     ) -> bool {
         let function = self.current_ir();
         if function.strict {
-            return false;
-        }
-        if self.current_function == 0
-            && !self.block_functions.kept.is_empty()
-            && self.block_functions.kept.contains(self.names.name(name))
-        {
             return false;
         }
         if matches!(
@@ -1328,17 +1339,7 @@ impl<'source> Parser<'source> {
             | (FunctionKind::Eval(_), None) => false,
         };
         let scope = &function.scopes[root.index()];
-        let existing = scope
-            .binding_named(name, &function.bindings)
-            .and_then(|last| {
-                if fits(&function.bindings[last.0]) {
-                    return Some(last);
-                }
-                scope.bindings.iter().rev().copied().find(|binding| {
-                    let binding = &function.bindings[binding.0];
-                    binding.name == name && fits(binding)
-                })
-            });
+        let existing = scope.binding_named_where(name, &function.bindings, fits);
         if let Some(binding) = existing {
             if function.bindings[binding.0].kind != BindingKind::Normal {
                 return Err(Error::internal(

@@ -78,7 +78,7 @@ use crate::engine::compiler::names::NameId;
 use crate::engine::compiler::names::NameTable;
 use crate::engine::compiler::parser::builder::FunctionBuilder;
 use crate::source::SourceOffset;
-use oxide_core::FxHashSet;
+use oxide_core::{FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine::compiler) enum StatementCompletion {
@@ -329,20 +329,32 @@ pub(in crate::engine::compiler) struct Parser<'source> {
     /// `Function` constructor, and one that was a stub.
     pub(in crate::engine::compiler) whole_first: bool,
     pub(in crate::engine::compiler) block_functions: BlockFunctions,
+    /// The class being parsed is in a sloppy function.
+    pub(in crate::engine::compiler) class_in_sloppy_code: bool,
 }
 
-/// Functions declared in blocks of a sloppy script or of `eval` code. Annex B
-/// gives each a `var` of its name too, unless that would conflict with a
-/// lexical declaration, which may come later (B.3.3.2, B.3.3.3). A name that
-/// turns out to is noted, and the source is parsed again.
+/// Functions declared in blocks of sloppy code. Annex B gives each a `var` of
+/// its name too, unless that would conflict with a lexical declaration of a
+/// scope around the block, which may come later (B.3.2, B.3.3). A declaration
+/// that turns out to is noted, and the source is parsed again.
 #[derive(Default)]
 pub(in crate::engine::compiler) struct BlockFunctions {
-    /// The names that got a `var`.
+    /// The names that got a `var` in the root function.
     pub(in crate::engine::compiler) hoisted: FxHashSet<NameId>,
-    /// Those of them that a lexical declaration has too.
-    pub(in crate::engine::compiler) conflicts: FxHashSet<String>,
-    /// The names that get none, from the parses before this one.
-    pub(in crate::engine::compiler) kept: FxHashSet<String>,
+    /// The declarations that got a `var`, by name.
+    pub(in crate::engine::compiler) declared: FxHashMap<NameId, Vec<BlockFunction>>,
+    /// Those of them that a lexical declaration has too, by where the name is.
+    pub(in crate::engine::compiler) conflicts: FxHashSet<usize>,
+    /// The declarations that get none, from the parses before this one.
+    pub(in crate::engine::compiler) kept: FxHashSet<usize>,
+}
+
+/// A function declared in the block `scope` of the parser's function `function`.
+#[derive(Clone, Copy)]
+pub(in crate::engine::compiler) struct BlockFunction {
+    pub(in crate::engine::compiler) function: usize,
+    pub(in crate::engine::compiler) scope: ScopeId,
+    pub(in crate::engine::compiler) offset: usize,
 }
 
 #[derive(Clone)]

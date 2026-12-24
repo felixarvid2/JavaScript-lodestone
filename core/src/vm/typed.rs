@@ -352,6 +352,23 @@ pub(crate) fn fast_get(internals: &Arena<Internal>, internal: u32, index: u32) -
     })
 }
 
+/// [`fast_get`] for a native that has the typed array at hand.
+#[inline]
+pub(crate) fn fast_element(heap: &Heap, object: ObjectId, index: usize) -> Option<Value> {
+    let index = u32::try_from(index).ok()?;
+    fast_get(&heap.payloads.internals, heap.header(object).payload, index)
+}
+
+/// [`fast_set`] for a native that has the typed array at hand.
+#[inline]
+pub(crate) fn fast_store(heap: &mut Heap, object: ObjectId, index: usize, value: Value) -> bool {
+    let Ok(index) = u32::try_from(index) else {
+        return false;
+    };
+    let internal = heap.header(object).payload;
+    fast_set(&mut heap.payloads.internals, internal, index, value)
+}
+
 /// The `N` bytes of element `index` of a view with `N`-byte elements.
 #[inline(always)]
 fn element<const N: usize>(bytes: &[u8], view: &View, index: usize) -> Option<[u8; N]> {

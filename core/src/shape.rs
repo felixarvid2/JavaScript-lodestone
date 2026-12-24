@@ -497,11 +497,14 @@ pub struct Shape {
     pub transitions: Transitions,
     /// Key → (slot, flags), built on the first lookup past
     /// [`TABLE_THRESHOLD`] properties.
-    pub table: OnceCell<Box<FxHashMap<PropertyKey, (u32, PropertyFlags)>>>,
+    pub table: OnceCell<Box<Table>>,
     /// The prototype's validity cell as last seen, or [`NONE`].
     pub validity: ValidityCellId,
     pub dictionary: Option<Box<Dictionary>>,
 }
+
+/// The properties of a shape by key.
+type Table = FxHashMap<PropertyKey, (u32, PropertyFlags)>;
 
 impl Shape {
     fn root(prototype: Option<ObjectId>, kind: ObjectKind) -> Self {
@@ -679,20 +682,40 @@ impl Heap {
         if room != usize::MAX {
             room = room.saturating_sub(self.shapes.growth_for(remaining, &self.gc.room));
         }
-        let transitions = &mut self.shapes.get_mut(shape.0).transitions;
+        let parent = self.shapes.get_mut(shape.0);
+        let table = parent.table.take();
+        let transitions = &mut parent.transitions;
         let old = transitions.owned_bytes();
         transitions.insert(key, flags, child, room);
         let new = transitions.owned_bytes();
         self.shapes.adjust_extra(old, new);
         self.gc.room.take(new.saturating_sub(old));
+        if let Some(table) = table {
+            self.pass_table(shape, child, table);
+        }
         child
     }
 
+    /// Gives a shape's lookup table to its new `child`, with the child's
+    /// property. An object that is filled one property at a time, each looked
+    /// up first, would otherwise build a table of all of them every time. The
+    /// parent builds its own again if another object needs it. The table
+    /// stays with the parent when it would have to grow.
     #[cold]
-    fn build_table<'a>(
-        &self,
-        shape: &'a Shape,
-    ) -> Option<&'a FxHashMap<PropertyKey, (u32, PropertyFlags)>> {
+    fn pass_table(&mut self, parent: ShapeId, child: ShapeId, mut table: Box<Table>) {
+        let owner = if table.len() < table.capacity() {
+            let shape = self.shapes.get(child.0);
+            table.insert(shape.key, (shape.slot, shape.flags));
+            child
+        } else {
+            parent
+        };
+        let fresh = self.shapes.get(owner.0).table.set(table);
+        debug_assert!(fresh.is_ok(), "one table per shape");
+    }
+
+    #[cold]
+    fn build_table<'a>(&self, shape: &'a Shape) -> Option<&'a Table> {
         let mut current = shape;
         let mut table = FxHashMap::default();
         let room = self.remaining_bytes();
@@ -807,6 +830,74 @@ impl Heap {
             current = shape.parent.map(|parent| self.shapes.get(parent.0));
             Some(shape)
         })
+    }
+
+    /// The enumerable own properties of an ordinary object or an array in the
+    /// order of its keys, when reading them runs no JavaScript: `None` with
+    /// an accessor, an index key outside the elements or another kind of
+    /// object. The values live as long as `object` keeps them.
+    pub(crate) fn data_entries(&self, object: ObjectId) -> Option<Vec<(PropertyKey, Value)>> {
+        let header = self.objects.get(object.0);
+        let mut elements = header.elements();
+        match header.kind {
+            ObjectKind::Ordinary => {}
+            ObjectKind::Array => elements.len = elements.len.min(header.payload),
+            _ => return None,
+        }
+        let shape = self.shapes.get(header.shape.0);
+        let named = shape.dictionary.as_ref().map_or(shape.count, |dictionary| {
+            dictionary.entries().size_hint().0 as u32
+        });
+        let mut entries = Vec::with_capacity((elements.len + named) as usize);
+        for index in 0..elements.len {
+            let value = self.values.get(elements, index);
+            if !value.is_empty() {
+                entries.push((PropertyKey::index(index)?, value));
+            }
+        }
+        let slots = header.slots();
+        let start = entries.len();
+        let mut symbols = false;
+        let mut take = |key: PropertyKey, flags: PropertyFlags, slot| {
+            match key.kind() {
+                KeyKind::Index(_) => return false,
+                KeyKind::String(id) if self.strings.get(id.0).array_index != NONE => return false,
+                KeyKind::String(_) => {}
+                KeyKind::Symbol(id) if self.symbols.get(id.0).private => return true,
+                KeyKind::Symbol(_) => symbols = true,
+            }
+            if flags.has(PropertyFlags::ACCESSOR) {
+                return false;
+            }
+            if flags.has(PropertyFlags::ENUMERABLE) {
+                entries.push((key, self.values.get(slots, slot)));
+            }
+            true
+        };
+        match &shape.dictionary {
+            Some(dictionary) => {
+                if !dictionary
+                    .entries()
+                    .all(|entry| take(entry.key, entry.flags, entry.slot))
+                {
+                    return None;
+                }
+            }
+            None => {
+                if !self
+                    .shape_nodes(shape)
+                    .all(|node| take(node.key, node.flags, node.slot))
+                {
+                    return None;
+                }
+                entries[start..].reverse();
+            }
+        }
+        if symbols {
+            // Symbols follow the strings.
+            entries[start..].sort_by_key(|(key, _)| matches!(key.kind(), KeyKind::Symbol(_)));
+        }
+        Some(entries)
     }
 
     /// Whether `object` has a named own property, or one with an index key
@@ -1595,6 +1686,43 @@ impl Heap {
             let prototype = self.prototype_of(object);
             self.replay_shape(object, prototype, &entries)?;
         }
+        if header.has(flags::USED_AS_PROTOTYPE) {
+            self.invalidate(object);
+        }
+        Ok(true)
+    }
+
+    /// Makes every own property non-configurable, and every data property
+    /// non-writable when `frozen`, replaying the shape once instead of once
+    /// for each property. False for a dictionary or with a property yet to
+    /// be made: the caller reflags them one by one.
+    pub(crate) fn restrict_properties(
+        &mut self,
+        object: ObjectId,
+        frozen: bool,
+    ) -> Result<bool, HeapError> {
+        let header = *self.objects.get(object.0);
+        if header.has(flags::DICTIONARY) {
+            return Ok(false);
+        }
+        let mut entries = self.shape_entries(header.shape);
+        let mut changed = false;
+        for (_, flags, _) in &mut entries {
+            if flags.has(PropertyFlags::AUTOINIT) {
+                return Ok(false);
+            }
+            let mut kept = flags.0 & !PropertyFlags::CONFIGURABLE;
+            if frozen && !flags.has(PropertyFlags::ACCESSOR) {
+                kept &= !PropertyFlags::WRITABLE;
+            }
+            changed |= kept != flags.0;
+            flags.0 = kept;
+        }
+        if !changed {
+            return Ok(true);
+        }
+        let prototype = self.prototype_of(object);
+        self.replay_shape(object, prototype, &entries)?;
         if header.has(flags::USED_AS_PROTOTYPE) {
             self.invalidate(object);
         }

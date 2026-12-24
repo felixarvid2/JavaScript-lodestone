@@ -37,6 +37,8 @@ const MAX_ENTRIES: usize = 8 * 1024;
 /// Compact the invalidated prefix once it is at least this large and no
 /// smaller than the live region, keeping `invalidate_before` amortized O(1).
 const COMPACT_MIN_PREFIX: usize = 64;
+/// The room for entries that the next parser of the thread may take over.
+const KEPT_ENTRIES: usize = 512;
 const MAX_PARENTHESIS_SUMMARIES: usize = 1024;
 
 #[derive(Default)]
@@ -120,6 +122,23 @@ struct LookaheadEntry<'source> {
     token: Token<'source>,
 }
 
+thread_local! {
+    /// The buffer of the last parser of this thread, empty.
+    static ENTRIES: Cell<Vec<LookaheadEntry<'static>>> = const { Cell::new(Vec::new()) };
+}
+
+impl Drop for LookaheadCache<'_> {
+    fn drop(&mut self) {
+        let mut entries = std::mem::take(&mut self.entries);
+        if entries.capacity() <= KEPT_ENTRIES {
+            entries.clear();
+            // Collecting in place keeps the allocation.
+            let entries = entries.into_iter().map(|_| unreachable!("it is empty"));
+            ENTRIES.set(entries.collect());
+        }
+    }
+}
+
 impl<'source> LookaheadCache<'source> {
     fn active(&self) -> &[LookaheadEntry<'source>] {
         &self.entries[self.base..]
@@ -181,6 +200,9 @@ impl<'source> LookaheadCache<'source> {
             .last()
             .is_none_or(|entry| (entry.start, entry.goal, entry.context) < key)
         {
+            if self.entries.capacity() == 0 {
+                self.entries = ENTRIES.take();
+            }
             // Sequential probes append. Vec::insert still shifts its suffix
             // even for an append, so keep that operation off this hot path.
             self.entries.push(entry);

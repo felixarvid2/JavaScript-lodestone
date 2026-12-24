@@ -10,12 +10,12 @@ use boa_engine::context::ContextBuilder;
 use boa_engine::module::{Module, ModuleLoaded, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::builtins::JsPromise;
 use boa_engine::object::{ConstructorBuilder, JsObject, ObjectInitializer};
-use boa_engine::property::{Attribute, PropertyDescriptor};
+use boa_engine::property::{Attribute, PropertyDescriptor, PropertyKey};
 use boa_engine::{
-    Context, JsData, JsNativeError, JsNativeErrorKind, JsResult, JsValue, NativeFunction, Source,
-    js_string,
+    Context, JsData, JsNativeError, JsNativeErrorKind, JsResult, JsString, JsValue, NativeFunction,
+    Source, js_string,
 };
-use boa_gc::{Finalize, Trace};
+use boa_gc::{Finalize, Gc, Trace, Tracer, WeakGc};
 
 fn eval(context: &mut Context<'_>, source: &str) -> JsValue {
     context
@@ -178,6 +178,83 @@ fn traced_host_data_lives_as_long_as_its_object() {
     context.collect_garbage();
     context.collect_garbage();
     assert!(dropped.get());
+}
+
+/// A tree with objects that stand for its nodes, made on demand: it leads to
+/// those that script changed, and owns none.
+#[derive(Default)]
+struct Tree(RefCell<Vec<WeakGc<Leaf>>>);
+
+#[derive(Trace, Finalize)]
+struct Leaf(RefCell<Option<JsObject>>);
+
+#[derive(Trace, Finalize, JsData)]
+struct LeafData(Gc<Leaf>);
+
+impl Finalize for Tree {}
+impl JsData for Tree {}
+impl Trace for Tree {
+    fn trace(&self, tracer: &mut Tracer<'_, '_>) {
+        if tracer.marking().is_none() {
+            return;
+        }
+        for leaf in self.0.borrow().iter().filter_map(WeakGc::upgrade) {
+            if let Some(object) = &*leaf.0.borrow()
+                && object.is_changed(tracer)
+            {
+                object.reach(tracer);
+            }
+        }
+    }
+
+    fn run_finalizer(&self) {}
+}
+
+#[test]
+fn a_tree_keeps_the_objects_script_has_changed() {
+    let mut context = Context::default();
+    let tree = Tree::default();
+    for name in [
+        "plain", "written", "key", "bent", "sealed", "hidden", "read",
+    ] {
+        let leaf = Gc::new(Leaf(RefCell::new(None)));
+        let object = JsObject::from_proto_and_data(None, LeafData(leaf.clone()));
+        *leaf.0.borrow_mut() = Some(object.clone());
+        tree.0.borrow_mut().push(WeakGc::new(&leaf));
+        context
+            .register_global_property(JsString::from(name), object, Attribute::all())
+            .unwrap();
+    }
+    let tree = JsObject::from_proto_and_data(None, tree);
+    context
+        .register_global_property(js_string!("tree"), tree.clone(), Attribute::all())
+        .unwrap();
+    eval(
+        &mut context,
+        "const map = new WeakMap;
+         written.x = {}; map.set(key, 1); Object.setPrototypeOf(bent, {}); map.has(read);
+         Object.preventExtensions(sealed);
+         class Bare { constructor(o) { return o } }
+         class Hidden extends Bare { #x = 1 }
+         new Hidden(hidden); read.x;
+         plain = written = key = bent = sealed = hidden = read = null",
+    );
+    let alive = |tree: &JsObject| -> Vec<bool> {
+        let tree = tree.downcast_ref::<Tree>().unwrap();
+        let leaves = tree.0.borrow();
+        leaves.iter().map(WeakGc::is_upgradable).collect()
+    };
+    context.collect_garbage();
+    context.collect_garbage();
+    let kept = [false, true, true, true, true, true, false];
+    assert_eq!(alive(&tree), kept);
+    // They go with the tree.
+    let leaves = tree.downcast_ref::<Tree>().unwrap().0.borrow().clone();
+    drop(tree);
+    eval(&mut context, "tree = null");
+    context.collect_garbage();
+    context.collect_garbage();
+    assert!(leaves.iter().all(|leaf| !leaf.is_upgradable()));
 }
 
 #[test]
@@ -737,4 +814,131 @@ fn text_becomes_the_same_units_however_wide_it_is() {
         assert_eq!(made.iter().collect::<Vec<_>>(), units, "{text}");
         assert_eq!(made.to_std_string().unwrap(), text);
     }
+}
+
+/// A list whose elements are its indices, doubled.
+#[derive(JsData, Trace, Finalize)]
+struct Doubled(u32);
+
+struct DoubledTraps;
+
+impl boa_engine::traps::HostTraps for DoubledTraps {
+    fn get(
+        &self,
+        target: &boa_engine::traps::Target,
+        key: &PropertyKey,
+        _: &mut Context,
+    ) -> JsResult<boa_engine::traps::Answer> {
+        use boa_engine::traps::Answer;
+        let list = target.downcast_ref::<Doubled>().expect("the list");
+        Ok(match key {
+            PropertyKey::Index(i) if i.get() < list.0 => Answer::Value((i.get() * 2).into()),
+            PropertyKey::Index(_) => Answer::Value(JsValue::undefined()),
+            PropertyKey::String(name) if *name == js_string!("trapped") => Answer::Trap,
+            PropertyKey::String(name) if *name == js_string!("broken") => {
+                return Err(JsNativeError::range().with_message("broken").into());
+            }
+            _ => Answer::Target,
+        })
+    }
+
+    fn set(
+        &self,
+        _: &boa_engine::traps::Target,
+        key: &PropertyKey,
+        _: &JsValue,
+        _: &mut Context,
+    ) -> JsResult<Option<bool>> {
+        Ok(matches!(key, PropertyKey::Index(_)).then_some(false))
+    }
+}
+
+#[test]
+fn a_host_answers_for_its_proxies_before_their_traps() {
+    let mut context = Context::default();
+    let context = &mut context;
+    let handler = context.host_handler(Rc::new(DoubledTraps)).unwrap();
+    let trap = eval(context, "(t, k, r) => 'trap ' + k");
+    handler
+        .create_data_property_or_throw(js_string!("get"), trap, context)
+        .unwrap();
+    let prototype = eval(context, "globalThis.P = { get me() { return this; } }; P")
+        .as_object()
+        .unwrap();
+    let target = JsObject::from_proto_and_data(prototype, Doubled(3));
+    let proxy = context.host_proxy(&target, &handler).unwrap();
+    let data = context.host_target(&proxy).unwrap();
+    assert_eq!(data.downcast_ref::<Doubled>().unwrap().0, 3);
+    assert!(context.host_target(&target).is_none());
+    let global = context.global_object();
+    global
+        .create_data_property_or_throw(js_string!("list"), proxy, context)
+        .unwrap();
+    let result = text(
+        context,
+        "'use strict';
+         const refused = f => { try { f(); return 'done'; } catch (e) { return e.name; } };
+         const child = Object.create(list);
+         const twice = new Proxy(list, {});
+         const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+         list.own = 7;
+         [list[1], list[3], list.trapped, list.me === list, list.own, refused(() => list.broken),
+          refused(() => { list[0] = 1; }), Reflect.set(list, 0, 1), child[1], child.own,
+          twice.trapped, 1 in list, 'own' in list].join()",
+    );
+    // An object that inherits from the proxy is another receiver: only the handler answers it.
+    assert_eq!(
+        result,
+        "2,,trap trapped,true,7,RangeError,TypeError,false,trap 1,trap own,trap trapped,false,true"
+    );
+    let plain = eval(context, "new Proxy({}, {})").as_object().unwrap();
+    assert!(context.host_target(&plain).is_none());
+}
+
+#[test]
+fn a_quick_getter_answers_or_leaves_it_to_the_function() {
+    let mut context = Context::default();
+    let context = &mut context;
+    let slow = Rc::new(Cell::new(0));
+    context.insert_data(Rc::clone(&slow));
+    let getter = NativeFunction::from_fn_ptr(|this, _, context| {
+        let slow = Rc::clone(context.get_data::<Rc<Cell<i32>>>().unwrap());
+        slow.set(slow.get() + 1);
+        let this = this
+            .object()
+            .and_then(|this| this.downcast_ref::<Doubled>());
+        let this = this.ok_or_else(|| JsNativeError::typ().with_message("not a list"))?;
+        Ok(JsString::from(format!("slow {}", this.0)).into())
+    })
+    .with_quick(|this, reply| {
+        let this = this.downcast_ref::<Doubled>()?;
+        match this.0 {
+            0 => Some(reply.null()),
+            1 => Some(reply.bool(true)),
+            2 => Some(reply.int(-2)),
+            3 => reply.text("tre \u{e5}\u{1f600}"),
+            _ => None,
+        }
+    })
+    .to_js_function(context.realm());
+    let global = context.global_object();
+    global
+        .create_data_property_or_throw(js_string!("get"), getter, context)
+        .unwrap();
+    for i in 0..5 {
+        let object = JsObject::from_proto_and_data(None, Doubled(i));
+        global
+            .create_data_property_or_throw(JsString::from(format!("o{i}")), object, context)
+            .unwrap();
+    }
+    let answers = text(
+        context,
+        "const call = o => { try { return get.call(o) } catch (e) { return e.name } };
+         JSON.stringify([o0, o1, o2, o3, o4, {}, 7].map(call))",
+    );
+    assert_eq!(
+        answers,
+        "[null,true,-2,\"tre \u{e5}\u{1f600}\",\"slow 4\",\"TypeError\",\"TypeError\"]"
+    );
+    assert_eq!(slow.get(), 3);
 }

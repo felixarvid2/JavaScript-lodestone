@@ -115,9 +115,6 @@ impl CallPlan {
                 LoadInt | LoadConst | LoadUndefined | LoadNull | LoadTrue | LoadFalse
             )
         };
-        let returns_undefined = |load: &super::Insn, ret: &super::Insn| {
-            load.op == LoadUndefined && ret.op == Return && load.a == ret.a
-        };
         let delegate = |receiver: &super::Insn,
                         method: &super::Insn,
                         call: &super::Insn,
@@ -144,7 +141,6 @@ impl CallPlan {
                 source_call,
                 read,
                 write,
-                undef,
                 ret,
             ] if target.op == GetField
                 && input(target.b)
@@ -173,7 +169,7 @@ impl CallPlan {
                 && write.op == SetField
                 && write.a == target_call.a
                 && write.b == read.a
-                && returns_undefined(undef, ret) =>
+                && ret.op == ReturnUndefined =>
             {
                 Self::Transfer {
                     base: target.b,
@@ -220,7 +216,6 @@ impl CallPlan {
                 and,
                 zero,
                 test,
-                copy,
                 branch,
                 right,
                 other,
@@ -245,12 +240,9 @@ impl CallPlan {
                 && test.a == left.a
                 && test.b == and.a
                 && test.c == zero.a
-                && copy.op == Mov
-                && copy.b == test.a
-                && !input(copy.a)
                 && branch.op == JTrue
-                && branch.a == copy.a
-                && branch.imm == 10
+                && branch.a == test.a
+                && branch.imm == 9
                 && right.op == GetField
                 && right.b == left.b
                 && !input(right.a)
@@ -277,7 +269,7 @@ impl CallPlan {
                     op: compare.op,
                 }
             }
-            [read, global, op, write, undef, ret]
+            [read, global, op, write, ret]
                 if read.op == GetField
                     && input(read.b)
                     && !input(read.a)
@@ -291,7 +283,7 @@ impl CallPlan {
                     && write.op == SetField
                     && write.a == read.b
                     && write.b == op.a
-                    && returns_undefined(undef, ret) =>
+                    && ret.op == ReturnUndefined =>
             {
                 Self::Update {
                     base: read.b,
@@ -301,7 +293,7 @@ impl CallPlan {
                     write: write.c,
                 }
             }
-            [left, global, right, branch, yes, jump, no, ret]
+            [left, global, right, branch, yes, early, no, ret]
                 if left.op == GetField
                     && input(left.b)
                     && !input(left.a)
@@ -334,10 +326,9 @@ impl CallPlan {
                     && no.op == GetField
                     && yes.b == left.b
                     && no.b == left.b
-                    && jump.op == Jmp
-                    && jump.imm == 7
+                    && early.op == Return
+                    && early.a == yes.a
                     && ret.op == Return
-                    && ret.a == yes.a
                     && ret.a == no.a =>
             {
                 Self::Select {
@@ -351,6 +342,10 @@ impl CallPlan {
                 }
             }
             [ret] if ret.op == Return && input(ret.a) => Self::Register(ret.a),
+            [ret] if ret.op == ReturnUndefined => Self::Constant {
+                op: LoadUndefined,
+                imm: 0,
+            },
             [load, ret] if ret.op == Return && ret.a == load.a => match load.op {
                 LoadInt | LoadConst | LoadUndefined | LoadNull | LoadTrue | LoadFalse => {
                     Self::Constant {
@@ -364,11 +359,11 @@ impl CallPlan {
                 },
                 _ => Self::None,
             },
-            [first, second, ret]
+            [first, ret]
                 if first.op == SetField
                     && input(first.a)
                     && input(first.b)
-                    && returns_undefined(second, ret) =>
+                    && ret.op == ReturnUndefined =>
             {
                 Self::Store {
                     base: first.a,
@@ -376,13 +371,13 @@ impl CallPlan {
                     site: first.c,
                 }
             }
-            [load, write, undef, ret]
+            [load, write, ret]
                 if constant(load.op)
                     && write.op == SetField
                     && input(write.a)
                     && write.b == load.a
                     && write.a != load.a
-                    && returns_undefined(undef, ret) =>
+                    && ret.op == ReturnUndefined =>
             {
                 Self::StoreConstant {
                     base: write.a,
@@ -391,7 +386,7 @@ impl CallPlan {
                     imm: load.imm,
                 }
             }
-            [global, read, write, undef, ret]
+            [global, read, write, ret]
                 if matches!(global.op, GetGlobal | GetGlobalOrUndefined)
                     && read.op == GetField
                     && read.b == global.a
@@ -400,7 +395,7 @@ impl CallPlan {
                     && write.b == read.a
                     && write.a != global.a
                     && write.a != read.a
-                    && returns_undefined(undef, ret) =>
+                    && ret.op == ReturnUndefined =>
             {
                 Self::GlobalStore {
                     base: write.a,
@@ -550,8 +545,7 @@ mod tests {
             global,
             Insn::new(Opcode::BitOr, 1, 1, 2, 0),
             Insn::new(Opcode::SetField, 0, 1, 0, 0),
-            Insn::new(Opcode::LoadUndefined, 1, 0, 0, 0),
-            ret,
+            Insn::new(Opcode::ReturnUndefined, 0, 0, 0, 0),
         ];
         assert!(matches!(plan(&update, 0), CallPlan::Update { base: 0, .. }));
         let mut alias = update;
@@ -563,8 +557,7 @@ mod tests {
             Insn::new(Opcode::BitAnd, 1, 1, 2, 0),
             Insn::new(Opcode::LoadInt, 2, 0, 0, 0),
             Insn::new(Opcode::Neq, 1, 1, 2, 0),
-            Insn::new(Opcode::Mov, 2, 1, 0, 0),
-            Insn::new(Opcode::JTrue, 2, 0, 0, 10),
+            Insn::new(Opcode::JTrue, 1, 0, 0, 9),
             get,
             global,
             Insn::new(Opcode::Eq, 1, 1, 2, 0),
@@ -575,10 +568,10 @@ mod tests {
             CallPlan::BitTestOrCompare { base: 0, .. }
         ));
         let mut alias = test;
-        alias[5].a = 0;
+        alias[3].a = 0;
         assert_eq!(plan(&alias, 0), CallPlan::None);
         let mut wrong_target = test;
-        wrong_target[6].imm = 9;
+        wrong_target[5].imm = 8;
         assert_eq!(plan(&wrong_target, 0), CallPlan::None);
     }
 
@@ -618,8 +611,7 @@ mod tests {
             Insn::new(Opcode::CallMethod, 2, 2, 0, 0),
             Insn::new(Opcode::GetField, 2, 2, 0, 0),
             Insn::new(Opcode::SetField, 1, 2, 0, 0),
-            Insn::new(Opcode::LoadUndefined, 1, 0, 0, 0),
-            Insn::new(Opcode::Return, 1, 0, 0, 0),
+            Insn::new(Opcode::ReturnUndefined, 0, 0, 0, 0),
         ];
         assert!(matches!(plan(&code, 0), CallPlan::Transfer { .. }));
         let mut alias = code;

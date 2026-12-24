@@ -55,6 +55,23 @@ pub(crate) fn is_space(unit: u16) -> bool {
     )
 }
 
+/// `StringToNumber` of the usual text, a few digits and nothing else.
+#[inline]
+pub(crate) fn parse_digits(bytes: &[u8]) -> Option<f64> {
+    if !(1..=9).contains(&bytes.len()) {
+        return None;
+    }
+    let mut value = 0;
+    for &byte in bytes {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        value = value * 10 + u32::from(digit);
+    }
+    Some(f64::from(value))
+}
+
 /// `StringToNumber` over UTF-16 code units.
 pub(crate) fn parse(units: &[u16]) -> f64 {
     let start = units.iter().position(|&unit| !is_space(unit));

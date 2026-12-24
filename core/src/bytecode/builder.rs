@@ -185,6 +185,17 @@ impl CodeBuilder {
         &self.code
     }
 
+    /// The [`Opcode::CheckInit`] of `register` that comes next is passed over
+    /// by the read of a capture before it, if that is what set it.
+    pub fn hint_checked_capture(&mut self, register: u8) {
+        if let Some(last) = self.code.last_mut()
+            && last.op == Opcode::LoadCaptured
+            && last.a == register
+        {
+            last.b = 1;
+        }
+    }
+
     /// Keeps both PCs and their source/handler positions. The interpreter
     /// may consume the read only when neither operation can throw or call JS.
     pub fn hint_increment_element(&mut self) {
@@ -205,6 +216,24 @@ impl CodeBuilder {
         for pc in 0..self.code.len() {
             let insn = self.code[pc];
             let op = match insn.op {
+                // A jump to a return returns.
+                Opcode::Jmp
+                    if let Some(&target) = self.code.get(insn.imm as usize)
+                        && matches!(target.op, Opcode::Return | Opcode::ReturnUndefined) =>
+                {
+                    self.code[pc] = target;
+                    continue;
+                }
+                Opcode::Mov
+                    if let Some(next) = self.code.get(pc + 1)
+                        && next.op == Opcode::Mov =>
+                {
+                    let (to, from) = (next.a, next.b);
+                    let both = &mut self.code[pc];
+                    both.c = to;
+                    both.imm = from.into();
+                    Opcode::MovMov
+                }
                 Opcode::Jmp if insn.imm as usize <= pc => Opcode::JmpBack,
                 Opcode::AddI | Opcode::SarI | Opcode::Add | Opcode::LoadInt => {
                     match combined(insn, &self.code[pc + 1..]) {

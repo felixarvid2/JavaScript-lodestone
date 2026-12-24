@@ -48,6 +48,7 @@ use crate::engine::value::{JsString, PrimitiveValue};
 use crate::source::SourceOffset;
 use crate::source::coordinates::LineColumn;
 use crate::source::text::SourceText;
+use oxide_core::FxHashSet;
 
 /// Whether every function that can be lazy is.
 const STRESS: bool = cfg!(feature = "lazy-stress");
@@ -418,7 +419,11 @@ pub(super) fn lazy_function(
 }
 
 /// Parses `lazy`'s function, the second function of its parser.
-fn parse_lazy(lazy: &LazyFunction, thorough: bool) -> Result<Parser<'_>, Error> {
+fn parse_lazy<'a>(
+    lazy: &'a LazyFunction,
+    thorough: bool,
+    kept: &FxHashSet<usize>,
+) -> Result<Parser<'a>, Error> {
     let shared = &lazy.shared;
     // A global keeps its place among the captures under a name no source
     // has.
@@ -445,6 +450,7 @@ fn parse_lazy(lazy: &LazyFunction, thorough: bool) -> Result<Parser<'_>, Error> 
     )?;
     parser.lazy = Some(Arc::clone(shared));
     parser.lookahead.get_mut().thorough = thorough;
+    parser.block_functions.kept = kept.clone();
     parser.whole_first = true;
     parser.functions[0].strict = stub.context.strict;
     match stub.kind {
@@ -503,8 +509,17 @@ pub(crate) fn compile_lazy_function(lazy: &LazyFunction) -> Result<Arc<UnlinkedF
 /// Compiles a stub's function, the only child of its tree's root.
 fn compile(lazy: &LazyFunction) -> Result<UnlinkedFunction, Error> {
     let shared = &lazy.shared;
-    // The first parse can take a pattern for a literal.
-    let parser = parse_lazy(lazy, false).or_else(|_| parse_lazy(lazy, true))?;
+    let mut kept = FxHashSet::default();
+    let parser = loop {
+        // The first parse can take a pattern for a literal.
+        let mut parser =
+            parse_lazy(lazy, false, &kept).or_else(|_| parse_lazy(lazy, true, &kept))?;
+        if parser.block_functions.conflicts.is_empty() {
+            break parser;
+        }
+        // Each round finds declarations no earlier one did.
+        kept.extend(core::mem::take(&mut parser.block_functions.conflicts));
+    };
     let mut tree = parser.into_tree(Some(&shared.source), shared.filename.clone())?;
     let function = &mut tree.functions[1];
     for (index, capture) in lazy.captures.iter().enumerate() {

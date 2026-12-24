@@ -240,3 +240,438 @@ fn array_length_writes() {
         "TypeError|2|TypeError|2|TypeError|RangeError|RangeError|RangeError|RangeError|1|0|1|true",
     );
 }
+
+#[test]
+fn typed_arrays_from_arrays_of_numbers() {
+    check(
+        "var a = [1, 257, -1, 2.7, NaN];
+         [Uint8Array.from(a), new Uint8Array(a), Uint8ClampedArray.from(a),
+          Int16Array.from(a), Float64Array.from(a), Float32Array.from([0.1, -0])]
+           .map(t => t.constructor.name + ':' + t.join()).join(';')",
+        "Uint8Array:1,1,255,2,0;Uint8Array:1,1,255,2,0;Uint8ClampedArray:1,255,0,3,0;\
+         Int16Array:1,257,-1,2,0;Float64Array:1,257,-1,2.7,NaN;\
+         Float32Array:0.10000000149011612,0",
+    );
+    // A hole reads from the prototype, and another value is converted only
+    // after every element has been read.
+    check(
+        "var r = [];
+         Array.prototype[1] = 7;
+         r.push(Uint8Array.from([1, , 3]).join(), new Uint8Array([1, , 3]).join());
+         delete Array.prototype[1];
+         var a = [{ valueOf() { a[1] = 9; return 1; } }, 2];
+         r.push(Uint8Array.from(a).join(), a.join() === '[object Object],9');
+         var b = [1, 2], C = class extends Uint8Array {
+           constructor(n) { super(n); b[0] = 9; }
+         };
+         r.push(C.from(b).join(), C.from(b).constructor === C);
+         try { BigInt64Array.from([1]); } catch (e) { r.push(e.constructor.name); }
+         r.push(Uint8Array.from([1, 2], x => x * 3).join());
+         r.join(';')",
+        "1,7,3;1,7,3;1,2;true;1,2;true;TypeError;3,6",
+    );
+    check(
+        "var proto = Object.getPrototypeOf([].values()), next = proto.next, r = [];
+         proto.next = function () { var s = next.call(this); if (!s.done) s.value++; return s; };
+         r.push(Uint8Array.from([1, 2]).join(), new Uint8Array([1, 2]).join());
+         proto.next = next;
+         var a = [1, 2];
+         a[Symbol.iterator] = function* () { yield 8; };
+         r.push(Uint8Array.from(a).join(), new Uint8Array(a).join());
+         r.join(';')",
+        "2,3;2,3;8;8",
+    );
+}
+
+#[test]
+fn split_into_units_and_replace_one_occurrence() {
+    check(
+        "var s = 'ab\\u00e9\\u20ac\\ud83d\\ude00', p = s.split(''), r = [];
+         r.push(p.length, p.join('|') === 'a|b|\\u00e9|\\u20ac|\\ud83d|\\ude00');
+         r.push(s.split('', 2).join(), s.split('', 0).length, ''.split('').length);
+         p.push('z'); r.push(p.length, 1 in p);
+         r.join()",
+        "6,true,a,b,0,0,7,true",
+    );
+    // A long result is joined from shared parts.
+    check(
+        "var s = 'x'.repeat(3000) + 'mid' + 'y\\u20ac'.repeat(1500), r = [];
+         var a = s.replace('mid', '[$&]');
+         r.push(a.length, a.slice(2998, 3007), a === s.slice(0, 3000) + '[mid]' + s.slice(3003));
+         var b = s.replace('mid', (m, at, whole) => m + at + (whole === s));
+         r.push(b.slice(3000, 3011), s.replace('', '>').slice(0, 3));
+         r.push(s.replace('mid', '').length, s.replace('nothing', 'n') === s);
+         r.push('abc'.replace('b', 'BB'), 'abc'.replace('abc', ''), 'aaa'.replace('a', 'b'));
+         r.join()",
+        "6005,xx[mid]y€,true,mid3000true,>xx,6000,true,aBBc,,baa",
+    );
+}
+
+#[test]
+fn comparator_sorts_are_stable_on_runs() {
+    check(
+        "var by = (a, b) => a.k - b.k, r = [], seed = 1;
+         var random = n => (seed = seed * 48271 % 2147483647) % n;
+         var shapes = [i => i, i => -i, i => i % 7, i => -(i % 9), i => random(5),
+                       i => i < 100 ? i : 200 - i, i => i >> 3, i => -(i >> 3), i => random(1000)];
+         for (var length of [0, 1, 2, 7, 8, 9, 17, 200]) {
+           for (var shape of shapes) {
+             var a = Array.from({length}, (_, i) => ({k: shape(i), at: i}));
+             var s = a.toSorted(by);
+             a.sort(by);
+             var ok = s.every((x, i) => x === a[i]
+               && (!i || a[i - 1].k < x.k || a[i - 1].k === x.k && a[i - 1].at < x.at));
+             if (!ok || a.length !== length) r.push(length + ':' + shape);
+           }
+         }
+         var calls = 0, up = Array.from({length: 100}, (_, i) => i);
+         up.toSorted((a, b) => (calls++, b - a));
+         r.push(calls);
+         var mad = up.slice().sort(() => 1).sort(() => -1).sort(() => random(3) - 1);
+         r.push(mad.toSorted((a, b) => a - b).join() === up.join());
+         try { up.sort(() => { throw 1; }); } catch (e) { r.push(e, up[0], up[99]); }
+         r.join()",
+        "99,true,1,0,99",
+    );
+}
+
+#[test]
+fn spread_and_array_from_of_sets() {
+    check(
+        "var s = new Set([1, 'a', undefined, 4, 5]), r = [];
+         s.delete(1); s.delete(4); s.add(1);
+         r.push([...s].join(), Array.from(s).join(), [0, ...s, 9].join(), [...new Set].length);
+         var a = Array.from(s); r.push(a.length, 2 in a, [, ...s].length);
+         r.join(';')",
+        "a,,5,1;a,,5,1;0,a,,5,1,9;0;4;true;5",
+    );
+    check(
+        "var s = new Set([1, 2]), r = [];
+         s[Symbol.iterator] = function* () { yield 8; };
+         r.push([...s].join(), Array.from(s).join());
+         var proto = Object.getPrototypeOf(new Set().values()), next = proto.next;
+         proto.next = function () { var x = next.call(this); if (!x.done) x.value *= 10; return x; };
+         s = new Set([1, 2]);
+         r.push([...s].join(), Array.from(s).join());
+         proto.next = next;
+         class A extends Array {}
+         var b = A.from(s);
+         r.push(b.constructor === A, b.join(), Array.from(s, x => -x).join());
+         var values = Set.prototype[Symbol.iterator];
+         Set.prototype[Symbol.iterator] = function () { return [7].values(); };
+         r.push([...s].join(), Array.from(s).join());
+         Set.prototype[Symbol.iterator] = values;
+         r.join(';')",
+        "8;8;10,20;10,20;true;1,2;-1,-2;7;7",
+    );
+}
+
+#[test]
+fn normalization_of_latin_1_and_wider_text() {
+    check(
+        "var r = [], long = 'ab\\u00e9'.repeat(200);
+         r.push('b\\u00e9'.localeCompare('b\\u00c9'), 'ab'.localeCompare('abc'),
+                ''.localeCompare(''), long.localeCompare(long + ''));
+         r.push('\\u00e9'.localeCompare('e\\u0301'), 'e\\u0301x'.localeCompare('\\u00e9x'),
+                '\\u00ff'.localeCompare('\\u0100'));
+         r.push(long.normalize() === long, long.normalize('NFD').length,
+                long.normalize('NFD').normalize() === long);
+         r.push('a\\u00a0b\\u00bd'.normalize('NFKC'), '\\u00a8'.normalize('NFKD').length);
+         r.join()",
+        "1,-1,0,0,0,0,-1,true,800,true,a b1\u{2044}2,2",
+    );
+}
+
+#[test]
+fn chained_iterator_helpers() {
+    check(
+        "var r = [];
+         r.push([1, 2, 3, 4].values().map(x => x + 1).filter(x => x & 1).take(9).toArray().join());
+         function* g() { var v = yield 1; yield 2; return 3; }
+         r.push(g().map(x => x * 2).map(x => x + 1).toArray().join());
+         var closed = 0, source = [5, 6].values().map(x => x);
+         source.return = () => (closed++, {});
+         try { source.map(() => { throw 'no'; }).map(x => x).toArray(); } catch (e) { r.push(e, closed); }
+         var self = [1].values().map(() => chain.next()), chain = self.map(x => x);
+         try { chain.next(); } catch (e) { r.push(e.constructor.name, chain.next().done); }
+         var proto = Object.getPrototypeOf(self), next = proto.next;
+         proto.next = function () { var s = next.call(this); if (!s.done) s.value += 100; return s; };
+         r.push([1, 2].values().map(x => x).map(x => x).toArray().join());
+         proto.next = next;
+         r.join(';')",
+        "3,5;3,5;no;1;TypeError;true;201,202",
+    );
+}
+
+#[test]
+fn typed_array_map_while_the_callback_changes_things() {
+    check(
+        "var r = [], buffer = new ArrayBuffer(4, { maxByteLength: 8 });
+         var t = new Uint8Array(buffer); t.set([1, 2, 3, 4]);
+         r.push(t.map((x, i) => { if (i === 0) buffer.resize(2); return x === undefined ? 9 : x * 200; }).join());
+         r.push(new Uint8Array([1, 2]).map(x => ({ valueOf: () => x + 0.5 })).join());
+         r.push(new Uint8ClampedArray([1, 2]).map(x => x * 200.5).join());
+         var whole = new Uint8Array(8), target;
+         whole.constructor = { [Symbol.species]: function (n) { return target = new Float32Array(n); } };
+         r.push(whole.map((x, i) => { if (i === 1) target.buffer.transfer(); return i + 1; }).length);
+         r.push(new BigInt64Array([1n, 2n]).map(x => -x).join());
+         try { new Uint8Array(1).map(() => 1n); } catch (e) { r.push(e.constructor.name); }
+         r.join(';')",
+        "200,144,9,9;1,2;200,255;0;-1,-2;TypeError",
+    );
+}
+
+#[test]
+fn freeze_and_seal_reflag_a_plain_object_at_once() {
+    check(
+        "var flags = o => Reflect.ownKeys(o).map(k => {
+           var d = Object.getOwnPropertyDescriptor(o, k);
+           return String(k) + ':' + ('value' in d ? +d.writable : 'a') + +d.enumerable + +d.configurable;
+         }).join(' ');
+         var y = Symbol('y'), make = () => {
+           var o = { a: 1, 2: 'two', get g() { return 3; }, [y]: 4 };
+           Object.defineProperty(o, 'h', { value: 5, writable: true });
+           return o;
+         };
+         var f = Object.freeze(make()), s = Object.seal(make()), r = [flags(f), flags(s)];
+         r.push(Object.isFrozen(f), Object.isSealed(s), Object.isFrozen(s), f.g);
+         f.a = 9; s.a = 9; r.push(f.a, s.a, delete s.a);
+         var proto = { p: 1 }, child = Object.create(proto), read = () => (child.p = 2, child.p);
+         var warm = Object.create(proto); warm.p = 3; Object.freeze(proto);
+         r.push(read(), warm.p, Object.keys(child).length);
+         r.join(';')",
+        "2:010 a:010 g:a10 h:000 Symbol(y):010;2:110 a:110 g:a10 h:100 Symbol(y):110;\
+         true;true;false;3;1;9;false;1;3;0",
+    );
+}
+
+#[test]
+fn json_quotes_runs_and_escapes() {
+    check(
+        r#"var s = 'a"b\\c\b\t\n\f\r\u0000\u001f\u007f\u00e9 end', r = [];
+         r.push(JSON.stringify(s), JSON.stringify(s) === JSON.stringify([s]).slice(1, -1));
+         r.push(JSON.stringify('\ud83d\ude00\ud800x\udc00\u20ac"'));
+         r.push(JSON.stringify(['x\ud83d\ude00\ud800']), JSON.stringify(''));
+         var long = 'ab\n'.repeat(200), q = JSON.stringify(long);
+         r.push(q.length, JSON.parse(q) === long);
+         String.prototype.toJSON = () => 'no';
+         r.push(JSON.stringify('s'), JSON.stringify('s', (k, v) => v + '!'),
+                JSON.stringify('s', ['a'], 2), JSON.stringify(new String('w')));
+         delete String.prototype.toJSON;
+         r.join(' ')"#,
+        "\"a\\\"b\\\\c\\b\\t\\n\\f\\r\\u0000\\u001f\u{7f}\u{e9} end\" true \
+         \"\u{1f600}\\ud800x\\udc00\u{20ac}\\\"\" [\"x\u{1f600}\\ud800\"] \"\" 802 true \
+         \"s\" \"s!\" \"s\" \"no\"",
+    );
+}
+
+#[test]
+fn match_all_steps_like_its_next() {
+    check(
+        "var r = [], it = 'aXbX'.matchAll(/X*/g);
+         r.push([...it].map(m => m.index + ':' + m[0]).join(), [...it].length);
+         r.push(Array.from('ab'.matchAll(/./g), m => m[0]).join());
+         var proto = Object.getPrototypeOf(it), next = proto.next;
+         proto.next = function () { var s = next.call(this); if (!s.done) s.value = 'seen'; return s; };
+         r.push([...'aa'.matchAll(/a/g)].join());
+         proto.next = next;
+         var exec = RegExp.prototype.exec, calls = 0;
+         RegExp.prototype.exec = function (s) { calls++; return exec.call(this, s); };
+         r.push([...'aa'.matchAll(/a/g)].join(), calls);
+         RegExp.prototype.exec = exec;
+         r.join(';')",
+        "0:,1:X,2:,3:X,4:;0;a,b;seen,seen;a,a;3",
+    );
+}
+
+#[test]
+fn group_by_makes_dense_arrays() {
+    check(
+        "var g = Object.groupBy([1, 2, 3, undefined], x => x % 2),
+             m = Map.groupBy('abca', c => c);
+         var d = Object.getOwnPropertyDescriptor(g[1], 0);
+         [Object.keys(g).join(), g[1].join(), g[0].join(), g.NaN.length, 0 in g.NaN,
+          d.writable && d.enumerable && d.configurable, m.get('a').join(), m.size].join(';')",
+        "0,1,NaN;1,3;2;1;true;true;a,a;3",
+    );
+}
+
+/// What every array method that has a direct path makes of a hole at index 1.
+const HOLES: &str = "function holes(make) {
+       var out = [];
+       var add = (name, f) => { var a = make([5, , 7]); var r = f(a);
+         out.push(name + ':' + (Array.isArray(r) ? '[' + Array.from(r, String) + ']' : String(r))
+                  + (Object.hasOwn(a, 1) ? '!' : '')); };
+       add('indexOf', a => a.indexOf(9)); add('lastIndexOf', a => a.lastIndexOf(9));
+       add('includes', a => a.includes(9)); add('slice', a => a.slice(0, 2));
+       add('concat', a => a.concat([1])); add('splice', a => a.splice(1, 1));
+       add('shift', a => (a.shift(), a[0])); add('unshift', a => (a.unshift(1), a[2]));
+       add('join', a => a.join('-')); add('reverse', a => (a.reverse(), a[1]));
+       add('push', a => a.push(1)); add('fill', a => a.fill(3)[1]);
+       add('store', a => { a[1] = 4; return a[1]; });
+       add('append', a => { a[3] = 4; return a.length; });
+       return out.join(' ');
+     }
+     var same = (a) => a, on = proto => a => Object.setPrototypeOf(a, proto);
+     var own = o => Object.assign(Object.create(Array.prototype), o);";
+
+#[test]
+fn prototypes_with_indices_matter_to_their_own_objects_only() {
+    let check = |source: &str, expected: &str| check(&format!("{HOLES} {source}"), expected);
+    // Prototypes with indices, but of something else.
+    check(
+        "var f = function() {}; f[1] = 9;
+             for (var p of [Object('abc'), new Uint8Array(3), [1, 2], new Proxy([], {}), f,
+                            (function() { return arguments; })(1, 2)]) Object.create(p);
+             holes(same)",
+        "indexOf:-1 lastIndexOf:-1 includes:false slice:[5,undefined] \
+         concat:[5,undefined,7,1] splice:[undefined]! shift:undefined! unshift:undefined! \
+         join:5--7 reverse:undefined push:4 fill:3! store:4! append:4",
+    );
+    // The array's own, and one two steps up.
+    check(
+        "holes(on(own({1: 9})))",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    check(
+        "holes(on(Object.create(own({1: 9}))))",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    // A function, a frozen object and a proxy with one.
+    check(
+        "var f = function() {}; f[1] = 9; Object.setPrototypeOf(f, Array.prototype); holes(on(f))",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    check(
+        "var a = on(Object.freeze(own({1: 9})))([5, , 7]); a[1] = 4; [a[1], a.indexOf(9)].join()",
+        "9,1",
+    );
+    check(
+        "holes(on(new Proxy(own({1: 9}), {})))",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    // Those of every array.
+    check(
+        "Object.create([1]); Array.prototype[1] = 9; var r = holes(same);
+             delete Array.prototype[1]; r",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    check(
+        "Object.create([1]); Object.prototype[1] = 9; var r = holes(same);
+             delete Object.prototype[1]; r",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    // One that comes later.
+    check(
+        "Object.create([1]); var p = own({}); var a = on(p)([5, , 7]); var r = [a.indexOf(9)];
+             p[1] = 9; r.push(a.indexOf(9)); r.join()",
+        "-1,1",
+    );
+}
+
+/// The keys and values of an object listed at once, where that shows no difference to one at a
+/// time. What Node answers is expected.
+#[test]
+fn own_properties_listed_at_once() {
+    let list = "var s = Symbol(), J = JSON.stringify;
+        var L = o => Reflect.ownKeys(o).map(k => typeof k == 'symbol' ? '@' : k).join();
+        var all = o => { var {a, 1: one, [s]: sy, ...r} = o;
+            return [L({...o}), L(r), Object.keys(o), J(Object.values(o)), J(Object.entries(o)),
+                    typeof sy, one].join(' ') };";
+    let check = |source: &str, expected: &str| check(&format!("{list} {source}"), expected);
+    for (source, expected) in [
+        (
+            "({b: 1, [s]: 2, a: 3, [Symbol.iterator]: 4})",
+            r#"b,a,@,@ b,@ b,a [1,3] [["b",1],["a",3]] number "#,
+        ),
+        (
+            "Object.assign([1, , 3], {n: 1, [s]: 2})",
+            r#"0,2,n,@ 0,2,n 0,2,n [1,3,1] [["0",1],["2",3],["n",1]] number "#,
+        ),
+        (
+            "(() => { var a = [1, 2, 3]; a.length = 1; return a })()",
+            r#"0 0 0 [1] [["0",1]] undefined "#,
+        ),
+        (
+            "({2: 'c', x: 1, 1: 'b', [s]: 1})",
+            r#"1,2,x,@ 2,x 1,2,x ["b","c",1] [["1","b"],["2","c"],["x",1]] number b"#,
+        ),
+        (
+            "({a: 1, get b() { return this.a + 1 }, c: 3})",
+            r#"a,b,c b,c a,b,c [1,2,3] [["a",1],["b",2],["c",3]] undefined "#,
+        ),
+        (
+            "Object.defineProperty({a: 1, b: 2}, 'a', {enumerable: false})",
+            r#"b b b [2] [["b",2]] undefined "#,
+        ),
+        (
+            "Object.freeze([1, 2])",
+            r#"0,1 0 0,1 [1,2] [["0",1],["1",2]] undefined 2"#,
+        ),
+    ] {
+        check(&format!("all({source})"), expected);
+    }
+    check(
+        "var big = {[s]: 1}; for (var i = 0; i < 100; i++) big['k' + i] = i; delete big.k3;
+         Object.defineProperty(big, 'h', {value: 1}); big.late = 2;
+         [L({...big}).slice(-13), Object.keys(big).length, J(Object.entries(big)).slice(-22)].join(' ')",
+        r#"98,k99,late,@ 100 ["k99",99],["late",2]]"#,
+    );
+    check(
+        "class Q { constructor(o) { Object.assign(this, o) } }
+         class R extends Q { x = 1; #p = 2; y = {...this} }
+         J(new R({m: 1})) + L({...new R({m: 1})})",
+        r#"{"m":1,"x":1,"y":{"m":1,"x":1}}m,x,y"#,
+    );
+}
+
+/// `toJSON` and getters change what is being written.
+#[test]
+fn json_text_of_an_object_that_changes() {
+    for (source, expected) in [
+        (
+            "var o = {a: 1, b: {toJSON() { o.c = 5; delete o.a; o.a = 9; return 7 }}, c: 3, d: 4};
+             JSON.stringify(o) + JSON.stringify(o)",
+            r#"{"a":1,"b":7,"c":5,"d":4}{"b":7,"c":5,"d":4,"a":9}"#,
+        ),
+        (
+            "var o = {a: {toJSON() { o.b = 'x'; o.z = 1; return 1 }}, b: 2,
+                      get c() { return this.b + '!' }}; JSON.stringify(o)",
+            r#"{"a":1,"b":"x","c":"x!"}"#,
+        ),
+        (
+            "var o = {a: {toJSON() { delete o.b; return 1 }}, b: 2, c: 3}; JSON.stringify(o)",
+            r#"{"a":1,"c":3}"#,
+        ),
+        (
+            "var a = [1, , undefined, () => 1, Symbol(), -0, -12, 1e21, NaN, 2147483648,
+                      -2147483648, {toJSON() { a.length = 13; return 0 }}, 5, 6, 7];
+             JSON.stringify(a)",
+            "[1,null,null,null,null,0,-12,1e+21,null,2147483648,-2147483648,0,5,null,null]",
+        ),
+        (
+            "var a = [{toJSON() { a.shift(); return 'x' }}, 1, 2, 3]; JSON.stringify(a)",
+            r#"["x",2,3,null]"#,
+        ),
+        (
+            "Array.prototype[0] = 'proto'; var r = JSON.stringify([, 1]);
+             delete Array.prototype[0]; r",
+            r#"["proto",1]"#,
+        ),
+        (
+            "var o = {}, q = o; for (var i = 0; i < 40; i++) q = q.n = {}; q.top = o; var r;
+             try { JSON.stringify(o) } catch (e) { r = e.name } q.top = 1;
+             var x = {v: 1}, d = x; for (i = 0; i < 30; i++) d = [d, x];
+             [r, JSON.stringify(o).length, JSON.stringify(d).length].join()",
+            "TypeError,249,307",
+        ),
+    ] {
+        check(source, expected);
+    }
+}
