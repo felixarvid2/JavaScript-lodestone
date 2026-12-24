@@ -832,6 +832,74 @@ impl Heap {
         })
     }
 
+    /// The enumerable own properties of an ordinary object or an array in the
+    /// order of its keys, when reading them runs no JavaScript: `None` with
+    /// an accessor, an index key outside the elements or another kind of
+    /// object. The values live as long as `object` keeps them.
+    pub(crate) fn data_entries(&self, object: ObjectId) -> Option<Vec<(PropertyKey, Value)>> {
+        let header = self.objects.get(object.0);
+        let mut elements = header.elements();
+        match header.kind {
+            ObjectKind::Ordinary => {}
+            ObjectKind::Array => elements.len = elements.len.min(header.payload),
+            _ => return None,
+        }
+        let shape = self.shapes.get(header.shape.0);
+        let named = shape.dictionary.as_ref().map_or(shape.count, |dictionary| {
+            dictionary.entries().size_hint().0 as u32
+        });
+        let mut entries = Vec::with_capacity((elements.len + named) as usize);
+        for index in 0..elements.len {
+            let value = self.values.get(elements, index);
+            if !value.is_empty() {
+                entries.push((PropertyKey::index(index)?, value));
+            }
+        }
+        let slots = header.slots();
+        let start = entries.len();
+        let mut symbols = false;
+        let mut take = |key: PropertyKey, flags: PropertyFlags, slot| {
+            match key.kind() {
+                KeyKind::Index(_) => return false,
+                KeyKind::String(id) if self.strings.get(id.0).array_index != NONE => return false,
+                KeyKind::String(_) => {}
+                KeyKind::Symbol(id) if self.symbols.get(id.0).private => return true,
+                KeyKind::Symbol(_) => symbols = true,
+            }
+            if flags.has(PropertyFlags::ACCESSOR) {
+                return false;
+            }
+            if flags.has(PropertyFlags::ENUMERABLE) {
+                entries.push((key, self.values.get(slots, slot)));
+            }
+            true
+        };
+        match &shape.dictionary {
+            Some(dictionary) => {
+                if !dictionary
+                    .entries()
+                    .all(|entry| take(entry.key, entry.flags, entry.slot))
+                {
+                    return None;
+                }
+            }
+            None => {
+                if !self
+                    .shape_nodes(shape)
+                    .all(|node| take(node.key, node.flags, node.slot))
+                {
+                    return None;
+                }
+                entries[start..].reverse();
+            }
+        }
+        if symbols {
+            // Symbols follow the strings.
+            entries[start..].sort_by_key(|(key, _)| matches!(key.kind(), KeyKind::Symbol(_)));
+        }
+        Some(entries)
+    }
+
     /// Whether `object` has a named own property, or one with an index key
     /// outside its elements, that is enumerable. Symbols do not count.
     pub(crate) fn has_enumerable_named(&self, object: ObjectId) -> bool {

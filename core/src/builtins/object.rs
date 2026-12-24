@@ -147,32 +147,36 @@ pub(super) fn to_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     }
     let object = this_object(cx, &site)?;
     let builtin = if internal::is_array(cx, Value::object(object))? {
-        "Array"
+        "[object Array]"
     } else {
         let header = cx.heap.header(object);
         match header.kind {
-            ObjectKind::Arguments => "Arguments",
-            _ if header.has(flags::CALLABLE) => "Function",
-            _ if header.has(flags::ERROR) => "Error",
-            ObjectKind::BooleanWrapper => "Boolean",
-            ObjectKind::NumberWrapper => "Number",
-            ObjectKind::StringWrapper => "String",
+            ObjectKind::Arguments => "[object Arguments]",
+            _ if header.has(flags::CALLABLE) => "[object Function]",
+            _ if header.has(flags::ERROR) => "[object Error]",
+            ObjectKind::BooleanWrapper => "[object Boolean]",
+            ObjectKind::NumberWrapper => "[object Number]",
+            ObjectKind::StringWrapper => "[object String]",
             // `%String.prototype%` has `[[StringData]]` "" (it stays an
             // ordinary object here, so the string-receiver cache keeps it).
-            _ if object == cx.realm.intrinsic(Intrinsic::StringPrototype) => "String",
-            ObjectKind::Date => "Date",
-            ObjectKind::RegExp => "RegExp",
-            _ => "Object",
+            _ if object == cx.realm.intrinsic(Intrinsic::StringPrototype) => "[object String]",
+            ObjectKind::Date => "[object Date]",
+            ObjectKind::RegExp => "[object RegExp]",
+            _ => "[object Object]",
         }
     };
     let key = WellKnown::key(cx.realm.symbols.to_string_tag);
     let tag = internal::get_property(cx, object, key)?;
+    let Some(tag) = tag.as_string() else {
+        // An atom: the next call finds the same string.
+        let text = cx.heap.property_key(builtin);
+        return text
+            .map(PropertyKey::to_value)
+            .map_err(|error| error::heap_error(cx, error));
+    };
     let mut text = super::string::Text::new();
     text.append_ascii(cx, "[object ")?;
-    match tag.as_string() {
-        Some(tag) => text.append(cx, tag)?,
-        None => text.append_ascii(cx, builtin)?,
-    }
+    text.append(cx, tag)?;
     text.append_ascii(cx, "]")?;
     text.finish(cx)
 }
@@ -458,6 +462,28 @@ fn enumerable_own(cx: &mut Cx<'_>, site: CallSite, kind: Enumerate) -> Result<Va
                 cx.heap.values.set(elements, index, Value::object(entry));
             }
         }
+        return Ok(Value::object(list));
+    }
+    if let Some(mut entries) = cx.heap.data_entries(object) {
+        error::tick_n(cx, entries.len() >> 6)?;
+        entries.retain(|(key, _)| !matches!(key.kind(), KeyKind::Symbol(_)));
+        // No JavaScript runs, so the object keeps the values.
+        let mark = cx.heap.roots().mark();
+        for (key, value) in &mut entries {
+            if kind != Enumerate::Values {
+                let name = key_string(cx, *key)?;
+                *value = if kind == Enumerate::Keys {
+                    name
+                } else {
+                    root(cx, name);
+                    Value::object(internal::array_from_list(cx, &[name, *value])?)
+                };
+                root(cx, *value);
+            }
+        }
+        let list: Vec<Value> = entries.into_iter().map(|(_, value)| value).collect();
+        let list = internal::array_from_list(cx, &list)?;
+        cx.heap.roots().truncate(mark);
         return Ok(Value::object(list));
     }
     let mut list = Vec::new();

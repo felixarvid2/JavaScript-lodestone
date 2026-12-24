@@ -1108,6 +1108,9 @@ pub(crate) fn own_property_keys(
 ) -> Result<Vec<PropertyKey>, Throw> {
     let keys = match cx.heap.object_kind(object) {
         ObjectKind::Proxy => return proxy::own_keys(cx, object),
+        ObjectKind::Ordinary if cx.heap.plain_shape(object).is_some() => {
+            return enumerable_own_keys(cx, object);
+        }
         ObjectKind::StringWrapper => {
             let string = cx
                 .heap
@@ -2144,6 +2147,20 @@ pub(crate) fn copy_data_properties(
         root(cx, Value::object(from));
         let done = copy_plain(cx, target, from, excluded, false)?;
         if done == ALL_COPIED {
+            return Ok(());
+        }
+        if done == 0
+            && target != from
+            && cx.heap.object_kind(target) == ObjectKind::Ordinary
+            && let Some(entries) = cx.heap.data_entries(from)
+        {
+            error::tick_n(cx, entries.len() >> 6)?;
+            // No JavaScript runs, so the source keeps the keys and values.
+            for (key, value) in entries {
+                if !excluded.contains(&key) {
+                    create_data_property(cx, target, key, value)?;
+                }
+            }
             return Ok(());
         }
         copy_own_enumerable(cx, from, excluded, done, |cx, key, value| {

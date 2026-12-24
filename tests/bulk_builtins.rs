@@ -574,3 +574,104 @@ fn prototypes_with_indices_matter_to_their_own_objects_only() {
         "-1,1",
     );
 }
+
+/// The keys and values of an object listed at once, where that shows no difference to one at a
+/// time. What Node answers is expected.
+#[test]
+fn own_properties_listed_at_once() {
+    let list = "var s = Symbol(), J = JSON.stringify;
+        var L = o => Reflect.ownKeys(o).map(k => typeof k == 'symbol' ? '@' : k).join();
+        var all = o => { var {a, 1: one, [s]: sy, ...r} = o;
+            return [L({...o}), L(r), Object.keys(o), J(Object.values(o)), J(Object.entries(o)),
+                    typeof sy, one].join(' ') };";
+    let check = |source: &str, expected: &str| check(&format!("{list} {source}"), expected);
+    for (source, expected) in [
+        (
+            "({b: 1, [s]: 2, a: 3, [Symbol.iterator]: 4})",
+            r#"b,a,@,@ b,@ b,a [1,3] [["b",1],["a",3]] number "#,
+        ),
+        (
+            "Object.assign([1, , 3], {n: 1, [s]: 2})",
+            r#"0,2,n,@ 0,2,n 0,2,n [1,3,1] [["0",1],["2",3],["n",1]] number "#,
+        ),
+        (
+            "(() => { var a = [1, 2, 3]; a.length = 1; return a })()",
+            r#"0 0 0 [1] [["0",1]] undefined "#,
+        ),
+        (
+            "({2: 'c', x: 1, 1: 'b', [s]: 1})",
+            r#"1,2,x,@ 2,x 1,2,x ["b","c",1] [["1","b"],["2","c"],["x",1]] number b"#,
+        ),
+        (
+            "({a: 1, get b() { return this.a + 1 }, c: 3})",
+            r#"a,b,c b,c a,b,c [1,2,3] [["a",1],["b",2],["c",3]] undefined "#,
+        ),
+        (
+            "Object.defineProperty({a: 1, b: 2}, 'a', {enumerable: false})",
+            r#"b b b [2] [["b",2]] undefined "#,
+        ),
+        (
+            "Object.freeze([1, 2])",
+            r#"0,1 0 0,1 [1,2] [["0",1],["1",2]] undefined 2"#,
+        ),
+    ] {
+        check(&format!("all({source})"), expected);
+    }
+    check(
+        "var big = {[s]: 1}; for (var i = 0; i < 100; i++) big['k' + i] = i; delete big.k3;
+         Object.defineProperty(big, 'h', {value: 1}); big.late = 2;
+         [L({...big}).slice(-13), Object.keys(big).length, J(Object.entries(big)).slice(-22)].join(' ')",
+        r#"98,k99,late,@ 100 ["k99",99],["late",2]]"#,
+    );
+    check(
+        "class Q { constructor(o) { Object.assign(this, o) } }
+         class R extends Q { x = 1; #p = 2; y = {...this} }
+         J(new R({m: 1})) + L({...new R({m: 1})})",
+        r#"{"m":1,"x":1,"y":{"m":1,"x":1}}m,x,y"#,
+    );
+}
+
+/// `toJSON` and getters change what is being written.
+#[test]
+fn json_text_of_an_object_that_changes() {
+    for (source, expected) in [
+        (
+            "var o = {a: 1, b: {toJSON() { o.c = 5; delete o.a; o.a = 9; return 7 }}, c: 3, d: 4};
+             JSON.stringify(o) + JSON.stringify(o)",
+            r#"{"a":1,"b":7,"c":5,"d":4}{"b":7,"c":5,"d":4,"a":9}"#,
+        ),
+        (
+            "var o = {a: {toJSON() { o.b = 'x'; o.z = 1; return 1 }}, b: 2,
+                      get c() { return this.b + '!' }}; JSON.stringify(o)",
+            r#"{"a":1,"b":"x","c":"x!"}"#,
+        ),
+        (
+            "var o = {a: {toJSON() { delete o.b; return 1 }}, b: 2, c: 3}; JSON.stringify(o)",
+            r#"{"a":1,"c":3}"#,
+        ),
+        (
+            "var a = [1, , undefined, () => 1, Symbol(), -0, -12, 1e21, NaN, 2147483648,
+                      -2147483648, {toJSON() { a.length = 13; return 0 }}, 5, 6, 7];
+             JSON.stringify(a)",
+            "[1,null,null,null,null,0,-12,1e+21,null,2147483648,-2147483648,0,5,null,null]",
+        ),
+        (
+            "var a = [{toJSON() { a.shift(); return 'x' }}, 1, 2, 3]; JSON.stringify(a)",
+            r#"["x",2,3,null]"#,
+        ),
+        (
+            "Array.prototype[0] = 'proto'; var r = JSON.stringify([, 1]);
+             delete Array.prototype[0]; r",
+            r#"["proto",1]"#,
+        ),
+        (
+            "var o = {}, q = o; for (var i = 0; i < 40; i++) q = q.n = {}; q.top = o; var r;
+             try { JSON.stringify(o) } catch (e) { r = e.name } q.top = 1;
+             var x = {v: 1}, d = x; for (i = 0; i < 30; i++) d = [d, x];
+             [r, JSON.stringify(o).length, JSON.stringify(d).length].join()",
+            "TypeError,249,307",
+        ),
+    ] {
+        check(source, expected);
+    }
+}

@@ -509,6 +509,11 @@ pub(crate) fn to_number(cx: &mut Cx<'_>, value: Value) -> Result<f64, Throw> {
         Kind::Bool => Ok(if value == Value::TRUE { 1.0 } else { 0.0 }),
         Kind::String => {
             let repr = &cx.heap.string(value.as_string().unwrap()).repr();
+            if let UnitSlice::OneByte(bytes) = repr.view()
+                && let Some(number) = number::parse_digits(bytes)
+            {
+                return Ok(number);
+            }
             Ok(number::parse(&repr.units().collect::<Vec<_>>()))
         }
         Kind::Symbol => Err(error::type_error(cx, "cannot convert symbol to number")),
