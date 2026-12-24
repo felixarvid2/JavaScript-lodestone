@@ -700,6 +700,30 @@ impl NativeCx<'_> {
         crate::builtins::new_static_array_buffer(&mut self.cx(), bytes)
     }
 
+    /// An `ArrayBuffer` over `bytes`, which stay the embedder's: it can take
+    /// them for a while ([`Self::exchange_array_buffer`]) or for good
+    /// ([`Self::reclaim_array_buffer`]), and script cannot detach the
+    /// buffer. A WebAssembly memory's `buffer` is one.
+    pub fn new_held_array_buffer(&mut self, bytes: Vec<u8>) -> Result<ObjectId, Throw> {
+        let mut cx = self.cx();
+        let mark = cx.heap.roots().mark();
+        let buffer = crate::builtins::new_held_buffer(&mut cx, bytes);
+        cx.heap.roots().truncate(mark);
+        buffer
+    }
+
+    /// Exchanges the bytes of a held buffer with `bytes`; false for any
+    /// other object. Views keep their length meanwhile, so give as many
+    /// bytes back before any script runs.
+    pub fn exchange_array_buffer(&mut self, object: ObjectId, bytes: &mut Vec<u8>) -> bool {
+        crate::builtins::exchange_buffer(self.heap, object, bytes)
+    }
+
+    /// Detaches a held buffer. What it still holds is dropped.
+    pub fn reclaim_array_buffer(&mut self, object: ObjectId) {
+        crate::builtins::reclaim_buffer(self.heap, object);
+    }
+
     /// The buffer record of an `ArrayBuffer` or `SharedArrayBuffer`.
     fn buffer(&self, object: ObjectId) -> Option<&crate::heap::buffer::Buffer> {
         match self.heap.internal_tag(object) {

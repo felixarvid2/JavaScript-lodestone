@@ -207,6 +207,7 @@ pub(crate) fn new_static_array_buffer(
         store: Store::Static(bytes),
         detached: false,
         max: None,
+        held: false,
     };
     cx.heap
         .alloc_internal_with(
@@ -221,6 +222,46 @@ pub(crate) fn new_static_array_buffer(
             || InternalData::Buffer(Box::new(buffer)),
         )
         .map_err(|error| error::heap_error(cx, error))
+}
+
+/// A buffer over bytes the embedder keeps the right to, which only
+/// [`exchange`] and [`reclaim`] take from it.
+pub(crate) fn new_held_buffer(cx: &mut Cx<'_>, bytes: Vec<u8>) -> Result<ObjectId, Throw> {
+    if bytes.len() > MAX_BUFFER_LENGTH {
+        return Err(error::range_error(cx, "invalid array buffer length"));
+    }
+    let object = new_array_buffer(cx, 0)?;
+    typed::buffer_mut(cx.heap, object).held = true;
+    let mut bytes = bytes;
+    exchange(cx.heap, object, &mut bytes);
+    Ok(object)
+}
+
+/// Puts `bytes` in a held buffer and gives those it had. False, with nothing
+/// changed, for any other object. The views of the buffer keep the length
+/// they have, so no script may run until as many bytes are back.
+pub(crate) fn exchange(heap: &mut crate::Heap, object: ObjectId, bytes: &mut Vec<u8>) -> bool {
+    if heap.internal_tag(object) != InternalTag::ArrayBuffer {
+        return false;
+    }
+    let buffer = typed::buffer_mut(heap, object);
+    let (true, Store::Owned(current)) = (buffer.held, &mut buffer.store) else {
+        return false;
+    };
+    let old = current.capacity();
+    core::mem::swap(current, bytes);
+    let new = current.capacity();
+    heap.payloads.resize_buffer(old, new);
+    true
+}
+
+/// Detaches a held buffer, whose bytes the embedder has taken.
+pub(crate) fn reclaim(heap: &mut crate::Heap, object: ObjectId) {
+    if exchange(heap, object, &mut Vec::new()) {
+        let buffer = typed::buffer_mut(heap, object);
+        buffer.held = false;
+        buffer.detached = true;
+    }
 }
 
 /// Whether `value` is a buffer object (of either kind).
@@ -239,6 +280,9 @@ pub(crate) fn detach(cx: &mut Cx<'_>, value: Value) -> Result<(), Throw> {
         Some(object) if cx.heap.internal_tag(object) == InternalTag::ArrayBuffer => {
             typed::check_mutable(cx, object)?;
             let buffer = typed::buffer_mut(cx.heap, object);
+            if buffer.held {
+                return Err(error::type_error(cx, "ArrayBuffer cannot be detached"));
+            }
             let capacity = buffer.owned_bytes();
             buffer.store = Store::Owned(Vec::new());
             buffer.detached = true;
@@ -508,6 +552,9 @@ fn transfer_buffer(cx: &mut Cx<'_>, site: CallSite, preserve: Preserve) -> Resul
     }
     if buffer.is_immutable() {
         return Err(error::type_error(cx, "ArrayBuffer is immutable"));
+    }
+    if buffer.held {
+        return Err(error::type_error(cx, "ArrayBuffer cannot be detached"));
     }
     let max = if preserve == Preserve::Resizability {
         buffer.max

@@ -8,7 +8,7 @@ use boa_engine::builtins::promise::PromiseState;
 use boa_engine::class::{Class, ClassBuilder};
 use boa_engine::context::ContextBuilder;
 use boa_engine::module::{Module, ModuleLoaded, ModuleLoader, ModuleRequest, Referrer};
-use boa_engine::object::builtins::JsPromise;
+use boa_engine::object::builtins::{JsArrayBuffer, JsPromise};
 use boa_engine::object::{ConstructorBuilder, JsObject, ObjectInitializer};
 use boa_engine::property::{Attribute, PropertyDescriptor, PropertyKey};
 use boa_engine::{
@@ -941,4 +941,53 @@ fn a_quick_getter_answers_or_leaves_it_to_the_function() {
         "[null,true,-2,\"tre \u{e5}\u{1f600}\",\"slow 4\",\"TypeError\",\"TypeError\"]"
     );
     assert_eq!(slow.get(), 3);
+}
+
+/// Bytes the host lends to script, as a WebAssembly memory does.
+#[test]
+fn a_held_buffer_is_the_hosts() {
+    let context = &mut Context::default();
+    let buffer = JsArrayBuffer::held(vec![1, 2, 3, 4], context).unwrap();
+    let global = context.global_object();
+    global
+        .create_data_property_or_throw(js_string!("b"), buffer.clone(), context)
+        .unwrap();
+    let run = |context: &mut Context<'_>, source: &str| text(context, source);
+    assert_eq!(
+        run(
+            context,
+            "var v = new Uint8Array(b); v[0] = 9; `${v} ${b.byteLength}`"
+        ),
+        "9,2,3,4 4"
+    );
+    // Script cannot take the bytes away from the host.
+    for take in [
+        "b.transfer()",
+        "b.transferToFixedLength()",
+        "b.transferToImmutable()",
+    ] {
+        let source = format!("try {{ {take}; 'taken' }} catch (e) {{ e.name + v.length }}");
+        assert_eq!(run(context, &source), "TypeError4");
+    }
+    assert!(buffer.detach(context).is_err());
+    let mut bytes = Vec::new();
+    assert!(buffer.exchange(&mut bytes, context));
+    assert_eq!(bytes, [9, 2, 3, 4]);
+    bytes[1] = 7;
+    assert!(buffer.exchange(&mut bytes, context));
+    assert!(bytes.is_empty());
+    assert_eq!(run(context, "`${v}`"), "9,7,3,4");
+    buffer.reclaim(context);
+    assert_eq!(
+        run(
+            context,
+            "v[0] = 1; `${b.byteLength} ${b.detached} ${v.length} ${v[0]}`"
+        ),
+        "0 true 0 undefined"
+    );
+    // Neither is any other buffer the host's.
+    let other = JsArrayBuffer::new(2, context).unwrap();
+    assert!(!other.exchange(&mut bytes, context));
+    other.reclaim(context);
+    assert_eq!(other.byte_length(context), 2);
 }

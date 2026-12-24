@@ -596,6 +596,17 @@ impl<'a> Context<'a> {
         self.state.watch.stop.replace(Some(stop));
     }
 
+    /// Whether the running script must stop, for a native function that
+    /// takes long: it then returns the error this gives. Counts as as many
+    /// steps as the engine takes between two questions of its own.
+    pub fn poll_stop(&mut self) -> Option<JsError> {
+        let watch = Rc::clone(&self.state.watch);
+        watch.poll().then(|| {
+            let stop = watch.stop.borrow().clone();
+            JsError::from_engine(stop.unwrap_or(EngineError::Interrupted))
+        })
+    }
+
     /// When a running script is stopped, with [`EngineError::Interrupted`].
     pub fn set_deadline(&mut self, deadline: Option<Instant>) {
         self.state.watch.deadline.set(deadline);
