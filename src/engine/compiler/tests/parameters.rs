@@ -518,6 +518,7 @@ fn parameter_assignment_prescan_retains_quickjs_bits_at_the_depth_bound() {
         lazy: None,
         whole_first: false,
         block_functions: Default::default(),
+        class_in_sloppy_code: false,
     };
 
     assert_eq!(parser.parenthesized_parameter_has_assignment(), Some(true));
@@ -580,6 +581,7 @@ fn lookahead_test_parser(source: &str) -> Parser<'_> {
         lazy: None,
         whole_first: false,
         block_functions: Default::default(),
+        class_in_sloppy_code: false,
     }
 }
 

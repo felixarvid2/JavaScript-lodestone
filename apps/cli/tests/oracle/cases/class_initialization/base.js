@@ -150,10 +150,16 @@
 
     return out.join("\n");
 })()
-// case: a computed key's eval runs sloppy code
+// case: a computed key is strict code
+// ECMA-262 11.2.2 makes all of a class strict; QuickJS runs a computed key with the
+// strictness of the function around, where this `with` parses.
 (function () {
-    class SloppyEvalKey {
-        [eval("with ({ value: 'eval' }) value")]() { return 42; }
+    try {
+        class SloppyEvalKey {
+            [eval("with ({ value: 'eval' }) value")]() { return 42; }
+        }
+    } catch (error) {
+        return error.name;
     }
-    return new SloppyEvalKey().eval();
+    return "ran";
 })()

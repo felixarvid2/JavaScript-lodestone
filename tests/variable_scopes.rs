@@ -305,3 +305,30 @@ function e(p=eval('arguments=5')){ return arguments }                print(e(), 
 "#,
     );
 }
+
+#[test]
+fn the_heritage_and_computed_keys_of_a_class_are_strict_code() {
+    check(
+        r#"
+function name(f){ try { f(); return 'ran' } catch (e) { return e.name } }
+var frozen = Object.freeze({p: 1});
+print(name(() => { class b { [undeclared1 = 4](){} } }), 'ReferenceError');
+print(name(() => { class b extends (undeclared2 = null) {} }), 'ReferenceError');
+print(name(function(){ class b { [frozen.p = 4](){} } }), 'TypeError');
+print(name(function(){ class b { static [++frozen.p](){} } }), 'TypeError');
+print(name(function(){ class b { [delete Object.prototype](){} } }), 'TypeError');
+print(name(function(){ class b { [undeclared3 = 1] = 2 } }), 'ReferenceError');
+print(name(function(){ class b { get [eval('undeclared4 = 1')](){} } }), 'ReferenceError');
+print(name(function(){ class b { [(() => (undeclared5 = 1))()](){} } }), 'ReferenceError');
+print(name(function(){ class b { [class { [undeclared6 = 1](){} }](){} } }), 'ReferenceError');
+function scope(){ var k, o = {q: 'sq'}; var m = {__proto__: o, m(){
+  class b { static [k = typeof this + super.q + arguments[0]](){ return 1 } } return k }};
+  return m.m('a') }
+print(scope(), 'objectsqa');
+function keeps(){ class b { [eval('var ee = 1; ee')](){} } return typeof ee }
+print(keeps(), 'undefined');
+function* g(){ class b { static [yield 1](){ return 2 } } yield b.x() }
+var i = g(); i.next(); print(i.next('x').value, 2);
+"#,
+    );
+}

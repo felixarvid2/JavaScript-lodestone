@@ -367,6 +367,7 @@ mod tests {
             lazy: None,
             whole_first: false,
             block_functions: Default::default(),
+            class_in_sloppy_code: false,
         };
         parser.push_scope(ScopeKind::ClassPrivate);
         parser

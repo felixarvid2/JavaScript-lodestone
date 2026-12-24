@@ -329,6 +329,8 @@ pub(in crate::engine::compiler) struct Parser<'source> {
     /// `Function` constructor, and one that was a stub.
     pub(in crate::engine::compiler) whole_first: bool,
     pub(in crate::engine::compiler) block_functions: BlockFunctions,
+    /// The class being parsed is in a sloppy function.
+    pub(in crate::engine::compiler) class_in_sloppy_code: bool,
 }
 
 /// Functions declared in blocks of sloppy code. Annex B gives each a `var` of
