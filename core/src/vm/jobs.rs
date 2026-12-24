@@ -99,6 +99,11 @@ impl JobQueue {
         self.queue.iter().map(|(_, job)| job)
     }
 
+    /// The realms of the queued jobs.
+    pub(crate) fn realms(&self) -> impl Iterator<Item = u32> {
+        self.queue.iter().map(|&(realm, _)| realm)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
@@ -460,6 +465,12 @@ pub(crate) fn own_promise(cx: &mut Cx<'_>, constructor: Value) -> Result<Option<
     let promise = new_promise(cx, prototype)?;
     root(cx, Value::object(promise));
     Ok(Some(promise))
+}
+
+/// The realm that a `then` record names by its number, for the collector.
+pub(crate) fn reaction_realm(record: &crate::heap::object::Internal) -> Option<u32> {
+    let resolve = record.slots.get(CAPABILITY_RESOLVE)?;
+    resolve.as_int32().map(|realm| realm as u32)
 }
 
 /// [`new_capability`] for a `then` record, which only [`reaction_job`] reads:

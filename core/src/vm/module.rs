@@ -394,7 +394,7 @@ fn load_inner(
     );
     let source = source.map_err(|failure| compile_error(cx, failure))?;
     let module = record(cx, name, source)?;
-    cx.heap.modules.push(Value::object(module));
+    cx.heap.modules.push((cx.heap.realm, Value::object(module)));
     cx.host
         .modules
         .insert((cx.heap.realm, name.to_owned()), module);
@@ -490,6 +490,7 @@ fn evict_failed_load(cx: &mut Cx<'_>, heap_mark: usize, created: &[(String, Obje
     for read in heap_mark..cx.heap.modules.len() {
         let entry = cx.heap.modules[read];
         let is_tainted = entry
+            .1
             .as_object()
             .and_then(|module| positions.get(&module.index()).copied())
             .is_some_and(|pos| tainted[pos]);

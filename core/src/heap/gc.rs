@@ -455,6 +455,7 @@ impl Heap {
         let before = self.used_bytes();
         self.compiled.age();
         self.mark_from_roots();
+        self.bury_realms();
         self.process_weak();
         self.prune_caches();
         let freed = self.sweep();
@@ -541,6 +542,7 @@ impl Heap {
         self.payloads.internals.clear_marks();
         self.code.clear_marks();
         self.regexps.clear_marks();
+        self.clear_realm_marks();
     }
 
     /// Marks everything reachable from the root set. A reference to a freed
@@ -593,6 +595,7 @@ impl Heap {
         shapes.extend(self.closure_shapes.iter().flatten());
         shapes.extend(self.pending_closure_shapes.iter().flatten());
         shapes.extend(self.arguments_shapes.iter().flatten());
+        self.mark_root_realms(&mut stack, &mut shapes);
         self.mark_shapes(&mut shapes, &mut stack);
         self.gc.shape_stack = shapes;
         self.cells.mark(STATIC_CELL.0);
@@ -603,7 +606,8 @@ impl Heap {
                 .iter()
                 .map(|rejection| rejection.promise),
         );
-        stack.extend_from_slice(&self.modules);
+        let modules = self.modules.iter().filter(|&&(realm, _)| realm == 0);
+        stack.extend(modules.map(|&(_, module)| module));
         stack.extend(self.compiled.roots());
         self.drain::<false>(&mut stack);
         // Ephemerons: a weak map's value is live once its key is. Each weak
@@ -668,6 +672,7 @@ impl Heap {
                         stack.extend(values);
                     }
                     let header = *self.objects.get(index);
+                    let mut capability = None;
                     // Most objects share a shape already marked.
                     if !self.shapes.is_marked(header.shape.0) {
                         shapes.push(header.shape);
@@ -705,6 +710,11 @@ impl Heap {
                                     }
                                     _ => push_heap_values(stack, &internal.slots),
                                 }
+                                if internal.tag == InternalTag::PromiseReaction
+                                    && let Some(realm) = crate::vm::jobs::reaction_realm(internal)
+                                {
+                                    capability = Some(realm);
+                                }
                                 match &internal.data {
                                     // A module namespace's export keys.
                                     super::object::InternalData::Exports(keys) => {
@@ -720,6 +730,7 @@ impl Heap {
                         ObjectKind::Function => {
                             if self.payloads.functions.mark(header.payload) {
                                 let record = *self.payloads.functions.get(header.payload);
+                                self.mark_realm(record.realm, stack, &mut shapes);
                                 for link in [record.scope, record.home_object, record.fields] {
                                     if link != NONE {
                                         stack.push(Value::object(crate::ObjectId(link)));
@@ -737,6 +748,13 @@ impl Heap {
                             }
                         }
                         _ => {}
+                    }
+                    if let Some(realm) = capability {
+                        self.mark_realm(realm, stack, &mut shapes);
+                    }
+                    // A realm marked for its function brings shapes.
+                    if !shapes.is_empty() {
+                        self.mark_shapes(&mut shapes, stack);
                     }
                 }
                 Kind::String => {

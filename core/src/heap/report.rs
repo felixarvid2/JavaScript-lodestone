@@ -266,6 +266,8 @@ impl Heap {
                 + storage(&self.rejections)
                 + storage(&self.rejection_events)
                 + storage(&self.modules)
+                + self.realm_storage_bytes()
+                + storage(&self.outer_realms)
                 + storage(&self.pinned_atoms)
                 + storage(&self.held_atoms)
                 + self.jobs.capacity() * size_of::<Job>()

@@ -21,6 +21,8 @@ use oxide_core::{NativeCx, RealmId, Rooted, Runtime, RuntimeOptions, Throw, Valu
 use crate::builtins::promise::{OperationType, Promise};
 use crate::builtins_js::JsFunction;
 use crate::error::{EngineError, RuntimeLimitError};
+use boa_gc::{Gc, WeakGc};
+
 use crate::intrinsics::{Intrinsics, Originals, StandardConstructor};
 use crate::job::{Job, JobCallback, JobExecutor, SimpleJobExecutor};
 use crate::module::{IdleModuleLoader, Module, ModuleLoader};
@@ -30,7 +32,7 @@ use crate::property::{Attribute, PropertyDescriptor, PropertyKey};
 use crate::realm::Realm;
 use crate::string::Units;
 use crate::value::{JsBigInt, JsSymbol, JsVariant, SymbolRepr, immediate};
-use crate::{JsError, JsNativeError, JsResult, JsString, JsValue};
+use crate::{Finalize, JsData, JsError, JsNativeError, JsResult, JsString, JsValue, Trace};
 
 type DataMap = HashMap<TypeId, Rc<dyn Any>>;
 
@@ -81,7 +83,8 @@ pub(crate) struct State {
     pub hooks: Rc<dyn HostHooks>,
     pub executor: Rc<dyn JobExecutor>,
     pub loader: Rc<dyn ModuleLoader>,
-    pub(crate) objects: OnceCell<Originals>,
+    /// Owned by an object that lives as long as the realm.
+    objects: OnceCell<WeakGc<Originals>>,
     watch: Rc<Watch>,
     /// The long wide strings the embedder passed last, and the heap's strings
     /// of them: one it passes again is not another copy.
@@ -92,9 +95,14 @@ pub(crate) struct State {
     pub modules: RefCell<HashMap<PathBuf, Module>>,
 }
 
+/// The data of the object that keeps a realm's [`Originals`].
+#[derive(Trace, Finalize, JsData)]
+struct OriginalsOwner(Gc<Originals>);
+
 impl State {
-    pub fn objects(&self) -> &Originals {
-        self.objects.get().expect("a built context")
+    pub fn objects(&self) -> Gc<Originals> {
+        let objects = self.objects.get().and_then(WeakGc::upgrade);
+        objects.expect("a built context, its realm alive")
     }
 }
 
@@ -318,7 +326,11 @@ impl Context<'_> {
                 member(&prototype, "delete")?,
             ],
         };
-        let _ = context.state.objects.set(objects);
+        let objects = Gc::new(objects);
+        let _ = context.state.objects.set(WeakGc::new(&objects));
+        let owner = JsObject::from_proto_and_data(None, OriginalsOwner(objects));
+        let owner = context.object(&owner)?;
+        context.cx().keep_in_realm(Value::object(owner));
         Ok(())
     }
 
@@ -332,6 +344,7 @@ impl Context<'_> {
     /// that may reach each other should share an engine.
     pub fn create_realm(&mut self, mut builder: ContextBuilder) -> JsResult<RealmHandle> {
         let group = self.state.group.upgrade().expect("a live engine");
+        self.bury_states(&group);
         builder.executor = Some(Rc::clone(&self.state.executor));
         let realm = self.cx().create_realm();
         let realm = realm.map_err(|error| self.heap_error(error))?;
@@ -363,6 +376,38 @@ impl Context<'_> {
             return None;
         }
         Some(self.enter_state(&state, run))
+    }
+
+    /// Lets go of the context that [`Context::create_realm`] added: what is
+    /// left of it is collected once nothing reaches one of its functions.
+    /// Until then they work, and find the host data that was not removed.
+    /// Host data that owns its objects keeps them, and so the context.
+    pub fn release_realm(&mut self, handle: &RealmHandle) {
+        let Some(state) = handle.0.upgrade() else {
+            return;
+        };
+        let Some(group) = state.group.upgrade() else {
+            return;
+        };
+        if !Weak::ptr_eq(&state.group, &self.state.group) || state.realm == RealmId::MAIN {
+            return;
+        }
+        state.modules.borrow_mut().clear();
+        state.classes.borrow_mut().clear();
+        self.cx().release_realm(state.realm);
+        self.bury_states(&group);
+    }
+
+    /// Drops what is left of the contexts that were collected.
+    fn bury_states(&mut self, group: &Group) {
+        let cx = self.cx();
+        let (dead, live) = std::mem::take(&mut *group.states.borrow_mut())
+            .into_iter()
+            .partition(|(realm, _)| !cx.realm_is_alive(*realm));
+        *group.states.borrow_mut() = live;
+        // Only now: what a context held may run finalizers.
+        let dead: HashMap<RealmId, Rc<State>> = dead;
+        drop(dead);
     }
 
     pub(crate) fn enter_state<R>(
@@ -851,12 +896,23 @@ impl<'a> Context<'a> {
     pub fn collect_garbage(&mut self) {
         self.drop_unheld_wide();
         self.cx().run_gc();
+        if let Some(group) = self.state.group.upgrade() {
+            self.bury_states(&group);
+        }
     }
 
     /// Runs a full collection unless there is little to collect.
     pub fn collect_garbage_if_worthwhile(&mut self) {
         self.drop_unheld_wide();
         self.cx().run_gc_if_worthwhile();
+        if let Some(group) = self.state.group.upgrade() {
+            self.bury_states(&group);
+        }
+    }
+
+    /// The bytes the engine's heap takes, free places included.
+    pub fn heap_bytes(&self) -> usize {
+        self.heap_ref().bytes()
     }
 
     /// Tells that what the context holds so far, its globals, stays in use.

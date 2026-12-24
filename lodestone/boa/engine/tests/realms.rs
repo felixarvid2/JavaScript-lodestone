@@ -295,3 +295,116 @@ fn one_deadline_stops_them_all_and_the_next_entry_goes_on() {
         assert_eq!(inner.as_deref(), Some("b"));
     }
 }
+
+/// Counts the drops of a context's host data.
+struct Dropped(Rc<Cell<usize>>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+#[test]
+fn released_contexts_are_collected() {
+    let mut context = Context::default();
+    let dropped = Rc::new(Cell::new(0));
+    let mut sizes = Vec::new();
+    // As many as one page would hardly make; each a frame that came and went.
+    let rounds = if cfg!(debug_assertions) { 60 } else { 1000 };
+    for round in 0..rounds {
+        let handle = context.create_realm(ContextBuilder::new()).unwrap();
+        let global = context.in_realm(&handle, |context| {
+            context.insert_data(Dropped(Rc::clone(&dropped)));
+            text(
+                context,
+                "class A { #x = 1; static f(a) { return /a+(b)/g.exec(a) } };
+                 var held = [new A, A, () => arguments, new Proxy({}, {}), Symbol('x')];
+                 Promise.resolve(A).then(a => { held.push(a.f('aab')) });
+                 (function () { return arguments })(1);
+                 async function g() { await 1; await new Promise(() => {}) } g(); held.length",
+            );
+            context.global_object()
+        });
+        set(&mut context, "last", global.unwrap());
+        context.run_jobs().unwrap();
+        assert_eq!(text(&mut context, "last.held.length"), "6");
+        context.release_realm(&handle);
+        if round % 10 == 9 {
+            context.collect_garbage();
+            assert!(dropped.get() >= round, "{} of {round}", dropped.get());
+            sizes.push(context.heap_bytes());
+        }
+    }
+    text(&mut context, "last = null; 0");
+    context.collect_garbage();
+    assert_eq!(dropped.get(), rounds);
+    // The first rounds learn how much room to leave.
+    let (early, last) = (sizes[1], sizes[sizes.len() - 1]);
+    assert!(last < early + early / 10, "{sizes:?}");
+}
+
+#[test]
+fn what_is_held_of_a_released_context_works_on() {
+    let (mut context, handle) = two(Default::default());
+    context
+        .eval(Source::from_bytes(
+            "var f = other.eval(`
+                var count = 0;
+                (function (x) { count++; return [name(), /b/.test('abc'), new Map([[x, count]]).get(x),
+                    x instanceof Array, (() => typeof arguments)(), [3, 1].sort().join('')].join() })`);
+            var waiting = other.eval(`new Promise(done => { globalThis.done = done })`), done = other.done;
+            waiting.then(value => { log = name() + value });
+            var log, then = other.Promise.resolve(1).then(other.eval('x => name() + x'));
+            then.then(value => { log2 = value }); var log2;
+            other = null",
+        ))
+        .unwrap();
+    context.release_realm(&handle);
+    for round in 1..4 {
+        context.collect_garbage();
+        // New contexts do not take its place.
+        let other = context.create_realm(ContextBuilder::new()).unwrap();
+        context.in_realm(&other, |context| text(context, "var count = 9; [1].join()"));
+        context.release_realm(&other);
+        assert_eq!(
+            text(&mut context, "f([])"),
+            format!("b,true,{round},false,object,13")
+        );
+    }
+    context.run_jobs().unwrap();
+    text(&mut context, "f = null; done(7); 0");
+    context.collect_garbage();
+    context.run_jobs().unwrap();
+    assert_eq!(text(&mut context, "log + log2"), "a7b1");
+    // Then it goes.
+    text(&mut context, "waiting = done = then = null; 0");
+    context.collect_garbage();
+    context.collect_garbage();
+    assert!(context.in_realm(&handle, |_| ()).is_none());
+    assert_eq!(text(&mut context, "name()"), "a");
+}
+
+#[test]
+fn a_context_can_be_released_while_it_runs() {
+    let (mut context, handle) = two(Default::default());
+    let slot = Rc::new(RefCell::new(Some(handle.clone())));
+    let body = NativeFunction::from_copy_closure_with_captures(
+        |_, _, captures: &Captured, context| {
+            let handle = captures.0.take().expect("once");
+            context.release_realm(&handle);
+            context.collect_garbage();
+            Ok(JsString::from(name_of(context)).into())
+        },
+        Captured(slot),
+    );
+    context
+        .register_global_builtin_callable(js_string!("release"), 0, body)
+        .unwrap();
+    let source = "const f = other.release, g = () => 1; other = null; f() + name() + g()";
+    let inner = context.in_realm(&handle, |context| text(context, source));
+    assert_eq!(inner.as_deref(), Some("ab1"));
+    context.eval(Source::from_bytes("other = null")).unwrap();
+    context.collect_garbage();
+    assert!(context.in_realm(&handle, |_| ()).is_none());
+}

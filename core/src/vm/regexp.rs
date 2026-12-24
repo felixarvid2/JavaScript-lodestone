@@ -299,7 +299,7 @@ pub(crate) fn regexp_object_with(
             .lookup_own(object, Names::key(names.last_index))
             .expect("lastIndex");
         let shape = cx.heap.shape_of(object);
-        cx.heap.regexp_shapes.push(shape);
+        cx.heap.add_realm_shape(shape);
         cx.realm.regexp_instance_shape.set(Some((shape, slot)));
     }
     Ok(Value::object(object))
