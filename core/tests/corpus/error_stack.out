@@ -2,7 +2,7 @@ get stack set stack false true
 message string true string
 undefined undefined undefined true
 TypeError
-TypeError
+1 true undefined
 TypeError
 mine stack true
 getter true

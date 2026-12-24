@@ -208,16 +208,14 @@ pub(super) fn stack_get(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     ops::alloc_units(cx, &text)
 }
 
-/// `set Error.prototype.stack`: `SetterThatIgnoresPrototypeProperties`, for a
-/// string only.
+/// `set Error.prototype.stack`: `SetterThatIgnoresPrototypeProperties`. The
+/// proposal turns down what is not a string, browsers take it, and pages such
+/// as twitch.tv depend on that.
 pub(super) fn stack_set(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let Some(object) = site.this(cx).as_object() else {
         return Err(vm_error::type_error(cx, "not an object"));
     };
     let value = site.arg(cx, 0);
-    if value.as_string().is_none() {
-        return Err(vm_error::type_error(cx, "not a string"));
-    }
     if object == cx.realm.intrinsic(Intrinsic::ErrorPrototype) {
         return Err(vm_error::type_error(cx, "'stack' is read-only"));
     }
