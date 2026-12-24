@@ -202,13 +202,6 @@ impl NativeFunction {
     }
 }
 
-/// A host function whose context was released has nothing left to work with.
-#[cold]
-pub(crate) fn retired(context: &mut Context<'_>) -> oxide_core::Throw {
-    let error = crate::JsNativeError::typ().with_message("the document of this function is gone");
-    context.raise(error.into())
-}
-
 /// Runs `call` with the call's receiver and arguments, and gives the engine
 /// its result.
 fn enter(
@@ -219,9 +212,6 @@ fn enter(
 ) -> Result<Value, oxide_core::Throw> {
     let mut context = Context::new_native(Cx::Native(cx.reborrow()), state);
     context.announce();
-    if state.retired.get() {
-        return Err(retired(&mut context));
-    }
     // As Boa, a constructor receives `new.target` as `this`.
     let this = if site.is_construct() {
         site.new_target()

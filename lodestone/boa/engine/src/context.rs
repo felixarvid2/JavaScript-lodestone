@@ -21,8 +21,6 @@ use oxide_core::{NativeCx, RealmId, Rooted, Runtime, RuntimeOptions, Throw, Valu
 use crate::builtins::promise::{OperationType, Promise};
 use crate::builtins_js::JsFunction;
 use crate::error::{EngineError, RuntimeLimitError};
-use boa_gc::{Gc, WeakGc};
-
 use crate::intrinsics::{Intrinsics, Originals, StandardConstructor};
 use crate::job::{Job, JobCallback, JobExecutor, SimpleJobExecutor};
 use crate::module::{IdleModuleLoader, Module, ModuleLoader};
@@ -32,7 +30,7 @@ use crate::property::{Attribute, PropertyDescriptor, PropertyKey};
 use crate::realm::Realm;
 use crate::string::Units;
 use crate::value::{JsBigInt, JsSymbol, JsVariant, SymbolRepr, immediate};
-use crate::{Finalize, JsData, JsError, JsNativeError, JsResult, JsString, JsValue, Trace};
+use crate::{JsError, JsNativeError, JsResult, JsString, JsValue};
 
 type DataMap = HashMap<TypeId, Rc<dyn Any>>;
 
@@ -75,8 +73,6 @@ impl Group {
 /// What a context and its host functions share. There is one per realm.
 pub(crate) struct State {
     pub realm: RealmId,
-    /// Its host data are gone, and its host functions throw.
-    pub retired: Cell<bool>,
     /// The engine's hooks own the group.
     pub group: Weak<Group>,
     data: RefCell<Rc<DataMap>>,
@@ -85,8 +81,7 @@ pub(crate) struct State {
     pub hooks: Rc<dyn HostHooks>,
     pub executor: Rc<dyn JobExecutor>,
     pub loader: Rc<dyn ModuleLoader>,
-    /// Owned by an object that lives as long as the realm.
-    objects: OnceCell<WeakGc<Originals>>,
+    pub(crate) objects: OnceCell<Originals>,
     watch: Rc<Watch>,
     /// The long wide strings the embedder passed last, and the heap's strings
     /// of them: one it passes again is not another copy.
@@ -97,14 +92,9 @@ pub(crate) struct State {
     pub modules: RefCell<HashMap<PathBuf, Module>>,
 }
 
-/// The data of the object that keeps a realm's [`Originals`].
-#[derive(Trace, Finalize, JsData)]
-struct OriginalsOwner(Gc<Originals>);
-
 impl State {
-    pub fn objects(&self) -> Gc<Originals> {
-        let objects = self.objects.get().and_then(WeakGc::upgrade);
-        objects.expect("a built context, its realm alive")
+    pub fn objects(&self) -> &Originals {
+        self.objects.get().expect("a built context")
     }
 }
 
@@ -279,7 +269,6 @@ impl ContextBuilder {
     fn state(self, realm: RealmId, group: &Rc<Group>, watch: Rc<Watch>) -> Rc<State> {
         let state = Rc::new(State {
             realm,
-            retired: Cell::new(false),
             group: Rc::downgrade(group),
             data: RefCell::default(),
             classes: RefCell::default(),
@@ -333,11 +322,7 @@ impl Context<'_> {
                 member(&prototype, "delete")?,
             ],
         };
-        let objects = Gc::new(objects);
-        let _ = context.state.objects.set(WeakGc::new(&objects));
-        let owner = JsObject::from_proto_and_data(None, OriginalsOwner(objects));
-        let owner = context.object(&owner)?;
-        context.cx().keep_in_realm(Value::object(owner));
+        let _ = context.state.objects.set(objects);
         Ok(())
     }
 
@@ -405,8 +390,9 @@ impl Context<'_> {
 
     /// Lets go of the context that [`Context::create_realm`] added: what is
     /// left of it is collected once nothing reaches one of its functions.
-    /// The language's own functions work until then. Its host data go now,
-    /// as what they hold would keep it, and its host functions throw.
+    /// Until then it works as before, with its host data. They go with it, and
+    /// so do the objects that the host got while it ran: one the host still
+    /// has is refused with a `TypeError`.
     pub fn release_realm(&mut self, handle: &RealmHandle) {
         let Some(state) = handle.0.upgrade() else {
             return;
@@ -417,14 +403,7 @@ impl Context<'_> {
         if !Weak::ptr_eq(&state.group, &self.state.group) || state.realm == RealmId::MAIN {
             return;
         }
-        state.retired.set(true);
         self.cx().release_realm(state.realm);
-        let modules = state.modules.take();
-        let classes = state.classes.take();
-        let wide = state.wide.take();
-        let data = state.data.take();
-        // What they drop may ask for the context.
-        drop((modules, classes, wide, data));
         self.bury_states(&group);
     }
 
@@ -512,6 +491,11 @@ impl Context<'static> {
             return None;
         }
         self.announce();
+        if let Some(group) = self.state.group.upgrade()
+            && group.states.borrow().len() > 1
+        {
+            self.bury_states(&group);
+        }
         match std::mem::replace(&mut self.cx, Cx::Away) {
             Cx::Owned(runtime) => Some(Engine(runtime, Weak::clone(&self.state.group))),
             _ => unreachable!("just looked at"),

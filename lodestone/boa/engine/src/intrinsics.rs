@@ -3,7 +3,7 @@
 use oxide_core::Intrinsic;
 
 use crate::builtins_js::JsFunction;
-use crate::{Context, Finalize, JsObject, Trace};
+use crate::{Context, JsObject};
 
 /// A context's intrinsic objects.
 #[derive(Clone, Copy)]
@@ -113,7 +113,6 @@ fn function(object: JsObject) -> JsFunction {
 }
 
 /// Globals read once, before any script could change them.
-#[derive(Trace, Finalize)]
 pub(crate) struct Originals {
     pub error: JsObject,
     pub reflect: JsObject,

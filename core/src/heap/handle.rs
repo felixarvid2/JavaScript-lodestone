@@ -21,6 +21,8 @@ struct Slots {
     values: Vec<Value>,
     /// The [`Rooted`]s of each slot; 1 for a [`Handle`].
     owners: Vec<u32>,
+    /// The realm that ran when each was made.
+    realms: Vec<u32>,
     free: Vec<u32>,
 }
 
@@ -29,6 +31,10 @@ pub struct HandleTable {
     slots: RefCell<Slots>,
     /// The heap is gone.
     closed: Cell<bool>,
+    /// The running realm.
+    pub(crate) realm: Cell<u32>,
+    /// A handle was cleared because its realm was collected.
+    buried: Cell<bool>,
 }
 
 impl HandleTable {
@@ -38,10 +44,12 @@ impl HandleTable {
         if let Some(index) = slots.free.pop() {
             slots.values[index as usize] = value;
             slots.owners[index as usize] = 1;
+            slots.realms[index as usize] = self.realm.get();
             return Handle(index);
         }
         slots.values.push(value);
         slots.owners.push(1);
+        slots.realms.push(self.realm.get());
         Handle(slots.values.len() as u32 - 1)
     }
 
@@ -84,7 +92,10 @@ impl HandleTable {
     pub(super) fn storage_bytes(&self) -> usize {
         use super::report::storage;
         let slots = self.slots.borrow();
-        storage(&slots.values) + storage(&slots.owners) + storage(&slots.free)
+        storage(&slots.values)
+            + storage(&slots.owners)
+            + storage(&slots.realms)
+            + storage(&slots.free)
     }
 
     pub(super) fn close(&self) {
@@ -108,6 +119,36 @@ impl HandleTable {
         }
     }
 
+    /// As [`Self::each`], for the handles made while `realm` ran.
+    pub(super) fn each_of(&self, realm: u32, mut each: impl FnMut(usize, Value)) {
+        let slots = self.slots.borrow();
+        for (slot, &value) in slots.values.iter().enumerate() {
+            if slots.realms[slot] == realm && !value.is_empty() {
+                each(slot, value);
+            }
+        }
+    }
+
+    pub(super) fn realm_of(&self, slot: usize) -> u32 {
+        self.slots.borrow().realms[slot]
+    }
+
+    /// `realm` was collected: clears its handles to values that are not
+    /// `alive`, and makes the others the first realm's.
+    pub(super) fn bury(&self, realm: u32, alive: impl Fn(Value) -> bool) {
+        let slots = &mut *self.slots.borrow_mut();
+        for (slot, value) in slots.values.iter_mut().enumerate() {
+            if slots.realms[slot] != realm || value.is_empty() {
+                continue;
+            }
+            slots.realms[slot] = 0;
+            if value.is_heap() && !alive(*value) {
+                *value = Value::UNDEFINED;
+                self.buried.set(true);
+            }
+        }
+    }
+
     /// Clears the held values `dead` names.
     pub(super) fn clear(&self, mut dead: impl FnMut(usize, Value) -> bool) {
         for (slot, value) in self.slots.borrow_mut().values.iter_mut().enumerate() {
@@ -122,7 +163,8 @@ impl HandleTable {
 /// slot; the last one to drop releases it.
 pub struct Rooted {
     table: Rc<HandleTable>,
-    /// The held value: it never changes, and objects do not move.
+    /// The held value: it never changes, and objects do not move. Not to be
+    /// used when it [is gone](Self::is_gone).
     value: Value,
     slot: u32,
 }
@@ -133,15 +175,24 @@ impl Rooted {
         self.value
     }
 
-    /// Whether this holds a value of the heap with `table`.
+    /// Whether the value was collected with the realm in which it was rooted.
     #[inline]
-    pub fn belongs_to(&self, table: &Rc<HandleTable>) -> bool {
-        Rc::ptr_eq(&self.table, table)
+    pub fn is_gone(&self) -> bool {
+        self.table.buried.get()
+            && self.value.is_heap()
+            && self.table.slots.borrow().values[self.slot as usize] == Value::UNDEFINED
     }
 
-    /// Whether both hold values of one heap.
+    /// Whether this holds a value of the heap with `table`, one not
+    /// [gone](Self::is_gone).
+    #[inline]
+    pub fn belongs_to(&self, table: &Rc<HandleTable>) -> bool {
+        Rc::ptr_eq(&self.table, table) && !self.is_gone()
+    }
+
+    /// Whether both hold values of one heap, neither gone.
     pub fn same_heap(&self, other: &Rooted) -> bool {
-        Rc::ptr_eq(&self.table, &other.table)
+        self.belongs_to(&other.table) && !other.is_gone()
     }
 
     /// Whether the heap is gone, and the value with it.

@@ -469,6 +469,7 @@ impl Cx<'_> {
             self.realm.load(&self.heap.realms[to as usize]);
             self.heap.realm = to;
             self.heap.jobs.realm = to;
+            self.heap.handles().realm.set(to);
         }
         from
     }

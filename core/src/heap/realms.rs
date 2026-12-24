@@ -4,6 +4,11 @@
 //! roots until the embedder releases it; from then on the realm lives while
 //! something needs it: one of its functions, a job queued in it, or an entry
 //! that has yet to return to it. After that its number is free for another.
+//!
+//! So it is with what the embedder rooted while the realm ran: until the
+//! release each handle is a root, then the realm's handles live and die with
+//! it. The embedder's data of a document and the document's functions refer to
+//! each other, and neither keeps the other for ever.
 
 use alloc::vec::Vec;
 
@@ -19,7 +24,7 @@ enum Life {
 }
 
 pub(crate) struct RealmRoots {
-    /// Its global object and intrinsics, and what the embedder ties to it.
+    /// Its global object and intrinsics.
     values: Vec<Value>,
     /// As [`Heap::regexp_shapes`].
     shapes: Vec<ShapeId>,
@@ -105,6 +110,16 @@ impl Heap {
             roots.life = Life::Released;
             self.forget_closure_shapes();
         }
+    }
+
+    /// Whether the embedder let go of `realm`.
+    #[inline]
+    pub(super) fn is_released(&self, realm: u32) -> bool {
+        realm != 0
+            && self
+                .realm_roots
+                .get(realm as usize - 1)
+                .is_some_and(|roots| roots.life == Life::Released)
     }
 
     pub(crate) fn realm_is_alive(&self, realm: u32) -> bool {
@@ -202,21 +217,28 @@ impl Heap {
             return;
         }
         roots.marked = true;
+        let released = roots.life == Life::Released;
         stack.extend_from_slice(&roots.values);
         shapes.extend_from_slice(&roots.shapes);
         let modules = self.modules.iter().filter(|&&(of, _)| of == realm);
         stack.extend(modules.map(|&(_, module)| module));
+        if released {
+            self.push_realm_hosts(realm, stack);
+        }
     }
 
     /// After marking: buries the realms nothing needs any more.
     pub(super) fn bury_realms(&mut self) {
         let mut buried = false;
-        for roots in &mut self.realm_roots {
+        for index in 0..self.realm_roots.len() {
+            let roots = &mut self.realm_roots[index];
             if !roots.marked && roots.life == Life::Released {
                 roots.life = Life::Dead;
                 roots.values = Vec::new();
                 roots.shapes = Vec::new();
                 buried = true;
+                self.handles()
+                    .bury(index as u32 + 1, |value| self.value_marked(value));
             }
         }
         if buried {

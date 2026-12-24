@@ -262,7 +262,8 @@ impl<'a> NativeCx<'a> {
 
     /// Lets go of a realm: it lives on while one of its functions does, or a
     /// job, or an entry; then the collector frees it and its number may be
-    /// another's. The first realm stays.
+    /// another's. What was rooted while it ran lives as long
+    /// ([`Rooted::is_gone`](crate::Rooted::is_gone)). The first realm stays.
     pub fn release_realm(&mut self, realm: crate::RealmId) {
         self.heap.release_realm(realm.0);
     }
@@ -270,11 +271,6 @@ impl<'a> NativeCx<'a> {
     /// Whether a released realm has not been collected yet.
     pub fn realm_is_alive(&self, realm: crate::RealmId) -> bool {
         self.heap.realm_is_alive(realm.0)
-    }
-
-    /// Keeps `value` for as long as the running realm lives.
-    pub fn keep_in_realm(&mut self, value: Value) {
-        self.heap.add_realm_root(value);
     }
 
     /// The realm that runs.

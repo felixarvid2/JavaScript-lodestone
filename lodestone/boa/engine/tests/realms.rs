@@ -305,6 +305,11 @@ impl Drop for Dropped {
     }
 }
 
+struct Holds(JsObject);
+
+#[derive(Clone, boa_engine::Trace, boa_engine::Finalize)]
+struct HeldBy(#[unsafe_ignore_trace] Rc<Holds>);
+
 #[test]
 fn released_contexts_are_collected() {
     let mut context = Context::default();
@@ -316,6 +321,16 @@ fn released_contexts_are_collected() {
         let handle = context.create_realm(ContextBuilder::new()).unwrap();
         let global = context.in_realm(&handle, |context| {
             context.insert_data(Dropped(Rc::clone(&dropped)));
+            // What the host holds of a context does not keep it.
+            let global = context.global_object();
+            context.insert_data(Holds(global.clone()));
+            let captured = NativeFunction::from_copy_closure_with_captures(
+                |_, _, held: &HeldBy, _| Ok(held.0.0.clone().into()),
+                HeldBy(Rc::new(Holds(global))),
+            );
+            context
+                .register_global_callable(js_string!("captured"), 0, captured)
+                .unwrap();
             text(
                 context,
                 "class A { #x = 1; static f(a) { return /a+(b)/g.exec(a) } };
@@ -351,8 +366,7 @@ fn what_is_held_of_a_released_context_works_on() {
         .eval(Source::from_bytes(
             "var f = other.eval(`
                 var count = 0;
-                (function (x) { count++; const own = () => { try { return name() } catch (e) { return e instanceof TypeError ? 'gone' : e } };
-                    return [own(), /b/.test('abc'), new Map([[x, count]]).get(x),
+                (function (x) { count++; return [name(), /b/.test('abc'), new Map([[x, count]]).get(x),
                     x instanceof Array, (() => typeof arguments)(), [3, 1].sort().join('')].join() })`);
             var waiting = other.eval(`new Promise(done => { globalThis.done = done })`), done = other.done;
             waiting.then(value => { log = name() + value });
@@ -370,7 +384,7 @@ fn what_is_held_of_a_released_context_works_on() {
         context.release_realm(&other);
         assert_eq!(
             text(&mut context, "f([])"),
-            format!("gone,true,{round},false,object,13")
+            format!("b,true,{round},false,object,13")
         );
     }
     context.run_jobs().unwrap();
@@ -379,9 +393,17 @@ fn what_is_held_of_a_released_context_works_on() {
     context.run_jobs().unwrap();
     assert_eq!(text(&mut context, "log + log2"), "a7b1");
     // Then it goes.
+    let held = context.eval(Source::from_bytes("done")).unwrap();
+    let lost = context.in_realm(&handle, |context| context.eval(Source::from_bytes("done")));
+    let lost = lost.unwrap().unwrap().as_object().unwrap();
     text(&mut context, "waiting = done = then = null; 0");
     context.collect_garbage();
+    assert!(context.in_realm(&handle, |_| ()).is_some());
+    drop(held);
     context.collect_garbage();
+    let refused = lost.get(js_string!("name"), &mut context).unwrap_err();
+    assert!(refused.to_string().starts_with("TypeError"));
+    drop(lost);
     assert!(context.in_realm(&handle, |_| ()).is_none());
     assert_eq!(text(&mut context, "name()"), "a");
 }
@@ -402,10 +424,9 @@ fn a_context_can_be_released_while_it_runs() {
     context
         .register_global_builtin_callable(js_string!("release"), 0, body)
         .unwrap();
-    let source = "const f = other.release, g = () => 1; other = null; \
-                  f() + (() => { try { name() } catch (e) { return e.name } })() + g()";
+    let source = "const f = other.release, g = () => 1; other = null; f() + name() + g()";
     let inner = context.in_realm(&handle, |context| text(context, source));
-    assert_eq!(inner.as_deref(), Some("aTypeError1"));
+    assert_eq!(inner.as_deref(), Some("ab1"));
     context.eval(Source::from_bytes("other = null")).unwrap();
     context.collect_garbage();
     assert!(context.in_realm(&handle, |_| ()).is_none());
@@ -462,7 +483,7 @@ fn the_host_moves_the_engine_between_contexts() {
     assert_eq!(text(&mut made, "typeof other"), "undefined");
     let mut engine = made.take_engine().unwrap();
     engine.release_realm(&made.realm_handle());
-    assert_eq!(name_of(&made), "none");
+    assert_eq!(name_of(&made), "c");
     context.set_engine(engine);
     context.collect_garbage();
     assert_eq!(text(&mut context, "name()"), "a");
