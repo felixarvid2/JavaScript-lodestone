@@ -214,3 +214,18 @@ function e(){ return eval('var arguments = 3; arguments') }           print(e(),
 "#,
     );
 }
+
+#[test]
+fn a_direct_eval_can_hide_the_name_of_a_function_expression() {
+    check(
+        r#"
+var a = function h(){ eval('var h = 1'); return h };                  print(a(), 1);
+var b = function h(){ var q = () => h; eval('var h = 1'); return [q(), eval('h')] };
+                                                                     print(b(), '1,1');
+var c = function h(p = eval('var h = 2'), q = () => h){ return [q(), h] }; print(c(), '2,2');
+var d = function h(){ return eval('var h; h') };                      print(d(), '');
+var e = function h(){ eval('h = 3'); return typeof h };               print(e(), 'function');
+var f = function h(){ eval('var h = 1'); delete h; return typeof h };  print(f(), 'function');
+"#,
+    );
+}

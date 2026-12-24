@@ -1915,7 +1915,11 @@ fn resolve_identifier_path(
             };
 
             if let Some((binding, behind_eval_vars)) = exact {
-                if behind_eval_vars && pseudo.is_none() {
+                // A function expression's own name is outside its variables too.
+                if pseudo.is_none()
+                    && (behind_eval_vars
+                        || matches!(binding.kind, BindingKind::FunctionName { .. }))
+                {
                     push_owned_eval_variable_sources(
                         tree,
                         owner,
@@ -1991,6 +1995,18 @@ fn resolve_identifier_path(
             }
         };
         if let Some(binding) = own_binding {
+            if pseudo.is_none()
+                && matches!(binding.kind, BindingKind::FunctionName { .. })
+                && !matches!(tree.functions[owner].kind, FunctionKind::Eval(_))
+            {
+                push_owned_eval_variable_sources(
+                    tree,
+                    owner,
+                    consuming_function,
+                    terminal_scope_kind,
+                    &mut sources,
+                )?;
+            }
             let fallback_readonly = binding_is_readonly(binding.kind);
             let fallback =
                 resolved_binding_operation(tree, owner, consuming_function, binding, access, name)?;
