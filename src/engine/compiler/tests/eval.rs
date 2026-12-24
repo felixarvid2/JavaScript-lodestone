@@ -641,7 +641,10 @@ fn sloppy_eval_function_owns_hidden_variable_object_and_orders_eval_pseudo_bindi
     let arguments = names.iter().position(|name| name == "arguments").unwrap();
     let private_name = names.iter().position(|name| name == "named").unwrap();
     assert!(authored < object);
-    assert!(object < arguments);
+    // The arguments object of a simple parameter list is in the function's variable
+    // environment (FunctionDeclarationInstantiation), so `eval('var arguments')` reuses it.
+    // QuickJS looks it up behind `<var>`.
+    assert!(arguments < object);
     assert!(object < private_name);
     let function_name_local = function
         .metadata()

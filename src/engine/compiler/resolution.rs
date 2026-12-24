@@ -738,18 +738,6 @@ fn link_eval_environment(
                         BindingKind::Normal if binding.behind_eval_vars => 3,
                         BindingKind::FunctionName { .. } => 4,
                         BindingKind::Normal
-                            if matches!(
-                                binding.storage,
-                                BindingStorage::Local(index)
-                                    if function.arguments_local == Some(index)
-                                        && function
-                                            .eval_variable_object_local
-                                            .is_some_and(|object| index > object)
-                            ) =>
-                        {
-                            3
-                        }
-                        BindingKind::Normal
                         | BindingKind::Lexical { .. }
                         | BindingKind::WithObject
                         | BindingKind::PrivateField { .. }

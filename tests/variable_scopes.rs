@@ -200,3 +200,17 @@ function l(p=1){ var arguments; eval('var arguments=8'); return arguments }
 "#,
     );
 }
+
+#[test]
+fn a_direct_eval_shares_the_arguments_object_of_a_simple_parameter_list() {
+    check(
+        r#"
+function a(){ eval('var arguments = 1'); return arguments }           print(a(5), 1);
+function b(){ eval('var arguments'); return arguments.length }        print(b(5, 6), 2);
+function c(x){ eval('var arguments = 1'); x = 2; return [typeof x, arguments] }
+                                                                     print(c(0), 'number,1');
+function d(){ eval('function arguments(){}'); return typeof arguments } print(d(), 'function');
+function e(){ return eval('var arguments = 3; arguments') }           print(e(), 3);
+"#,
+    );
+}
