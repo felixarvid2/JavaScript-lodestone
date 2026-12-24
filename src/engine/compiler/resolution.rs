@@ -343,6 +343,9 @@ fn install_eval_variable_objects(tree: &mut FunctionTree) -> Result<(), Error> {
                     "function retained unnecessary parameter-eval state",
                 ));
             }
+            if body_declares_arguments(function, arguments_name) {
+                install_parameter_eval_arguments(function, arguments_name)?;
+            }
             continue;
         }
         if function.eval_variable_object_local.is_some()
@@ -393,6 +396,20 @@ fn allocate_hidden_eval_object(
         None,
     );
     Ok(index)
+}
+
+/// Whether the body of a function with parameter initializers has a `var` or a function
+/// named `arguments`. That is a second variable then: the initializers, and the closures made
+/// in them, keep the arguments object (FunctionDeclarationInstantiation).
+fn body_declares_arguments(function: &FunctionIr, arguments_name: NameId) -> bool {
+    matches!(function.kind, FunctionKind::Ordinary | FunctionKind::Method)
+        && function.parameter_scope.is_some()
+        && !function.parameter_names.contains(&arguments_name)
+        && function.scopes[function.var_scope.index()]
+            .bindings
+            .iter()
+            .filter_map(|binding| function.bindings.get(binding.0))
+            .any(|binding| binding.name == arguments_name && binding.declaration_span.is_some())
 }
 
 /// QuickJS gives sloppy ordinary functions with parameter direct eval two

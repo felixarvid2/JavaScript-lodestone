@@ -229,3 +229,25 @@ var f = function h(){ eval('var h = 1'); delete h; return typeof h };  print(f()
 "#,
     );
 }
+
+#[test]
+fn var_arguments_is_apart_from_the_arguments_object_of_the_parameters() {
+    check(
+        r#"
+function a(p=()=>arguments){ var arguments; return [typeof arguments, arguments === p()] }
+                                                                     print(a(), 'object,true');
+function b(x, p=()=>arguments){ var arguments = 1; return [arguments, typeof p(), p().length] }
+                                                                     print(b(1), '1,object,1');
+function c(p=()=>arguments){ var r = arguments.length; arguments = 3; return [r, typeof p(), arguments] }
+                                                                     print(c(), '0,number,3');
+function d(p=()=>arguments){ var arguments; var r = arguments.length; arguments = 3; return [r, typeof p(), arguments] }
+                                                                     print(d(), '0,object,3');
+function e(p=()=>arguments){ function arguments(){}; return [typeof arguments, typeof p()] }
+                                                                     print(e(), 'function,object');
+function f(p=()=>()=>arguments){ var {arguments} = {arguments: 1}; return [arguments, p()()[1]] }
+                                                                     print(f(undefined, 'x'), '1,x');
+function g(p=arguments){ var arguments = 1; return [p.length, arguments] }
+                                                                     print(g(undefined, 2), '2,1');
+"#,
+    );
+}
