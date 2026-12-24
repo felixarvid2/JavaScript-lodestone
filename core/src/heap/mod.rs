@@ -205,7 +205,7 @@ pub struct Heap {
     /// No object used as a prototype has an index property or is exotic: a
     /// write into an element hole cannot meet an inherited setter or read-only
     /// index, so the loop's dense write may fill it. Cleared for good the first
-    /// time that stops holding.
+    /// time that stops holding; then [`Heap::holes_plain`] asks each chain.
     pub(crate) holes_writable: bool,
     /// The shapes every realm compares its regular expressions and their
     /// prototype with, marked as roots: a freed shape's number would be
@@ -989,10 +989,33 @@ impl Heap {
         }
     }
 
-    /// Whether a write into an element hole may skip the prototype chain.
+    /// Whether an element hole of `object` may be read as `undefined` and
+    /// written without its prototype chain: nothing in the chain answers for
+    /// an index.
     #[inline]
-    pub fn holes_writable(&self) -> bool {
-        self.holes_writable
+    pub fn holes_plain(&self, object: ObjectId) -> bool {
+        self.holes_writable || self.chain_without_indices(object)
+    }
+
+    /// Some prototype in this heap has indices (an embedder's window has one
+    /// for its frames, a page may make its own); this chain seldom has.
+    #[inline(never)]
+    fn chain_without_indices(&self, object: ObjectId) -> bool {
+        let mut next = self.prototype_of(object);
+        while let Some(prototype) = next {
+            let header = self.objects.get(prototype.0);
+            // An object that is not sparse has every index in its element
+            // range; of the others only their names could tell.
+            if !header.kind.has_elements()
+                || header.kind == ObjectKind::Arguments
+                || header.has(flags::SPARSE)
+                || header.elements().len != 0
+            {
+                return false;
+            }
+            next = self.prototype_of(prototype);
+        }
+        true
     }
 
     pub fn push_element(&mut self, array: ObjectId, value: Value) -> Result<(), HeapError> {

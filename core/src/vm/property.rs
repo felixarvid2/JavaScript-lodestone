@@ -953,7 +953,7 @@ pub(crate) fn set_on(
             if heap.lookup_own(object, key).is_none()
                 && dense(heap, object, index)
                 && header.has(flags::EXTENSIBLE)
-                && heap.holes_writable()
+                && heap.holes_plain(object)
                 && !(header.kind == ObjectKind::Array
                     && header.has(flags::LENGTH_READONLY)
                     && index >= header.payload)

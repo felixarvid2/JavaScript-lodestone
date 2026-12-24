@@ -495,3 +495,82 @@ fn group_by_makes_dense_arrays() {
         "0,1,NaN;1,3;2;1;true;true;a,a;3",
     );
 }
+
+/// What every array method that has a direct path makes of a hole at index 1.
+const HOLES: &str = "function holes(make) {
+       var out = [];
+       var add = (name, f) => { var a = make([5, , 7]); var r = f(a);
+         out.push(name + ':' + (Array.isArray(r) ? '[' + Array.from(r, String) + ']' : String(r))
+                  + (Object.hasOwn(a, 1) ? '!' : '')); };
+       add('indexOf', a => a.indexOf(9)); add('lastIndexOf', a => a.lastIndexOf(9));
+       add('includes', a => a.includes(9)); add('slice', a => a.slice(0, 2));
+       add('concat', a => a.concat([1])); add('splice', a => a.splice(1, 1));
+       add('shift', a => (a.shift(), a[0])); add('unshift', a => (a.unshift(1), a[2]));
+       add('join', a => a.join('-')); add('reverse', a => (a.reverse(), a[1]));
+       add('push', a => a.push(1)); add('fill', a => a.fill(3)[1]);
+       add('store', a => { a[1] = 4; return a[1]; });
+       add('append', a => { a[3] = 4; return a.length; });
+       return out.join(' ');
+     }
+     var same = (a) => a, on = proto => a => Object.setPrototypeOf(a, proto);
+     var own = o => Object.assign(Object.create(Array.prototype), o);";
+
+#[test]
+fn prototypes_with_indices_matter_to_their_own_objects_only() {
+    let check = |source: &str, expected: &str| check(&format!("{HOLES} {source}"), expected);
+    // Prototypes with indices, but of something else.
+    check(
+        "var f = function() {}; f[1] = 9;
+             for (var p of [Object('abc'), new Uint8Array(3), [1, 2], new Proxy([], {}), f,
+                            (function() { return arguments; })(1, 2)]) Object.create(p);
+             holes(same)",
+        "indexOf:-1 lastIndexOf:-1 includes:false slice:[5,undefined] \
+         concat:[5,undefined,7,1] splice:[undefined]! shift:undefined! unshift:undefined! \
+         join:5--7 reverse:undefined push:4 fill:3! store:4! append:4",
+    );
+    // The array's own, and one two steps up.
+    check(
+        "holes(on(own({1: 9})))",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    check(
+        "holes(on(Object.create(own({1: 9}))))",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    // A function, a frozen object and a proxy with one.
+    check(
+        "var f = function() {}; f[1] = 9; Object.setPrototypeOf(f, Array.prototype); holes(on(f))",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    check(
+        "var a = on(Object.freeze(own({1: 9})))([5, , 7]); a[1] = 4; [a[1], a.indexOf(9)].join()",
+        "9,1",
+    );
+    check(
+        "holes(on(new Proxy(own({1: 9}), {})))",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    // Those of every array.
+    check(
+        "Object.create([1]); Array.prototype[1] = 9; var r = holes(same);
+             delete Array.prototype[1]; r",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    check(
+        "Object.create([1]); Object.prototype[1] = 9; var r = holes(same);
+             delete Object.prototype[1]; r",
+        "indexOf:1 lastIndexOf:1 includes:true slice:[5,9] concat:[5,9,7,1] splice:[9]! \
+         shift:9! unshift:9! join:5-9-7 reverse:9 push:4 fill:3! store:4! append:4",
+    );
+    // One that comes later.
+    check(
+        "Object.create([1]); var p = own({}); var a = on(p)([5, , 7]); var r = [a.indexOf(9)];
+             p[1] = 9; r.push(a.indexOf(9)); r.join()",
+        "-1,1",
+    );
+}

@@ -88,7 +88,7 @@ Details of the hit paths:
 - **Globals.** An entry holds the absolute index of the value. Every insert, remove or reflag on the global object's dictionary, and every move of its slots, bumps `global_generation`; a value write does not. A wrap of the generation clears every global entry. A miss looks up the global lexical environment first, then the global object's own data property.
 - **Construction.** A constructed receiver or empty object literal reserves at least four slots. When a constructor's frame returns to its `New`, `learn_receiver_size` raises the entry's slot count to the receiver shape's width (capped at twice the dictionary threshold), so the next construction reserves what the constructor added.
 
-Element access has no cache: `GetElem` and `SetElem` read and write an array's or ordinary object's dense elements inline for a non-negative `Int32` key, and a typed array's through `typed::fast_get` and `fast_set`. A hole is filled inline only while no object used as a prototype has an index property or is exotic (`Heap::holes_writable`).
+Element access has no cache: `GetElem` and `SetElem` read and write an array's or ordinary object's dense elements inline for a non-negative `Int32` key, and a typed array's through `typed::fast_get` and `fast_set`. A hole is filled inline only while nothing in the object's prototype chain answers for an index (`Heap::holes_plain`): one flag says so for the whole heap until some prototype has indices, and then each chain is asked.
 
 A typed array's view carries the number of its buffer's record and, for a
 buffer of fixed length, its own length, so an access checks one index.

@@ -156,11 +156,11 @@ fn root(cx: &mut Cx<'_>, value: Value) {
 // ---- element access ----
 
 /// Whether `object` is an array whose elements may be read directly: dense
-/// and with no index property on any prototype.
+/// and with no index property on its prototypes.
 #[inline]
 fn plain(cx: &Cx<'_>, object: ObjectId) -> bool {
     let header = cx.heap.header(object);
-    header.kind == ObjectKind::Array && !header.has(flags::SPARSE) && cx.heap.holes_writable()
+    header.kind == ObjectKind::Array && !header.has(flags::SPARSE) && cx.heap.holes_plain(object)
 }
 
 /// Whether elements may also be written directly: extensible, with a
