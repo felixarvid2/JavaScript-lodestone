@@ -181,6 +181,16 @@ impl<'source> Parser<'source> {
                     false,
                     IdentifierContext::Argument,
                 )?;
+                // The token after `async` was read around the arrow, where `await` can be
+                // a name, which it cannot be in the parameters (15.9.1). QuickJS allows it.
+                if execution_kind == BytecodeFunctionKind::Async
+                    && self.identical_name(&identifier, "await")
+                {
+                    return Err(Error::syntax(
+                        "'await' is a reserved identifier",
+                        token.span,
+                    ));
+                }
                 let parameter = self.intern_identifier(&identifier);
                 self.register_plain_identifier_parameter(parameter, token.span)?;
                 parameter_tokens.push((identifier, token.span));

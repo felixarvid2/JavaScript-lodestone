@@ -352,3 +352,11 @@ Promise.resolve()
     .then(function () {
         print(events.join("|"));
     });
+// case: await cannot name an async arrow's one parameter
+// ECMA-262 15.9.1; QuickJS accepts it.
+try {
+    eval("async await => 1");
+    print("accepted");
+} catch (error) {
+    print(error.name);
+}

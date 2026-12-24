@@ -164,8 +164,6 @@ promise.then(undefined, function (error) {
 #[test]
 fn async_arrow_contextual_tokens_match_pinned_quickjs() {
     const VALID: &[&str] = &[
-        "var arrow = async await => 42; arrow().then(print);",
-        r"var arrow = async aw\u0061it => 42; arrow().then(print);",
         r#"
 function* outer() {
     return async (value = (yield) => yield) => value;
@@ -176,6 +174,12 @@ outer().next().value().then(function (value) {
 "#,
         // `(await) =>` in an arrow's parameters, where `await` is reserved
         // around them, is not here: QUICKJS-SPEC-104.
+    ];
+    // `await` cannot name an async arrow's parameter (ECMA-262 15.9.1): QuickJS
+    // accepts these two (QUICKJS-SPEC-114).
+    const REJECTED_HERE: &[&str] = &[
+        "var arrow = async await => 42; arrow().then(print);",
+        r"var arrow = async aw\u0061it => 42; arrow().then(print);",
     ];
     const INVALID: &[&str] = &[
         "var arrow = async (await) => 1;",
@@ -196,7 +200,7 @@ outer().next().value().then(function (value) {
         );
         assert_eq!(String::from_utf8_lossy(&oxide.stdout), "42\n");
     }
-    for source in INVALID {
+    for source in INVALID.iter().chain(REJECTED_HERE) {
         let oxide = run(env!("CARGO_BIN_EXE_qjs").as_ref(), source);
         assert!(
             !oxide.status.success(),
