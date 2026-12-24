@@ -184,3 +184,4 @@ control_flow/annex_b_statements / first masked const remains read-only after a d
 control_flow/annex_b_statements / var initializer still observes a masked Program const	QUICKJS-SPEC-111
 class_initialization/base / a computed key is strict code	QUICKJS-SPEC-113
 async_functions/generator / await cannot name an async arrow's one parameter	QUICKJS-SPEC-114
+async_functions/generator / a generator or async expression cannot take its keyword as its name	QUICKJS-SPEC-115

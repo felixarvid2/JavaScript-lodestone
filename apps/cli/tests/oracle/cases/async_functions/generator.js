@@ -360,3 +360,16 @@ try {
 } catch (error) {
     print(error.name);
 }
+// case: a generator or async expression cannot take its keyword as its name
+// ECMA-262 15.5, 15.8; QuickJS accepts both inside a function of the same kind.
+[
+    "function* outer() { (function* yield() {}); }",
+    "async function outer() { (async function await() {}); }",
+].forEach(function (source) {
+    try {
+        eval(source);
+        print("accepted");
+    } catch (error) {
+        print(error.name);
+    }
+});

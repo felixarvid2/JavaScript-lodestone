@@ -182,11 +182,9 @@ impl<'source> Parser<'source> {
                 self.advance()?;
                 Some((identifier, span))
             }
-            // QuickJS consumes a contextual TOK_YIELD as the name of any
-            // sloppy FunctionExpression. This is deliberately token-sensitive:
-            // an outer generator produces TOK_YIELD and therefore permits
-            // `(function* yield(){})`, while the same spelling at top level is
-            // TOK_IDENT and is rejected below for a generator expression.
+            // In a generator, `yield` is a keyword, but it can name a sloppy
+            // function expression there (`[~Yield]`). A generator expression
+            // of that name is rejected with the definition.
             TokenKind::Keyword(crate::engine::compiler::lexer::Keyword::Yield)
                 if !require_name && !parent_context.strict =>
             {
@@ -200,11 +198,8 @@ impl<'source> Parser<'source> {
                 self.advance()?;
                 Some((identifier, span))
             }
-            // QuickJS has the same token-sensitive FunctionExpression escape
-            // hatch for TOK_AWAIT when the enclosing script is not a module.
-            // An async parent lexes this spelling as TOK_AWAIT and therefore
-            // admits it, while top-level `await` arrives as TOK_IDENT and the
-            // async-expression early error below still rejects it.
+            // The same for `await` in an async function outside modules. An
+            // async expression of that name is rejected with the definition.
             TokenKind::Keyword(crate::engine::compiler::lexer::Keyword::Await)
                 if !require_name && !parent_context.module =>
             {
@@ -236,10 +231,10 @@ impl<'source> Parser<'source> {
         header: FunctionDefinitionHeader<'source>,
         private_name_binding: bool,
     ) -> Result<ParsedFunctionDefinition, Error> {
-        // Preserve QuickJS's token-sensitive declaration/expression asymmetry.
-        // A top-level generator-expression name arrives as TOK_IDENT and is
-        // reserved, while contextual TOK_YIELD from an outer sloppy generator
-        // is admitted by quickjs.c:36419-36439.
+        // A generator expression's name is read with `[+Yield]` and an async
+        // function expression's with `[+Await]`, whatever is around them
+        // (15.5, 15.6, 15.8). A declaration's name follows its surroundings.
+        // QuickJS allows these two where the word is a keyword around them.
         if private_name_binding
             && matches!(
                 header.execution_kind,
@@ -247,16 +242,9 @@ impl<'source> Parser<'source> {
             )
             && let Some((identifier, span)) = &header.name
             && self.identical_name(identifier, "yield")
-            && (!header.parent_context.generator
-                || header.parent_context.strict
-                || identifier.has_escape
-                || identifier.keyword_hint != Some(crate::engine::compiler::lexer::Keyword::Yield))
         {
             return Err(Error::syntax("'yield' is a reserved identifier", *span));
         }
-        // Pinned QuickJS rejects an identifier-token `await` as an async
-        // FunctionExpression name. The contextual TOK_AWAIT admitted above is
-        // a separate legacy path and must survive this early error.
         if private_name_binding
             && matches!(
                 header.execution_kind,
@@ -264,10 +252,6 @@ impl<'source> Parser<'source> {
             )
             && let Some((identifier, span)) = &header.name
             && self.identical_name(identifier, "await")
-            && (!header.parent_context.async_function
-                || header.parent_context.module
-                || identifier.has_escape
-                || identifier.keyword_hint != Some(crate::engine::compiler::lexer::Keyword::Await))
         {
             return Err(Error::syntax("'await' is a reserved identifier", *span));
         }

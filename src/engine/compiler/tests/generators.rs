@@ -171,7 +171,6 @@ fn generator_lexical_context_matches_nested_function_and_arrow_boundaries() {
         "(function* await(){ yield 1; })",
         "function* outer(){ function ordinary(){ var yield=1; return yield; } (()=>yield); yield 2; }",
         "function* outer(){ (function yield(){}); yield 1; }",
-        "function* outer(){ (function* yield(){}); yield 1; }",
     ] {
         compile_unlinked_script(source).unwrap_or_else(|error| {
             panic!("generator lexical context rejected {source:?}: {error}")
@@ -185,6 +184,9 @@ fn generator_lexical_context_matches_nested_function_and_arrow_boundaries() {
         "function* g(){ yield 3 + yield 4; }",
         "function* g(){ function yield(){} }",
         "function* g(){ 'use strict'; (function* yield(){}); }",
+        // A generator expression's own name is read with `[+Yield]` wherever it
+        // is. QuickJS accepts this one inside a sloppy generator.
+        "function* outer(){ (function* yield(){}); yield 1; }",
         "function* g(){ for ({ yield } in [{}]); }",
         "'use strict'; for ({ yield } in [{}]);",
     ] {

@@ -914,13 +914,11 @@ fn async_function_lexical_context_and_async_generator_frontiers_match_quickjs() 
 }
 
 #[test]
-fn function_expression_await_name_preserves_quickjs_parent_token_asymmetry() {
+fn function_expression_await_name_follows_the_kind_of_the_expression() {
     for source in [
         "async function outer(){ return function await(){}; }",
         "async function outer(){ return function* await(){}; }",
-        "async function outer(){ return async function await(){}; }",
         "async function outer(value = function await(){}) { return value; }",
-        "async function outer(){ 'use strict'; return async function await(){}; }",
         "async function await(){}",
     ] {
         compile_unlinked_script(source)
@@ -929,6 +927,10 @@ fn function_expression_await_name_preserves_quickjs_parent_token_asymmetry() {
 
     for source in [
         "(async function await(){})",
+        // An async expression's own name is read with `[+Await]` wherever it is.
+        // QuickJS accepts these two inside an async function.
+        "async function outer(){ return async function await(){}; }",
+        "async function outer(){ 'use strict'; return async function await(){}; }",
         "async function outer(){ function await(){} }",
         "async function outer(){ function* await(){} }",
         "async function outer(){ async function await(){} }",
