@@ -176,3 +176,27 @@ print(other.length, 0);
 "#,
     );
 }
+
+#[test]
+fn a_direct_eval_in_the_body_declares_outside_the_parameters() {
+    check(
+        r#"
+function a(p=1, q=()=>p){ eval('var p=2'); return [p, q()] }          print(a(), '2,1');
+function b(p=1, q=()=>p){ eval('var p'); return [p, q()] }            print(b(), ',1');
+function c(p=1, q=()=>p){ eval('function p(){}'); return [typeof p, q()] }
+                                                                      print(c(), 'function,1');
+function d(p=1){ var r=[p], g=()=>p; r.push(g()); eval('var p=2'); r.push(p, g()); return r }
+                                                                      print(d(), '1,1,2,2');
+function e(p=1, q=()=>p){ eval('p=3'); return [p, q()] }              print(e(), '3,3');
+function f(p=1, q=()=>p){ var p; eval('var p=2'); return [p, q()] }   print(f(), '2,1');
+function g(p=1){ eval('var p=2'); return [delete p, p, delete p, p] } print(g(), 'true,1,false,1');
+function h({p}, q=()=>p){ eval('var p=9'); return [p, q()] }          print(h({p: 2}), '9,2');
+function i(p=1){ eval('var arguments=8'); return arguments }          print(i(), 8);
+function j(p=1, q=()=>arguments){ eval('var arguments=7'); return [arguments, q().length] }
+                                                                      print(j(3), '7,1');
+function k(p=1){ eval('var arguments'); return arguments }            print(k(1, 2), '');
+function l(p=1){ var arguments; eval('var arguments=8'); return arguments }
+                                                                      print(l(), 8);
+"#,
+    );
+}

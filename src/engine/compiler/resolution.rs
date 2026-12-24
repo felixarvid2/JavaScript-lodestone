@@ -272,6 +272,12 @@ fn share_parameters(tree: &mut FunctionTree) -> Result<(), Error> {
         let Some(parameter_scope) = function.parameter_scope else {
             continue;
         };
+        // A direct eval in the body can declare a variable that hides a parameter.
+        let body_eval = function.eval_variable_object_local.is_some()
+            && function.ops.iter().any(|operation| {
+                matches!(operation.op, IrOp::EvalCall { scope, .. }
+                    if !function.scope_is_within(scope, parameter_scope))
+            });
         for index in 0..function.scopes[parameter_scope.index()].bindings.len() {
             let parameter = function.scopes[parameter_scope.index()].bindings[index];
             let (name, storage) = {
@@ -289,6 +295,10 @@ fn share_parameters(tree: &mut FunctionTree) -> Result<(), Error> {
             let arguments_object = function
                 .arguments_local
                 .is_some_and(|local| binding.storage == BindingStorage::Local(local));
+            // A `var arguments` that made the binding has its place in the source.
+            let declared_by_body =
+                binding.is_redeclared || (arguments_object && binding.declaration_span.is_some());
+            binding.behind_eval_vars = body_eval && !declared_by_body;
             if binding.is_redeclared || arguments_object {
                 if let BindingStorage::Argument(argument) = binding.storage {
                     function.parameter_var_copies.push((local, argument));
@@ -725,7 +735,8 @@ fn link_eval_environment(
                     match binding.kind {
                         BindingKind::EvalVariableObject => 1_u8,
                         BindingKind::ArgEvalVariableObject => 2,
-                        BindingKind::FunctionName { .. } => 3,
+                        BindingKind::Normal if binding.behind_eval_vars => 3,
+                        BindingKind::FunctionName { .. } => 4,
                         BindingKind::Normal
                             if matches!(
                                 binding.storage,
@@ -1884,9 +1895,14 @@ fn resolve_identifier_path(
                 let exact = current
                     .binding_named_where(name, &function.bindings, visible)
                     .and_then(|binding| function.bindings.get(binding.0))
-                    .map(|binding| ResolvedBinding {
-                        storage: binding.storage,
-                        kind: binding.kind,
+                    .map(|binding| {
+                        (
+                            ResolvedBinding {
+                                storage: binding.storage,
+                                kind: binding.kind,
+                            },
+                            binding.behind_eval_vars,
+                        )
                     });
                 let with_binding = (pseudo.is_none() && current.kind == ScopeKind::With)
                     .then(|| {
@@ -1910,7 +1926,16 @@ fn resolve_identifier_path(
                 (current.kind, current.parent, exact, with_binding)
             };
 
-            if let Some(binding) = exact {
+            if let Some((binding, behind_eval_vars)) = exact {
+                if behind_eval_vars && pseudo.is_none() {
+                    push_owned_eval_variable_sources(
+                        tree,
+                        owner,
+                        consuming_function,
+                        ScopeKind::FunctionRoot,
+                        &mut sources,
+                    )?;
+                }
                 let fallback_readonly = binding_is_readonly(binding.kind);
                 let fallback = resolved_binding_operation(
                     tree,

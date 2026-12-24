@@ -660,6 +660,7 @@ impl FunctionIr {
             is_scoped_generator: false,
             is_catch_parameter: false,
             is_redeclared: false,
+            behind_eval_vars: false,
             declaration_span,
         });
         self.scopes[storage_scope.index()].bindings.push(binding);

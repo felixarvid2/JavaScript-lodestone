@@ -207,6 +207,10 @@ pub(in crate::engine::compiler) struct IrBinding {
     pub(in crate::engine::compiler) is_catch_parameter: bool,
     /// A `var` or a function of the body has the name of this parameter.
     pub(in crate::engine::compiler) is_redeclared: bool,
+    /// A parameter, or the arguments object, that the body has in a function whose parameter
+    /// list has initializers and does not declare itself: it is in an environment outside
+    /// the one where a direct `eval` of the body declares its variables.
+    pub(in crate::engine::compiler) behind_eval_vars: bool,
     pub(in crate::engine::compiler) declaration_span: Option<Span>,
 }
 
