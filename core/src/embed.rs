@@ -963,6 +963,14 @@ impl NativeCx<'_> {
             self.heap.collect();
         }
     }
+
+    /// Tells that everything allocated so far stays in use, such as the
+    /// globals an embedder made. [`run_gc_if_worthwhile`](Self::run_gc_if_worthwhile)
+    /// then looks at what is allocated from here on until the first
+    /// collection.
+    pub fn settle_heap(&mut self) {
+        self.heap.gc_mut().settle();
+    }
 }
 
 impl Runtime {

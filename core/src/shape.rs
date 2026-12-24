@@ -497,11 +497,14 @@ pub struct Shape {
     pub transitions: Transitions,
     /// Key → (slot, flags), built on the first lookup past
     /// [`TABLE_THRESHOLD`] properties.
-    pub table: OnceCell<Box<FxHashMap<PropertyKey, (u32, PropertyFlags)>>>,
+    pub table: OnceCell<Box<Table>>,
     /// The prototype's validity cell as last seen, or [`NONE`].
     pub validity: ValidityCellId,
     pub dictionary: Option<Box<Dictionary>>,
 }
+
+/// The properties of a shape by key.
+type Table = FxHashMap<PropertyKey, (u32, PropertyFlags)>;
 
 impl Shape {
     fn root(prototype: Option<ObjectId>, kind: ObjectKind) -> Self {
@@ -679,20 +682,40 @@ impl Heap {
         if room != usize::MAX {
             room = room.saturating_sub(self.shapes.growth_for(remaining, &self.gc.room));
         }
-        let transitions = &mut self.shapes.get_mut(shape.0).transitions;
+        let parent = self.shapes.get_mut(shape.0);
+        let table = parent.table.take();
+        let transitions = &mut parent.transitions;
         let old = transitions.owned_bytes();
         transitions.insert(key, flags, child, room);
         let new = transitions.owned_bytes();
         self.shapes.adjust_extra(old, new);
         self.gc.room.take(new.saturating_sub(old));
+        if let Some(table) = table {
+            self.pass_table(shape, child, table);
+        }
         child
     }
 
+    /// Gives a shape's lookup table to its new `child`, with the child's
+    /// property. An object that is filled one property at a time, each looked
+    /// up first, would otherwise build a table of all of them every time. The
+    /// parent builds its own again if another object needs it. The table
+    /// stays with the parent when it would have to grow.
     #[cold]
-    fn build_table<'a>(
-        &self,
-        shape: &'a Shape,
-    ) -> Option<&'a FxHashMap<PropertyKey, (u32, PropertyFlags)>> {
+    fn pass_table(&mut self, parent: ShapeId, child: ShapeId, mut table: Box<Table>) {
+        let owner = if table.len() < table.capacity() {
+            let shape = self.shapes.get(child.0);
+            table.insert(shape.key, (shape.slot, shape.flags));
+            child
+        } else {
+            parent
+        };
+        let fresh = self.shapes.get(owner.0).table.set(table);
+        debug_assert!(fresh.is_ok(), "one table per shape");
+    }
+
+    #[cold]
+    fn build_table<'a>(&self, shape: &'a Shape) -> Option<&'a Table> {
         let mut current = shape;
         let mut table = FxHashMap::default();
         let room = self.remaining_bytes();

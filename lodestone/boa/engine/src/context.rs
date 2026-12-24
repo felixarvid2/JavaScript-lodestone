@@ -722,6 +722,13 @@ impl<'a> Context<'a> {
         self.cx().run_gc_if_worthwhile();
     }
 
+    /// Tells that what the context holds so far, its globals, stays in use.
+    /// [`Self::collect_garbage_if_worthwhile`] then waits until a good deal
+    /// more is allocated.
+    pub fn settle_heap(&mut self) {
+        self.cx().settle_heap();
+    }
+
     pub fn host_hooks(&self) -> Rc<dyn HostHooks> {
         Rc::clone(&self.state.hooks)
     }

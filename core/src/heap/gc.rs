@@ -191,6 +191,9 @@ pub fn budget_step(reserved: usize) -> usize {
 pub struct GcState {
     /// Nominal bytes allocated since the last collection.
     pub(crate) allocated: usize,
+    /// The part of it that is known to be in use ([`Self::settle`]), until
+    /// the first collection.
+    settled: usize,
     pub(crate) room: Room,
     /// Reserved bytes the heap is kept at or below between collections:
     /// `max(min_heap, (1 + growth_factor) × live)` after the last one, raised
@@ -249,6 +252,7 @@ impl GcState {
         let budget = DEFAULT_MIN_HEAP.min(limits.max_bytes);
         GcState {
             allocated: 0,
+            settled: 0,
             room: Room::new(budget, DEFAULT_MIN_HEAP),
             budget,
             min_heap: DEFAULT_MIN_HEAP,
@@ -317,7 +321,16 @@ impl GcState {
     /// heap is small, or has allocated a quarter of its live bytes.
     pub(crate) fn worthwhile(&self) -> bool {
         const SMALL: usize = 4 << 20;
+        let allocated = self.allocated.saturating_sub(self.settled);
+        if self.settled > 0 && allocated < self.settled / 8 {
+            return false;
+        }
         self.stats.live_bytes < SMALL || self.allocated >= self.stats.live_bytes / 4
+    }
+
+    /// What is allocated so far stays: the globals of a new context.
+    pub(crate) fn settle(&mut self) {
+        self.settled = self.allocated;
     }
 
     /// Whether every safepoint takes the slow path: under a cap (to check it)
@@ -491,6 +504,7 @@ impl Heap {
         let buffers = self.payloads.buffer_bytes.min(live);
         let gc = &mut self.gc;
         gc.allocated = 0;
+        gc.settled = 0;
         let step = budget_step(reserved - buffers);
         let mut budget = gc
             .min_heap

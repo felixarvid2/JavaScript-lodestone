@@ -28,13 +28,22 @@ pub struct ScriptImage<'a> {
 
 impl<'a> ScriptImage<'a> {
     pub fn decode(bytes: &'a [u8]) -> Result<Self, ImageError> {
-        Self::decode_from(bytes, Stream::Compact, Text::Latin1)
+        Self::decode_from(bytes, Stream::Compact, Text::Latin1, true)
+    }
+
+    /// [`ScriptImage::decode`] for an image that is part of the program
+    /// itself, like the code that runs it: only its format is looked at. A
+    /// debug build checks it all the same.
+    pub fn decode_own(bytes: &'static [u8]) -> Result<Self, ImageError> {
+        let check = cfg!(debug_assertions);
+        Self::decode_from(bytes, Stream::Compact, Text::Latin1, check)
     }
 
     fn decode_from(
         bytes: &'a [u8],
         mut stream: Stream,
         latin1: fn(&'a [u8]) -> Text<'a>,
+        check: bool,
     ) -> Result<Self, ImageError> {
         let mut reader = Reader(bytes);
         if reader.take(4)? != stream.magic() {
@@ -55,7 +64,7 @@ impl<'a> ScriptImage<'a> {
         if reader.0.len() != length {
             return Err(ImageError::Malformed);
         }
-        if stream.checksum(reader.0) != checksum {
+        if check && stream.checksum(reader.0) != checksum {
             return Err(ImageError::Checksum);
         }
 
@@ -116,8 +125,12 @@ impl<'a> ScriptImage<'a> {
                     return Err(ImageError::Malformed);
                 }
             }
-            check_operands(&unit)?;
-            code.publish(unit.code).map_err(ImageError::InvalidCode)?;
+            if check {
+                check_operands(&unit)?;
+                code.publish(unit.code).map_err(ImageError::InvalidCode)?;
+            } else {
+                code.push(unit.code);
+            }
             pools.push(unit.constants);
             has_parent.push(false);
         }
@@ -323,6 +336,14 @@ impl NativeCx<'_> {
             .install(self)
             .map_err(LoadError::Heap)
     }
+
+    /// [`load_image`](Self::load_image) for an image compiled into the
+    /// program ([`ScriptImage::decode_own`]).
+    pub fn load_own_image(&mut self, bytes: &'static [u8]) -> Result<ObjectId, LoadError> {
+        ScriptImage::decode_own(bytes)?
+            .install(self)
+            .map_err(LoadError::Heap)
+    }
 }
 
 impl Runtime {
@@ -352,6 +373,7 @@ impl super::StaticImage {
             self.metadata,
             Stream::Static(self.instructions),
             Text::StaticLatin1,
+            true,
         )
     }
 }

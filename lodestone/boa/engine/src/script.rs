@@ -89,7 +89,7 @@ impl Script {
         // An image that does not load (out of memory, another engine's) is
         // passed over: the compiler reports what is wrong.
         if let Some(image) = crate::images::find(&bytes, source.path)
-            && let Ok(function) = context.cx().load_image(image)
+            && let Ok(function) = context.cx().load_own_image(image)
         {
             return Ok(Script {
                 function: context.lift_object(function),
