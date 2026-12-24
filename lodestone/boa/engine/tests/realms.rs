@@ -174,6 +174,36 @@ fn a_context_can_be_made_and_entered_inside_a_host_function() {
 struct Captured(#[unsafe_ignore_trace] Rc<RefCell<Option<RealmHandle>>>);
 
 #[test]
+fn a_context_made_inside_a_host_function_is_the_hosts_after_it() {
+    thread_local!(static MADE: RefCell<Option<RealmHandle>> = const { RefCell::new(None) });
+    /// What a host has of a context by value, whoever has the engine.
+    struct Held<'a>(Context<'a>);
+    let mut context = Context::default();
+    let make = NativeFunction::from_fn_ptr(|_, _, context| {
+        let handle = context.create_realm(ContextBuilder::new())?;
+        let global = context.in_realm(&handle, |context| {
+            let mut held = Held(context.reborrow());
+            assert!(held.0.take_engine().is_none(), "the script has it");
+            held.0.insert_data(Name("inner"));
+            set(&mut held.0, "x", 7);
+            held.0.global_object()
+        });
+        MADE.set(Some(handle));
+        Ok(global.map_or_else(JsValue::undefined, Into::into))
+    });
+    let name = js_string!("make");
+    context
+        .register_global_builtin_callable(name, 0, make)
+        .unwrap();
+    assert_eq!(text(&mut context, "make().x"), "7");
+    let handle = MADE.take().unwrap();
+    let mut inner = Context::of_realm(&handle).unwrap();
+    inner.set_engine(context.take_engine().unwrap());
+    assert_eq!(name_of(&inner), "inner");
+    assert_eq!(text(&mut inner, "x + typeof make"), "7undefined");
+}
+
+#[test]
 fn compiling_strings_and_rejections_go_by_the_context_they_happen_in() {
     let policies = [Rc::new(Policy::default()), Rc::new(Policy::default())];
     policies[1].no_eval.set(true);

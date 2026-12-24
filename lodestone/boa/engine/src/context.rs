@@ -481,7 +481,7 @@ impl std::fmt::Debug for Engine {
     }
 }
 
-impl Context<'static> {
+impl Context<'_> {
     /// Takes the engine out of this context, for another one of it. Without,
     /// a context answers with a panic to all but questions about its host
     /// data. `None` if it has none, and for a host function's context, which
@@ -501,7 +501,9 @@ impl Context<'static> {
             _ => unreachable!("just looked at"),
         }
     }
+}
 
+impl Context<'static> {
     /// Gives this context its engine back.
     ///
     /// # Panics
@@ -603,8 +605,9 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// The same context for a shorter borrow.
-    pub(crate) fn reborrow(&mut self) -> Context<'_> {
+    /// The same context for a shorter borrow: one to have by value where only
+    /// a reference is at hand, as in a host function. Not in Boa.
+    pub fn reborrow(&mut self) -> Context<'_> {
         let state = Rc::clone(&self.state);
         Context::new_native(Cx::Native(self.cx()), &state)
     }
