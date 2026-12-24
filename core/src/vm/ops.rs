@@ -683,6 +683,10 @@ pub(crate) fn arith(cx: &mut Cx<'_>, op: Arith, x: Value, y: Value) -> Result<Va
     if op == Arith::Add {
         return add(cx, x, y);
     }
+    // Numbers need no conversion, so nothing here needs a root.
+    if let (Some(a), Some(b)) = (x.as_f64(), y.as_f64()) {
+        return Ok(number_op(op, a, b));
+    }
     if x.as_bigint().is_some() && y.as_bigint().is_some() {
         return numeric(cx, op, x, y);
     }
@@ -765,6 +769,19 @@ fn short_big(cx: &mut Cx<'_>, op: Arith, a: Value, b: Value) -> Option<Result<Va
     )
 }
 
+/// `a % b`. `fmod` goes through the quotient bit by bit; whole numbers below 2^53 need one
+/// division. Their quotient is at least 1/b below the next whole number, which is more than it
+/// is rounded by, so that its whole part is exact, and so are the product and the difference.
+fn remainder(a: f64, b: f64) -> f64 {
+    const LIMIT: f64 = (1_u64 << 53) as f64;
+    let whole = |x: f64| x as i64 as f64;
+    let (x, y) = (a.abs(), b.abs());
+    if x < LIMIT && (1.0..LIMIT).contains(&y) && whole(x) == x && whole(y) == y {
+        return (x - whole(x / y) * y).copysign(a);
+    }
+    a % b
+}
+
 pub(crate) fn number_op(op: Arith, a: f64, b: f64) -> Value {
     let int = |value: i32| Value::int32(value);
     match op {
@@ -772,7 +789,7 @@ pub(crate) fn number_op(op: Arith, a: f64, b: f64) -> Value {
         Arith::Sub => number::number(a - b),
         Arith::Mul => number::number(a * b),
         Arith::Div => number::number(a / b),
-        Arith::Mod => number::number(a % b),
+        Arith::Mod => number::number(remainder(a, b)),
         Arith::Pow => number::number(number::pow(a, b)),
         Arith::Shl => int(number::to_int32(a).wrapping_shl(number::to_uint32(b) & 31)),
         Arith::Sar => int(number::to_int32(a) >> (number::to_uint32(b) & 31)),
@@ -1162,4 +1179,59 @@ pub(crate) fn has_property(cx: &mut Cx<'_>, key: Value, object: Value) -> Result
     };
     let key = to_property_key(cx, key)?;
     property::has(cx, target, key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remainder;
+
+    #[test]
+    fn whole_numbers_have_the_remainder_of_fmod() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let special = [
+            0.0,
+            0.5,
+            1.0,
+            3.0,
+            9_007_199_254_740_991.0,
+            9_007_199_254_740_992.0,
+            18_446_744_073_709_549_568.0,
+            18_446_744_073_709_551_616.0,
+            1e300,
+            f64::MIN_POSITIVE,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        let mut number = |i: usize| {
+            let size = next() % 66;
+            // Near a multiple of the divisor now and then.
+            let near = (next() % 1000 * (next() % 1_000_000_007)) as f64;
+            let whole = (next() >> size.min(63)) as f64;
+            let sign = if next() & 1 == 0 { 1.0 } else { -1.0 };
+            sign * match i % 7 {
+                0 => special[next() as usize % special.len()],
+                1 => whole / 8.0,
+                2 => f64::from_bits(next()).abs(),
+                3 => near - (next() % 3) as f64,
+                _ => whole,
+            }
+        };
+        for i in 0..200_000 {
+            let (mut a, b) = (number(i), number(i / 7));
+            if i % 3 == 0 && (a * b).abs() < 1e16 {
+                a = a.trunc() * b + (i % 5) as f64 - 2.0;
+            }
+            let (got, want) = (remainder(a, b), a % b);
+            assert!(
+                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                "{a} % {b} = {got}, not {want}"
+            );
+        }
+    }
 }
