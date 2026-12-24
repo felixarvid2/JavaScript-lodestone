@@ -269,3 +269,24 @@ function g(){ try { throw 1 } catch (e) { eval('eval("switch (0) { case 0: funct
 "#,
     );
 }
+
+#[test]
+fn a_later_lexical_declaration_around_a_block_rules_out_the_var() {
+    // Padded, so that the function is compiled when it is called.
+    let pad = "/* padding padding padding padding padding padding padding padding \
+               padding padding padding padding padding padding padding padding */";
+    check(&format!(
+        r#"
+function a(){{ {pad} {{ {{ function x(){{}} }} let x = 1 }} return typeof x }}  print(a(), 'undefined');
+function b(){{ {pad} switch (1) {{ case 1: {{ function z(){{}} }} case 2: let z }} return typeof z }}
+                                                                     print(b(), 'undefined');
+function c(){{ {pad} {{ if (1) function w(){{}}; let w }} return typeof w }} print(c(), 'undefined');
+function d(){{ {pad} {{ {{ function x(){{}} }} class x {{}} }}
+  {{ function x(){{}} }} return typeof x }}                              print(d(), 'function');
+function e(){{ {pad} function inner(){{ {{ {{ function y(){{}} }} const y = 1 }} return typeof y }}
+  return inner() }}                                                    print(e(), 'undefined');
+{{ {{ function g1(){{}} }} let g1 }}                                     print(typeof g1, 'undefined');
+print(eval('{{ {{ function g2(){{}} }} let g2 }} typeof g2'), 'undefined');
+"#
+    ));
+}

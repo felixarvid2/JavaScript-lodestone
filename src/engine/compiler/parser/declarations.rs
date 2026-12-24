@@ -27,9 +27,11 @@ use crate::engine::compiler::model::ir::IdentifierAccess;
 use crate::engine::compiler::model::ir::IrOp;
 use crate::engine::compiler::model::ir::function::FunctionIr;
 use crate::engine::compiler::model::ir::function::FunctionKind;
+use crate::engine::compiler::model::scope::ScopeId;
 use crate::engine::compiler::model::scope::ScopeKind;
 use crate::engine::compiler::module;
 use crate::engine::compiler::names::NameId;
+use crate::engine::compiler::parser::context::BlockFunction;
 use crate::engine::compiler::parser::context::Parser;
 use crate::engine::compiler::parser::context::PreparedScopedFunction;
 
@@ -517,10 +519,7 @@ impl<'source> Parser<'source> {
 
         let block_function =
             (is_global || is_eval_body) && self.block_functions.hoisted.contains(&name);
-        if block_function {
-            let text = self.names.name(name).into();
-            self.block_functions.conflicts.insert(text);
-        }
+        self.note_block_function_conflicts(name, scope);
         let function = &mut self.functions[self.current_function];
         if is_eval_body
             && !block_function
@@ -900,6 +899,28 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
+    /// Notes the block functions inside `scope` whose `var` a lexical declaration of `name`
+    /// in `scope` rules out: it comes after them.
+    fn note_block_function_conflicts(&mut self, name: NameId, scope: ScopeId) {
+        let Some(declared) = self.block_functions.declared.get(&name) else {
+            return;
+        };
+        let scopes = &self.functions[self.current_function].ir.scopes;
+        for declaration in declared {
+            if declaration.function != self.current_function {
+                continue;
+            }
+            let mut inner = declaration.scope;
+            while let Some(parent) = scopes.get(inner.index()).and_then(|scope| scope.parent) {
+                if parent == scope {
+                    self.block_functions.conflicts.insert(declaration.offset);
+                    break;
+                }
+                inner = parent;
+            }
+        }
+    }
+
     pub(in crate::engine::compiler) fn parse_annex_b_function_declaration(
         &mut self,
     ) -> Result<(), Error> {
@@ -1006,6 +1027,16 @@ impl<'source> Parser<'source> {
             if self.current_function == 0 {
                 self.block_functions.hoisted.insert(name);
             }
+            let declaration = BlockFunction {
+                function: self.current_function,
+                scope: self.current_ir().context.current_scope,
+                offset: declaration_span.start.byte_offset,
+            };
+            self.block_functions
+                .declared
+                .entry(name)
+                .or_default()
+                .push(declaration);
             self.ensure_annex_b_binding(name, declaration_span)?;
             // Annex B.3.2.1: at the declaration, the `var` gets what the block's own binding
             // holds by now.
@@ -1058,7 +1089,12 @@ impl<'source> Parser<'source> {
         // Annex B.3.2 applies only to synchronous ordinary
         // FunctionDeclarations. Generator and async declarations remain
         // lexical even in sloppy blocks.
-        let create_annex_binding = !lexical_only && self.scoped_function_is_annex_b_eligible(name);
+        let create_annex_binding = !lexical_only
+            && !self
+                .block_functions
+                .kept
+                .contains(&declaration_span.start.byte_offset)
+            && self.scoped_function_is_annex_b_eligible(name);
         let conflict_span = self.current().span;
         let binding = self.register_scoped_function_binding(
             name,
@@ -1078,12 +1114,6 @@ impl<'source> Parser<'source> {
     ) -> bool {
         let function = self.current_ir();
         if function.strict {
-            return false;
-        }
-        if self.current_function == 0
-            && !self.block_functions.kept.is_empty()
-            && self.block_functions.kept.contains(self.names.name(name))
-        {
             return false;
         }
         if matches!(
