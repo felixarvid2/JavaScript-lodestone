@@ -1002,15 +1002,11 @@ impl<'source> Parser<'source> {
             ));
         }
 
-        let annex_binding = if prepared.create_annex_binding {
+        if prepared.create_annex_binding {
             if self.current_function == 0 {
                 self.block_functions.hoisted.insert(name);
             }
-            Some(self.ensure_annex_b_binding(name, declaration_span)?)
-        } else {
-            None
-        };
-        if let Some(annex_binding) = annex_binding {
+            self.ensure_annex_b_binding(name, declaration_span)?;
             // Annex B.3.2.1: at the declaration, the `var` gets what the block's own binding
             // holds by now.
             let (block_scope, root_scope) = {
@@ -1023,12 +1019,12 @@ impl<'source> Parser<'source> {
                 block_scope,
                 IdentifierAccess::Get,
             )?;
-            let access = if annex_binding == IrAnnexBinding::Dynamic {
-                IdentifierAccess::Put
-            } else {
-                IdentifierAccess::AnnexBPut
-            };
-            self.emit_identifier_inherited(name, declaration_span, root_scope, access)?;
+            self.emit_identifier_inherited(
+                name,
+                declaration_span,
+                root_scope,
+                IdentifierAccess::AnnexBPut,
+            )?;
         }
         self.current_ir_mut()
             .scoped_functions

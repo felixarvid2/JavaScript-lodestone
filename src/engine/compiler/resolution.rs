@@ -1684,6 +1684,9 @@ fn resolve_identifier(
     access: IdentifierAccess,
 ) -> Result<IrOp, Error> {
     if access == IdentifierAccess::AnnexBPut {
+        if let Some(object) = eval_caller_variable_object(&tree.functions[function_id]) {
+            return resolve_eval_annex_b_put(tree, function_id, name, object);
+        }
         let binding = find_or_create_own_binding(tree, function_id, use_scope, name, span)?
             .ok_or_else(|| Error::internal("Annex B root binding was not registered"))?;
         if binding.kind != BindingKind::Normal
@@ -1733,6 +1736,72 @@ fn resolve_identifier(
         access,
         path.sources,
         path.fallback,
+    )
+}
+
+/// The closure index of the variable object of the function whose code this sloppy direct
+/// eval is, when it has one.
+fn eval_caller_variable_object(function: &FunctionIr) -> Option<u16> {
+    if !matches!(function.kind, FunctionKind::Eval(EvalKind::Direct)) || function.strict {
+        return None;
+    }
+    match function.eval_caller_profile.variable_target {
+        EvalCallerVariableTarget::ExternalBinding(index) => Some(index),
+        _ => None,
+    }
+}
+
+/// Annex B.3.3.3's write of a block function to the `var` of a direct eval in a function. It
+/// goes to the caller's variable scope, past a `catch` parameter or a `with` object that an
+/// assignment by name would find first.
+fn resolve_eval_annex_b_put(
+    tree: &mut FunctionTree,
+    function_id: FunctionId,
+    name: NameId,
+    object: u16,
+) -> Result<IrOp, Error> {
+    let text = tree.names.name(name);
+    let declared = tree.functions[function_id]
+        .external_bindings
+        .iter()
+        .take(usize::from(object))
+        .enumerate()
+        .find(|(_, binding)| !binding.is_catch_parameter && binding.name.to_utf8_lossy() == text)
+        .map(|(index, binding)| {
+            let kind =
+                binding_kind_from_closure_flags(binding.kind, binding.is_lexical, binding.is_const);
+            (index, kind)
+        });
+    if let Some((index, kind)) = declared {
+        let index = u16::try_from(index)
+            .map_err(|_| Error::new(ErrorKind::JsInternal, "too many closure variables"))?;
+        let kind =
+            kind.ok_or_else(|| Error::internal("eval caller binding flags are inconsistent"))?;
+        let FunctionTree {
+            functions, names, ..
+        } = tree;
+        return closure_binding_operation(
+            &mut functions[function_id],
+            names,
+            index,
+            kind,
+            IdentifierAccess::Put,
+            name,
+        );
+    }
+    let global = capture_global_path(tree, function_id, name)?;
+    let FunctionTree {
+        functions, names, ..
+    } = tree;
+    wrap_dynamic_identifier(
+        &mut functions[function_id],
+        names,
+        name,
+        IdentifierAccess::Put,
+        vec![DynamicEnvironmentSource::Eval(EvalVariableSource::Closure(
+            object,
+        ))],
+        IrOp::Bytecode(Instruction::PutVar(global)),
     )
 }
 

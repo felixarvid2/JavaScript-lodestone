@@ -251,3 +251,21 @@ function g(p=arguments){ var arguments = 1; return [p.length, arguments] }
 "#,
     );
 }
+
+#[test]
+fn a_block_function_of_eval_code_writes_the_var_past_a_catch_parameter() {
+    check(
+        r#"
+function a(){ var r = []; try { throw 1 } catch (e) { eval('{ function e(){} }'); r.push(e) }
+  r.push(typeof e); return r }                                       print(a(), '1,function');
+function b(){ var e = 7; try { throw 1 } catch (e) { eval('{ function e(){} }'); var seen = e }
+  return [seen, typeof e] }                                          print(b(), '1,function');
+function c(e){ try { throw 1 } catch (e) { eval('if (true) function e(){}'); var seen = e }
+  return [seen, typeof e] }                                          print(c(7), '1,function');
+function d(){ var o = {f: 1}; with (o) { eval('{ function f(){} }') } return [o.f, typeof f] }
+                                                                     print(d(), '1,function');
+function g(){ try { throw 1 } catch (e) { eval('eval("switch (0) { case 0: function e(){} }")');
+  var seen = e } return [seen, typeof e] }                           print(g(), '1,function');
+"#,
+    );
+}
