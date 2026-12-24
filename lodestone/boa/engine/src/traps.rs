@@ -76,17 +76,7 @@ impl CoreTraps for Bridge {
         target: ObjectId,
         key: CoreKey,
     ) -> Result<HostAnswer, Throw> {
-        let mut context = Context::new_native(Cx::Native(cx.reborrow()), &self.state);
-        context.announce();
-        let target = context.target(target);
-        let key = context.lift_key(key);
-        let answer = match self.traps.get(&target, &key, &mut context) {
-            Ok(Answer::Value(value)) => context.lower(&value).map(HostAnswer::Value),
-            Ok(Answer::Target) => Ok(HostAnswer::Target),
-            Ok(Answer::Trap) => Ok(HostAnswer::Trap),
-            Err(error) => Err(error),
-        };
-        answer.map_err(|error| context.raise(error))
+        self.enter(cx, |context| self.answer(target, key, context))
     }
 
     fn set(
@@ -96,13 +86,50 @@ impl CoreTraps for Bridge {
         key: CoreKey,
         value: Value,
     ) -> Result<Option<bool>, Throw> {
-        let mut context = Context::new_native(Cx::Native(cx.reborrow()), &self.state);
-        context.announce();
+        self.enter(cx, |context| {
+            let target = context.target(target);
+            let key = context.lift_key(key);
+            let value = context.lift(value);
+            let done = self.traps.set(&target, &key, &value, context);
+            done.map_err(|error| context.raise(error))
+        })
+    }
+}
+
+impl Bridge {
+    /// Script of any realm may have asked; the answer is of the handler's.
+    fn enter<R>(
+        &self,
+        cx: &mut oxide_core::NativeCx<'_>,
+        run: impl FnOnce(&mut Context<'_>) -> R,
+    ) -> R {
+        let realm = self.state.realm;
+        let run = |cx: &mut oxide_core::NativeCx<'_>| {
+            let mut context = Context::new_native(Cx::Native(cx.reborrow()), &self.state);
+            context.announce();
+            run(&mut context)
+        };
+        if cx.running_realm() == realm {
+            return run(cx);
+        }
+        cx.in_realm(realm, run)
+    }
+
+    fn answer(
+        &self,
+        target: ObjectId,
+        key: CoreKey,
+        context: &mut Context<'_>,
+    ) -> Result<HostAnswer, Throw> {
         let target = context.target(target);
         let key = context.lift_key(key);
-        let value = context.lift(value);
-        let done = self.traps.set(&target, &key, &value, &mut context);
-        done.map_err(|error| context.raise(error))
+        let answer = match self.traps.get(&target, &key, context) {
+            Ok(Answer::Value(value)) => context.lower(&value).map(HostAnswer::Value),
+            Ok(Answer::Target) => Ok(HostAnswer::Target),
+            Ok(Answer::Trap) => Ok(HostAnswer::Trap),
+            Err(error) => Err(error),
+        };
+        answer.map_err(|error| context.raise(error))
     }
 }
 

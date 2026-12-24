@@ -353,6 +353,7 @@ pub(crate) fn track_rejection(
         cx.heap.rejection_events.push(super::embedder::Rejection {
             event,
             promise: value,
+            realm: crate::RealmId(cx.heap.realm),
             files,
         });
     }

@@ -9,14 +9,14 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use oxide_core::heap::Heap;
 use oxide_core::heap::string::{Latin1, StringRepr, UnitSlice};
 use oxide_core::value::Kind;
 use oxide_core::vm::INTERRUPT_INTERVAL;
-use oxide_core::{NativeCx, Rooted, Runtime, RuntimeOptions, Throw, Value};
+use oxide_core::{NativeCx, RealmId, Rooted, Runtime, RuntimeOptions, Throw, Value};
 
 use crate::builtins::promise::{OperationType, Promise};
 use crate::builtins_js::JsFunction;
@@ -57,8 +57,24 @@ pub(crate) struct Watch {
 const LONG_WIDE: usize = 1024;
 const WIDE_KEPT: usize = 4;
 
-/// What a context and its host functions share.
+/// The contexts of one engine: the one it was built with, and those that
+/// [`Context::create_realm`] added.
+pub(crate) struct Group {
+    /// By the number of the realm.
+    pub states: RefCell<HashMap<RealmId, Rc<State>>>,
+}
+
+impl Group {
+    pub fn state(&self, realm: RealmId) -> Rc<State> {
+        Rc::clone(&self.states.borrow()[&realm])
+    }
+}
+
+/// What a context and its host functions share. There is one per realm.
 pub(crate) struct State {
+    pub realm: RealmId,
+    /// The engine's hooks own the group.
+    pub group: Weak<Group>,
     data: RefCell<Rc<DataMap>>,
     /// The registered native classes, by their Rust type.
     pub classes: RefCell<HashMap<TypeId, StandardConstructor>>,
@@ -95,6 +111,17 @@ pub struct Context<'a> {
     /// lends. Only an operation through `&mut self` can change the map.
     data: OnceCell<Rc<DataMap>>,
     realm: Realm,
+}
+
+/// One of an engine's contexts, to run something in with
+/// [`Context::in_realm`]. It does not keep the engine.
+#[derive(Clone)]
+pub struct RealmHandle(Weak<State>);
+
+impl std::fmt::Debug for RealmHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RealmHandle")
+    }
 }
 
 impl std::fmt::Debug for Context<'_> {
@@ -220,7 +247,25 @@ impl ContextBuilder {
             .map_err(|error| JsNativeError::range().with_message(error.to_string()))?;
         quickjs_oxide::engine::api::embedder::install(&mut runtime);
         runtime.set_can_block(self.can_block);
+        let group = Rc::new(Group {
+            states: RefCell::default(),
+        });
+        crate::host::install(&mut runtime, &group);
+        let state = self.state(RealmId::MAIN, &group, watch);
+        let mut context = Context {
+            cx: Cx::Owned(Box::new(runtime)),
+            state,
+            data: OnceCell::new(),
+            realm: Realm::default(),
+        };
+        context.set_up_realm()?;
+        Ok(context)
+    }
+
+    fn state(self, realm: RealmId, group: &Rc<Group>, watch: Rc<Watch>) -> Rc<State> {
         let state = Rc::new(State {
+            realm,
+            group: Rc::downgrade(group),
             data: RefCell::default(),
             classes: RefCell::default(),
             hooks: self.hooks.unwrap_or_else(|| Rc::new(DefaultHooks)),
@@ -234,19 +279,22 @@ impl ContextBuilder {
             wide: RefCell::default(),
             watch,
         });
-        crate::host::install(&mut runtime, &state);
-        let mut context = Context {
-            cx: Cx::Owned(Box::new(runtime)),
-            state,
-            data: OnceCell::new(),
-            realm: Realm::default(),
-        };
+        group.states.borrow_mut().insert(realm, Rc::clone(&state));
+        state
+    }
+}
+
+impl Context<'_> {
+    /// Makes the fresh global object as Boa has it, and notes the builtins
+    /// that the embedder uses whatever a page does to them.
+    fn set_up_realm(&mut self) -> JsResult<()> {
+        let context = self;
         let global = context.global_object();
         // Boa's global object has no tag of its own: an embedder's prototype
         // chain (`Window`) names it.
-        global.delete_property_or_throw(JsSymbol::to_string_tag(), &mut context)?;
+        global.delete_property_or_throw(JsSymbol::to_string_tag(), context)?;
         let mut member = |object: &JsObject, name: &'static str| {
-            let value = object.get(JsString::from_static(name), &mut context)?;
+            let value = object.get(JsString::from_static(name), context)?;
             value.as_object().ok_or_else(|| {
                 JsError::from(JsNativeError::typ().with_message("a missing builtin"))
             })
@@ -271,7 +319,80 @@ impl ContextBuilder {
             ],
         };
         let _ = context.state.objects.set(objects);
-        Ok(context)
+        Ok(())
+    }
+
+    /// A context more in this one's engine: a global object and builtins of
+    /// its own, and its own host data, hooks and modules as `builder` has
+    /// them, over the same heap. Objects can go from one to the other. The
+    /// limits, the deadline and the queue of jobs are those of the engine. Not
+    /// in Boa.
+    ///
+    /// A script of one can keep the other's thread; that is why only pages
+    /// that may reach each other should share an engine.
+    pub fn create_realm(&mut self, mut builder: ContextBuilder) -> JsResult<RealmHandle> {
+        let group = self.state.group.upgrade().expect("a live engine");
+        builder.executor = Some(Rc::clone(&self.state.executor));
+        let realm = self.cx().create_realm();
+        let realm = realm.map_err(|error| self.heap_error(error))?;
+        let state = builder.state(realm, &group, Rc::clone(&self.state.watch));
+        let handle = RealmHandle(Rc::downgrade(&state));
+        self.enter_state(&state, |context| context.set_up_realm())?;
+        Ok(handle)
+    }
+
+    /// This context, for [`Context::in_realm`].
+    pub fn realm_handle(&self) -> RealmHandle {
+        RealmHandle(Rc::downgrade(&self.state))
+    }
+
+    /// Whether this is the context of `handle`.
+    pub fn is_realm(&self, handle: &RealmHandle) -> bool {
+        std::ptr::eq(Rc::as_ptr(&self.state), handle.0.as_ptr())
+    }
+
+    /// Runs `run` in another context of the same engine. `None` if `handle`'s
+    /// is of another engine, or is gone.
+    pub fn in_realm<R>(
+        &mut self,
+        handle: &RealmHandle,
+        run: impl FnOnce(&mut Context<'_>) -> R,
+    ) -> Option<R> {
+        let state = handle.0.upgrade()?;
+        if !Weak::ptr_eq(&state.group, &self.state.group) {
+            return None;
+        }
+        Some(self.enter_state(&state, run))
+    }
+
+    pub(crate) fn enter_state<R>(
+        &mut self,
+        state: &Rc<State>,
+        run: impl FnOnce(&mut Context<'_>) -> R,
+    ) -> R {
+        let outermost = if let Cx::Owned(runtime) = &mut self.cx {
+            quickjs_oxide::engine::api::embedder::enter(runtime);
+            true
+        } else {
+            false
+        };
+        if outermost {
+            state.watch.iterations.set(0);
+        }
+        let mark = self.cx().heap_mut().roots().mark();
+        let result = self.cx().in_realm(state.realm, |cx| {
+            let mut context = Context::new_native(Cx::Native(cx.reborrow()), state);
+            context.announce();
+            let result = run(&mut context);
+            context.announce();
+            result
+        });
+        self.cx().heap_mut().roots().truncate(mark);
+        if outermost && state.watch.stop.borrow().is_some() {
+            // The entry ends here, and what stopped it with it.
+            let _ = self.interrupted();
+        }
+        result
     }
 }
 
@@ -344,7 +465,12 @@ impl<'a> Context<'a> {
         ContextBuilder::new()
     }
 
+    /// The view of `state`'s context, whose realm must be the running one.
     pub(crate) fn new_native(cx: Cx<'a>, state: &Rc<State>) -> Self {
+        debug_assert!(match &cx {
+            Cx::Owned(runtime) => runtime.current_realm() == state.realm,
+            Cx::Native(cx) => cx.running_realm() == state.realm,
+        });
         Context {
             cx,
             state: Rc::clone(state),

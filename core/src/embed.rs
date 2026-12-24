@@ -254,6 +254,30 @@ impl<'a> NativeCx<'a> {
         self.realm
     }
 
+    /// Creates a realm, as [`Runtime::create_realm`] does; the running one
+    /// stays.
+    pub fn create_realm(&mut self) -> Result<crate::RealmId, HeapError> {
+        self.cx().create_realm().map(crate::RealmId)
+    }
+
+    /// The realm that runs.
+    #[inline]
+    pub fn running_realm(&self) -> crate::RealmId {
+        crate::RealmId(self.heap.realm)
+    }
+
+    /// Runs `body` with `realm`, one of this runtime's, as the running one.
+    pub fn in_realm<R>(
+        &mut self,
+        realm: crate::RealmId,
+        body: impl FnOnce(&mut NativeCx<'_>) -> R,
+    ) -> R {
+        let from = self.cx().switch_realm(realm.0);
+        let result = body(self);
+        self.cx().switch_realm(from);
+        result
+    }
+
     /// The flag another thread sets to interrupt the running script.
     pub fn interrupt_flag(&self) -> alloc::sync::Arc<core::sync::atomic::AtomicBool> {
         alloc::sync::Arc::clone(&self.host.interrupt)
