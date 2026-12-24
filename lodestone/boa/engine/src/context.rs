@@ -869,6 +869,36 @@ impl<'a> Context<'a> {
         self.lift_object(self.realm_ref().global())
     }
 
+    /// What `this` is for the scripts of this context: the global object,
+    /// until [`Context::set_global_this`].
+    pub fn global_this(&self) -> JsObject {
+        self.lift_object(self.realm_ref().global_this())
+    }
+
+    /// Makes `object` the `this` of the context's scripts, and `globalThis`.
+    pub fn set_global_this(&mut self, object: &JsObject) -> JsResult<()> {
+        let id = self.object(object)?;
+        self.cx().set_global_this(id);
+        let descriptor = PropertyDescriptor::builder()
+            .value(object.clone())
+            .writable(true)
+            .enumerable(false)
+            .configurable(true);
+        let global = self.global_object();
+        global.define_property_or_throw(JsString::from_static("globalThis"), descriptor, self)?;
+        Ok(())
+    }
+
+    /// The context of the script that is running: in a host function that of
+    /// its caller, past any other native function (HTML's incumbent realm,
+    /// but for callbacks). `None` when the host runs something by itself.
+    pub fn script_realm(&self) -> Option<RealmHandle> {
+        let realm = self.heap_ref().script_realm()?;
+        let group = self.state.group.upgrade()?;
+        let states = group.states.borrow();
+        Some(RealmHandle(Rc::downgrade(states.get(&realm)?)))
+    }
+
     pub fn intrinsics(&self) -> Intrinsics<'_> {
         Intrinsics(self)
     }

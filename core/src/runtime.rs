@@ -307,6 +307,9 @@ impl WellKnown {
 /// are fixed roots of the heap; `heap::realms` has those of the others.
 pub struct Realm {
     global: core::cell::Cell<ObjectId>,
+    /// What `this` is for a script: the global object, or what the embedder
+    /// shows for it ([`NativeCx::set_global_this`]).
+    this: core::cell::Cell<ObjectId>,
     /// Whether the installer may defer builtin method functions.
     pub(crate) lazy_builtins: bool,
     pub(crate) lazy_image_caches: bool,
@@ -335,6 +338,17 @@ impl Realm {
         self.global.get()
     }
 
+    /// The `[[GlobalThisValue]]`.
+    #[inline]
+    pub fn global_this(&self) -> ObjectId {
+        self.this.get()
+    }
+
+    /// The caller makes `object` a root.
+    pub(crate) fn set_global_this(&self, object: ObjectId) {
+        self.this.set(object);
+    }
+
     #[inline]
     pub fn intrinsic(&self, intrinsic: Intrinsic) -> ObjectId {
         self.intrinsics[intrinsic as usize].get()
@@ -348,6 +362,7 @@ impl Realm {
     pub(crate) fn save(&self) -> RealmState {
         RealmState {
             global: self.global(),
+            this: self.global_this(),
             intrinsics: Box::new(core::array::from_fn(|index| self.intrinsics[index].get())),
             regexp_flags: self.regexp_flags.get(),
             regexp_instance_shape: self.regexp_instance_shape.get(),
@@ -356,6 +371,7 @@ impl Realm {
 
     pub(crate) fn load(&self, state: &RealmState) {
         self.global.set(state.global);
+        self.this.set(state.this);
         for (cell, &object) in self.intrinsics.iter().zip(state.intrinsics.iter()) {
             cell.set(object);
         }
@@ -367,6 +383,7 @@ impl Realm {
 /// What differs between realms, for one that is not running.
 pub(crate) struct RealmState {
     pub(crate) global: ObjectId,
+    this: ObjectId,
     pub(crate) intrinsics: Box<[ObjectId; Intrinsic::COUNT]>,
     regexp_flags: Option<crate::builtins::RegExpFlagCache>,
     regexp_instance_shape: Option<(crate::value::ShapeId, u32)>,
@@ -495,6 +512,7 @@ pub(crate) fn realm_base(heap: &mut Heap) -> Result<RealmState, HeapError> {
     }
     Ok(RealmState {
         global,
+        this: global,
         intrinsics: Box::new(intrinsics),
         regexp_flags: None,
         regexp_instance_shape: None,
@@ -684,6 +702,7 @@ impl Runtime {
         heap.add_fixed_root(Value::symbol(error_header));
         let realm = Realm {
             global: core::cell::Cell::new(base.global),
+            this: core::cell::Cell::new(base.global),
             lazy_builtins: config.lazy_builtins,
             lazy_image_caches: config.lazy_image_caches,
             intrinsics: core::array::from_fn(|index| core::cell::Cell::new(base.intrinsics[index])),

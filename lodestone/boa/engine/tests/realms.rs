@@ -501,3 +501,108 @@ fn a_context_without_the_engine_runs_nothing() {
         .unwrap()
         .eval(Source::from_bytes("1"));
 }
+
+/// A name for the global object of another context, or a stand-in for it.
+struct Window(Rc<RefCell<Option<JsObject>>>);
+
+impl HostTraps for Window {
+    fn get(&self, _: &Target, _: &PropertyKey, _: &mut Context) -> JsResult<Answer> {
+        Ok(Answer::Trap)
+    }
+
+    fn is_name(&self) -> bool {
+        true
+    }
+
+    fn stands_for(&self, context: &mut Context) -> JsResult<Option<JsObject>> {
+        match &*self.0.borrow() {
+            Some(object) => Ok(Some(object.clone())),
+            // One for each context that asks.
+            None => {
+                let made = context.eval(Source::from_bytes("({ stub: name() })"))?;
+                Ok(made.as_object())
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_stands_for_one_window_after_another() {
+    let (mut context, handle) = two(Default::default());
+    let global = context.in_realm(&handle, |context| context.global_object());
+    let shown = Rc::new(RefCell::new(global.clone()));
+    let handler = context
+        .host_handler(Rc::new(Window(shown.clone())))
+        .unwrap();
+    let target = JsObject::with_null_proto();
+    let name = context.host_proxy(&target, &handler).unwrap();
+    context
+        .register_global_property(js_string!("w"), name.clone(), Attribute::all())
+        .unwrap();
+    context
+        .in_realm(&handle, |context| context.set_global_this(&name))
+        .unwrap()
+        .unwrap();
+    assert_eq!(context.stands_for(&name).unwrap(), global);
+    assert_eq!(context.stands_for(&target).unwrap(), None);
+    // The other's scripts have it for their `this`.
+    let source = "w.eval('var fixed = 1; let hidden = 2; this') === w
+        && w.eval('globalThis') === w && w.eval('(function () { return this })()') === w
+        && w.eval('(() => this)()') === w && w.eval('[1].map(function () { return this })')[0] === w
+        && w.eval('eval(\"this\")') === w && new w.Function('return this')() === w";
+    assert_eq!(text(&mut context, source), "true");
+    // All of what an object can be asked is asked of the window, without the invariants of a
+    // proxy: the target has nothing of it.
+    let source = "const d = Object.getOwnPropertyDescriptor(w, 'fixed');
+        Object.defineProperty(w, 'own', { value: 5 });
+        w.set = 6; Reflect.set(w, 'set2', 7);
+        const heir = Object.create(w); heir.x = 1;
+        [d.configurable, w.own, Object.getOwnPropertyDescriptor(w, 'own').configurable,
+         w.eval('set + set2'), 'fixed' in w, 'hidden' in w, delete w.set, 'set' in w,
+         Reflect.ownKeys(w).includes('own'), heir.own, 'x' in w, w.name(),
+         Object.getPrototypeOf(w) === w.Object.prototype, typeof w, w === w.eval('this'),
+         Reflect.isExtensible(w)].join()";
+    assert_eq!(
+        text(&mut context, source),
+        "true,5,false,13,true,false,true,false,true,5,false,b,true,object,true,true"
+    );
+    // Then for another, and for something that depends on who asks.
+    *shown.borrow_mut() = Some(context.global_object());
+    assert_eq!(text(&mut context, "w.name() + ('own' in w)"), "afalse");
+    *shown.borrow_mut() = None;
+    assert_eq!(text(&mut context, "w.stub + w.own"), "aundefined");
+    let asked = context.in_realm(&handle, |context| text(context, "this.stub + typeof own"));
+    assert_eq!(asked.unwrap(), "bnumber");
+}
+
+#[test]
+fn a_host_function_knows_whose_script_called() {
+    let (mut context, handle) = two(Default::default());
+    let caller = NativeFunction::from_copy_closure(|_, _, context| {
+        let name = match context.script_realm() {
+            Some(realm) => {
+                context.in_realm(&realm, |context| context.eval(Source::from_bytes("name()")))
+            }
+            None => None,
+        };
+        name.unwrap_or(Ok(JsValue::null()))
+    });
+    context
+        .in_realm(&handle, |context| {
+            context.register_global_callable(js_string!("caller"), 0, caller)
+        })
+        .unwrap()
+        .unwrap();
+    let source = "var ask = other.caller;
+        [ask(), Reflect.apply(ask, 0, []), ask.bind(0)(), other.eval('caller()'),
+         [1].map(ask)[0], other.eval('f => f()')(ask), other.eval('f => f()')(() => ask())].join()";
+    assert_eq!(text(&mut context, source), "a,a,a,b,a,b,a");
+    let ask = context.eval(Source::from_bytes("ask")).unwrap();
+    let alone = ask.as_callable().unwrap();
+    assert_eq!(
+        alone
+            .call(&JsValue::undefined(), &[], &mut context)
+            .unwrap(),
+        JsValue::null()
+    );
+}

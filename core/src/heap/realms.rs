@@ -132,6 +132,12 @@ impl Heap {
         }
     }
 
+    /// [`NativeCx::script_realm`](crate::NativeCx::script_realm).
+    pub fn script_realm(&self) -> Option<crate::RealmId> {
+        let frame = self.vm.frames.last()?;
+        Some(crate::RealmId(self.function_record(frame.function).realm))
+    }
+
     /// How many numbers have been given, the first realm's included.
     pub(crate) fn realm_count(&self) -> u32 {
         self.realm_roots.len() as u32 + 1

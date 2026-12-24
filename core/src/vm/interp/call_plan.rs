@@ -27,7 +27,7 @@ pub(super) fn value(
     let this = if unit.has(flags::STRICT) || this.as_object().is_some() {
         this
     } else if this.is_undefined() || this.is_null() {
-        Value::object(cx.realm.global())
+        Value::object(cx.realm.global_this())
     } else {
         return Value::EMPTY;
     };

@@ -342,10 +342,10 @@ impl NativeCx<'_> {
         crate::vm::call(&mut self.cx(), function, this, args)
     }
 
-    /// Runs a script function with the global object as `this`.
+    /// Runs a script function with the global `this`.
     pub fn run_script(&mut self, script: ObjectId) -> Result<Value, Throw> {
-        let global = Value::object(self.realm.global());
-        self.call(Value::object(script), global, &[])
+        let this = Value::object(self.realm.global_this());
+        self.call(Value::object(script), this, &[])
     }
 
     /// Holds `value` for the embedder until [`NativeCx::release`].
@@ -368,6 +368,31 @@ impl NativeCx<'_> {
 
     pub fn global_object(&self) -> ObjectId {
         self.realm.global()
+    }
+
+    /// What `this` is for the scripts of the running realm.
+    pub fn global_this(&self) -> ObjectId {
+        self.realm.global_this()
+    }
+
+    /// Makes `object` that, for as long as the realm lives. `globalThis` is a
+    /// property of the global object, for the caller to change.
+    pub fn set_global_this(&mut self, object: ObjectId) {
+        self.heap.add_realm_root(Value::object(object));
+        self.realm.set_global_this(object);
+    }
+
+    /// The object that `object` stands for, if it is a proxy whose handler
+    /// says so ([`HostTraps::stands_for`]).
+    pub fn stands_for(&mut self, object: ObjectId) -> Result<Option<ObjectId>, Throw> {
+        crate::vm::proxy::stands_for(&mut self.cx(), object)
+    }
+
+    /// The realm of the script that is running: for a host function that of
+    /// its caller, past any other native function. `None` when the host runs
+    /// something by itself.
+    pub fn script_realm(&self) -> Option<crate::RealmId> {
+        self.heap.script_realm()
     }
 
     pub fn intrinsic(&self, intrinsic: crate::Intrinsic) -> ObjectId {
