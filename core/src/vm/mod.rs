@@ -12,6 +12,7 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 pub(crate) mod arguments;
 pub(crate) mod async_generator;
 pub(crate) mod bigint;
+mod callee;
 pub(crate) mod class;
 pub mod compile;
 pub(crate) mod dispose;
