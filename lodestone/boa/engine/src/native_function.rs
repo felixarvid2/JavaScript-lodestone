@@ -245,7 +245,7 @@ fn enter(
 fn cx_of<'c>(context: &'c mut Context<'_>) -> &'c oxide_core::NativeCx<'c> {
     match &mut context.cx {
         Cx::Native(cx) => cx,
-        Cx::Owned(_) => unreachable!("a host call's context"),
+        Cx::Owned(_) | Cx::Away => unreachable!("a host call's context"),
     }
 }
 

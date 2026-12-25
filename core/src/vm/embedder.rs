@@ -89,6 +89,8 @@ pub struct ShownFile {
 pub struct Rejection {
     pub event: RejectionEvent,
     pub promise: Value,
+    /// The realm of the code that did it.
+    pub realm: crate::RealmId,
     /// The files of the script frames that ran, innermost first, one name for
     /// neighbours of the same file; `None` for code without one.
     pub files: Vec<Option<String>>,

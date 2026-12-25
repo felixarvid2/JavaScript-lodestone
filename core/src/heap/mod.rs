@@ -18,6 +18,7 @@ pub mod handle;
 pub(crate) mod hash;
 pub mod host;
 pub mod object;
+mod realms;
 pub mod report;
 pub mod string;
 pub mod symbol;
@@ -137,12 +138,16 @@ pub struct Heap {
     /// The running realm's entry is stale: its state is in the
     /// [`Realm`](crate::Realm).
     pub(crate) realms: Vec<crate::runtime::RealmState>,
+    /// The roots of the realms after the first.
+    realm_roots: Vec<realms::RealmRoots>,
+    /// The realms that entries into others return to, outermost first.
+    pub(crate) outer_realms: Vec<u32>,
     /// The frame depth and the caller's realm of the innermost construction
     /// that crossed realms: a derived constructor's return is checked in the
     /// caller's realm.
     pub(crate) foreign_construct: Option<(usize, u32)>,
-    /// Every module record: modules live as long as the runtime.
-    pub(crate) modules: Vec<Value>,
+    /// Every module record and its realm, which it lives as long as.
+    pub(crate) modules: Vec<(u32, Value)>,
     /// The host objects whose data the collector follows ([`host`]). Weak.
     traced_hosts: Vec<ObjectId>,
     /// Bytes of flattened ropes (the arena counts a rope as empty).
@@ -207,7 +212,7 @@ pub struct Heap {
     /// index, so the loop's dense write may fill it. Cleared for good the first
     /// time that stops holding; then [`Heap::holes_plain`] asks each chain.
     pub(crate) holes_writable: bool,
-    /// The shapes every realm compares its regular expressions and their
+    /// The shapes the first realm compares its regular expressions and their
     /// prototype with, marked as roots: a freed shape's number would be
     /// another shape's.
     pub(crate) regexp_shapes: Vec<ShapeId>,
@@ -270,6 +275,8 @@ impl Heap {
             holey: Default::default(),
             realm: 0,
             realms: Vec::new(),
+            realm_roots: Vec::new(),
+            outer_realms: Vec::new(),
             foreign_construct: None,
             modules: Vec::new(),
             traced_hosts: Vec::new(),

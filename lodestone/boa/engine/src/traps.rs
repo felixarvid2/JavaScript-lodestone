@@ -62,10 +62,25 @@ pub trait HostTraps: 'static {
         let _ = (target, key, value, context);
         Ok(None)
     }
+
+    /// The object that the proxy is but a name for now, as a `WindowProxy` is
+    /// for a document's window. It answers for the proxy in everything; the
+    /// target and the rest of the handler are not asked. `context` is that of
+    /// the script that asks, and the answer may depend on it.
+    fn stands_for(&self, context: &mut Context<'_>) -> JsResult<Option<JsObject>> {
+        let _ = context;
+        Ok(None)
+    }
+
+    /// Whether [`HostTraps::stands_for`] ever answers.
+    fn is_name(&self) -> bool {
+        false
+    }
 }
 
 struct Bridge {
     state: Rc<State>,
+    is_name: bool,
     traps: Rc<dyn HostTraps>,
 }
 
@@ -76,17 +91,7 @@ impl CoreTraps for Bridge {
         target: ObjectId,
         key: CoreKey,
     ) -> Result<HostAnswer, Throw> {
-        let mut context = Context::new_native(Cx::Native(cx.reborrow()), &self.state);
-        context.announce();
-        let target = context.target(target);
-        let key = context.lift_key(key);
-        let answer = match self.traps.get(&target, &key, &mut context) {
-            Ok(Answer::Value(value)) => context.lower(&value).map(HostAnswer::Value),
-            Ok(Answer::Target) => Ok(HostAnswer::Target),
-            Ok(Answer::Trap) => Ok(HostAnswer::Trap),
-            Err(error) => Err(error),
-        };
-        answer.map_err(|error| context.raise(error))
+        self.enter(cx, |context| self.answer(target, key, context))
     }
 
     fn set(
@@ -96,13 +101,66 @@ impl CoreTraps for Bridge {
         key: CoreKey,
         value: Value,
     ) -> Result<Option<bool>, Throw> {
-        let mut context = Context::new_native(Cx::Native(cx.reborrow()), &self.state);
+        self.enter(cx, |context| {
+            let target = context.target(target);
+            let key = context.lift_key(key);
+            let value = context.lift(value);
+            let done = self.traps.set(&target, &key, &value, context);
+            done.map_err(|error| context.raise(error))
+        })
+    }
+
+    fn stands_for(&self, cx: &mut oxide_core::NativeCx<'_>) -> Result<Option<ObjectId>, Throw> {
+        if !self.is_name {
+            return Ok(None);
+        }
+        let group = self.state.group.upgrade().expect("a live engine");
+        let state = group.state(cx.running_realm());
+        let mut context = Context::new_native(Cx::Native(cx.reborrow()), &state);
         context.announce();
+        let object = match self.traps.stands_for(&mut context) {
+            Ok(Some(object)) => context.object(&object).map(Some),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
+        object.map_err(|error| context.raise(error))
+    }
+}
+
+impl Bridge {
+    /// Script of any realm may have asked; the answer is of the handler's.
+    fn enter<R>(
+        &self,
+        cx: &mut oxide_core::NativeCx<'_>,
+        run: impl FnOnce(&mut Context<'_>) -> R,
+    ) -> R {
+        let realm = self.state.realm;
+        let run = |cx: &mut oxide_core::NativeCx<'_>| {
+            let mut context = Context::new_native(Cx::Native(cx.reborrow()), &self.state);
+            context.announce();
+            run(&mut context)
+        };
+        if cx.running_realm() == realm {
+            return run(cx);
+        }
+        cx.in_realm(realm, run)
+    }
+
+    fn answer(
+        &self,
+        target: ObjectId,
+        key: CoreKey,
+        context: &mut Context<'_>,
+    ) -> Result<HostAnswer, Throw> {
         let target = context.target(target);
         let key = context.lift_key(key);
-        let value = context.lift(value);
-        let done = self.traps.set(&target, &key, &value, &mut context);
-        done.map_err(|error| context.raise(error))
+        let answer = match self.traps.get(&target, &key, context) {
+            Ok(Answer::Value(value)) => context.lower(&value).map(HostAnswer::Value),
+            Ok(Answer::Target) => Ok(HostAnswer::Target),
+            Ok(Answer::Trap) => Ok(HostAnswer::Trap),
+            Err(error) => Err(error),
+        };
+        answer.map_err(|error| context.raise(error))
     }
 }
 
@@ -112,6 +170,7 @@ impl Context<'_> {
     pub fn host_handler(&mut self, traps: Rc<dyn HostTraps>) -> JsResult<JsObject> {
         let bridge = Rc::new(Bridge {
             state: Rc::clone(&self.state),
+            is_name: traps.is_name(),
             traps,
         });
         let made = self.cx().new_host_handler(bridge);
@@ -138,6 +197,15 @@ impl Context<'_> {
         let made = self.cx().new_proxy(target, handler);
         let proxy = made.map_err(|thrown| self.thrown(thrown))?;
         Ok(self.lift_object(proxy))
+    }
+
+    /// What `object` stands for, if it is a proxy whose handler says so
+    /// ([`HostTraps::stands_for`]).
+    pub fn stands_for(&mut self, object: &JsObject) -> JsResult<Option<JsObject>> {
+        let object = self.object(object)?;
+        let found = self.cx().stands_for(object);
+        let found = found.map_err(|thrown| self.thrown(thrown))?;
+        Ok(found.map(|object| self.lift_object(object)))
     }
 
     /// The target of `object`, if it is a proxy whose handler is a

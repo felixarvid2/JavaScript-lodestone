@@ -4,11 +4,11 @@ use std::any::Any;
 use std::rc::Rc;
 
 use oxide_core::host::{Host, Monotonic, RejectionEvent, Stream};
-use oxide_core::{Embedder, NativeCx, ObjectId, Runtime, ShownFile, Throw, Value};
+use oxide_core::{Embedder, NativeCx, ObjectId, RealmId, Runtime, ShownFile, Throw, Value};
 
 use crate::builtins::promise::OperationType;
 use crate::builtins_js::JsFunction;
-use crate::context::{Cx, State, Watch};
+use crate::context::{Cx, Group, Watch};
 use crate::job::{JobCallback, PromiseJob};
 use crate::module::ModuleRequest;
 use crate::realm::Realm;
@@ -59,15 +59,16 @@ impl Host for SystemHost {
     }
 }
 
-struct Hooks(Rc<State>);
+struct Hooks(Rc<Group>);
 
-pub(crate) fn install(runtime: &mut Runtime, state: &Rc<State>) {
-    runtime.set_embedder(Rc::new(Hooks(Rc::clone(state))));
+pub(crate) fn install(runtime: &mut Runtime, group: &Rc<Group>) {
+    runtime.set_embedder(Rc::new(Hooks(Rc::clone(group))));
 }
 
 impl Hooks {
     fn context<'c>(&self, cx: &'c mut NativeCx<'_>) -> Context<'c> {
-        Context::new_native(Cx::Native(cx.reborrow()), &self.0)
+        let state = self.0.state(cx.running_realm());
+        Context::new_native(Cx::Native(cx.reborrow()), &state)
     }
 }
 
@@ -80,7 +81,8 @@ pub(crate) fn announce(context: &mut Context<'_>) {
         .into_iter()
         .filter_map(|rejection| {
             let promise = context.lift_object(rejection.promise.as_object()?);
-            Some((rejection.event, promise.downcast().ok()?, rejection.files))
+            let promise = promise.downcast().ok()?;
+            Some((rejection.event, promise, rejection.realm, rejection.files))
         })
         .collect();
     for job in jobs {
@@ -95,18 +97,25 @@ pub(crate) fn announce(context: &mut Context<'_>) {
         let executor = Rc::clone(&context.state.executor);
         executor.enqueue_job(job.into(), context);
     }
-    let hooks = Rc::clone(&context.state.hooks);
-    for (event, promise, files) in rejections {
+    for (event, promise, realm, files) in rejections {
         let operation = match event {
             RejectionEvent::Rejected => OperationType::Reject,
             RejectionEvent::Handled => OperationType::Handle,
         };
         // The hook hears of it later than Boa's; what it asks about the stack
         // is answered as of then.
-        let state = Rc::clone(&context.state);
-        let previous = state.past_stack.replace(Some(files));
-        hooks.promise_rejection_tracker(&promise, operation, context);
-        state.past_stack.replace(previous);
+        let hear = |context: &mut Context<'_>| {
+            let state = Rc::clone(&context.state);
+            let previous = state.past_stack.replace(Some(files));
+            let hooks = Rc::clone(&state.hooks);
+            hooks.promise_rejection_tracker(&promise, operation, context);
+            state.past_stack.replace(previous);
+        };
+        if realm == context.state.realm {
+            hear(context);
+        } else if let Some(state) = context.state.group.upgrade().map(|g| g.state(realm)) {
+            context.enter_state(&state, hear);
+        }
     }
 }
 
@@ -117,7 +126,7 @@ impl Embedder for Hooks {
     fn register_callback(&self, cx: &mut NativeCx<'_>, callback: Value) -> Option<Rc<dyn Any>> {
         let mut context = self.context(cx);
         let callback = JsFunction::from_object(context.lift_object(callback.as_object()?))?;
-        let hooks = Rc::clone(&self.0.hooks);
+        let hooks = Rc::clone(&context.state.hooks);
         hooks
             .make_job_callback(callback, &mut context)
             .into_host_defined()
@@ -141,10 +150,8 @@ impl Embedder for Hooks {
         let job = JobCallback::with_registered(function, Rc::clone(registered));
         let this = context.lift(this);
         let args: Vec<JsValue> = args.iter().map(|&arg| context.lift(arg)).collect();
-        let result = self
-            .0
-            .hooks
-            .call_job_callback(&job, &this, &args, &mut context);
+        let hooks = Rc::clone(&context.state.hooks);
+        let result = hooks.call_job_callback(&job, &this, &args, &mut context);
         context.finish(result)
     }
 
@@ -164,7 +171,8 @@ impl Embedder for Hooks {
             .map(|&parameter| text(&mut context, parameter))
             .collect();
         let body = text(&mut context, body);
-        let allowed = self.0.hooks.ensure_can_compile_strings(
+        let hooks = Rc::clone(&context.state.hooks);
+        let allowed = hooks.ensure_can_compile_strings(
             Realm::default(),
             &parameters,
             &body,
@@ -181,7 +189,7 @@ impl Embedder for Hooks {
                 position: true,
             });
         }
-        let (name, position) = self.0.hooks.shown_path(file)?;
+        let (name, position) = self.0.state(RealmId::MAIN).hooks.shown_path(file)?;
         Some(ShownFile { name, position })
     }
 

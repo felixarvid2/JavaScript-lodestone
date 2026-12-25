@@ -56,6 +56,20 @@ pub(crate) fn host_traps(
     }
 }
 
+/// The object that `proxy` is but a name for ([`HostTraps::stands_for`]),
+/// rooted.
+pub(crate) fn stands_for(cx: &mut Cx<'_>, proxy: ObjectId) -> Result<Option<ObjectId>, Throw> {
+    let Some((_, traps)) = host_traps(cx.heap, proxy) else {
+        return Ok(None);
+    };
+    let traps = alloc::rc::Rc::clone(traps);
+    let object = traps.stands_for(&mut NativeCx::from_cx(cx))?;
+    if let Some(object) = object {
+        root(cx, Value::object(object));
+    }
+    Ok(object)
+}
+
 /// Marks `proxy` revoked.
 pub(crate) fn revoke(heap: &mut Heap, proxy: ObjectId) {
     heap.set_internal_slot(proxy, REVOKED, Value::bool(true));
@@ -165,6 +179,9 @@ fn dispatch(
         }
         if is_revoked(cx.heap, proxy) {
             return Err(error::type_error(cx, "revoked proxy"));
+        }
+        if let Some(object) = stands_for(cx, proxy)? {
+            return Ok(Dispatch::Forward(object));
         }
         let target = target(cx.heap, proxy);
         let handler = cx
@@ -506,6 +523,10 @@ pub(crate) fn get(
         {
             let traps = alloc::rc::Rc::clone(traps);
             root(cx, receiver);
+            if let Some(object) = traps.stands_for(&mut NativeCx::from_cx(cx))? {
+                root(cx, Value::object(object));
+                return object::get(cx, object, key, Value::object(object));
+            }
             match traps.get(&mut NativeCx::from_cx(cx), target, key)? {
                 HostAnswer::Value(value) => return Ok(value),
                 HostAnswer::Target => return object::get(cx, target, key, receiver),
@@ -563,6 +584,10 @@ pub(crate) fn set(
             let traps = alloc::rc::Rc::clone(traps);
             root(cx, receiver);
             root(cx, value);
+            if let Some(object) = traps.stands_for(&mut NativeCx::from_cx(cx))? {
+                root(cx, Value::object(object));
+                return object::set(cx, object, key, value, Value::object(object));
+            }
             if let Some(done) = traps.set(&mut NativeCx::from_cx(cx), target, key, value)? {
                 cx.heap.vm.proxy_refused = !done;
                 return Ok(done);

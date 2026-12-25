@@ -120,7 +120,7 @@ impl Script {
     pub fn evaluate(&self, context: &mut Context<'_>) -> JsResult<JsValue> {
         context.op(|context| {
             let function = context.object(&self.function)?;
-            let this = Value::object(context.cx().global_object());
+            let this = Value::object(context.cx().global_this());
             let result = context.cx().call(Value::object(function), this, &[]);
             context.lift_result(result)
         })

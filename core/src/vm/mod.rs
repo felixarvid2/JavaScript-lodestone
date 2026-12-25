@@ -464,10 +464,12 @@ impl Cx<'_> {
     pub(crate) fn switch_realm(&mut self, to: u32) -> u32 {
         let from = self.heap.realm;
         if from != to {
+            self.heap.leave_realm();
             self.heap.realms[from as usize] = self.realm.save();
             self.realm.load(&self.heap.realms[to as usize]);
             self.heap.realm = to;
             self.heap.jobs.realm = to;
+            self.heap.handles().realm.set(to);
         }
         from
     }
@@ -475,8 +477,13 @@ impl Cx<'_> {
     /// Runs `body` with `realm` as the running realm.
     pub(crate) fn in_realm<T>(&mut self, realm: u32, body: impl FnOnce(&mut Self) -> T) -> T {
         let from = self.switch_realm(realm);
+        if from == realm {
+            return body(self);
+        }
+        self.heap.outer_realms.push(from);
         let result = body(self);
         self.switch_realm(from);
+        self.heap.outer_realms.pop();
         result
     }
 
@@ -489,9 +496,9 @@ impl Cx<'_> {
         }
     }
 
-    /// Records an intrinsic the builtins created, as a fixed root.
+    /// Records an intrinsic the builtins created, as a root of its realm.
     pub(crate) fn set_intrinsic(&mut self, intrinsic: crate::Intrinsic, object: ObjectId) {
-        self.heap.add_fixed_root(Value::object(object));
+        self.heap.add_realm_root(Value::object(object));
         self.realm.record_intrinsic(intrinsic, object);
     }
 }

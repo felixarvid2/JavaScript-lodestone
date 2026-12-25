@@ -276,6 +276,28 @@ impl JsArrayBuffer {
         context.lift_object_result(made).map(JsArrayBuffer)
     }
 
+    /// A buffer over bytes that stay the host's. Script cannot detach it.
+    pub fn held(bytes: Vec<u8>, context: &mut Context<'_>) -> JsResult<Self> {
+        let made = context.cx().new_held_array_buffer(bytes);
+        context.lift_object_result(made).map(JsArrayBuffer)
+    }
+
+    /// Exchanges the bytes of a held buffer. As many must be back before
+    /// script runs. False if this is no held buffer of the context.
+    pub fn exchange(&self, bytes: &mut Vec<u8>, context: &mut Context<'_>) -> bool {
+        let Ok(buffer) = context.object(&self.0) else {
+            return false;
+        };
+        context.cx().exchange_array_buffer(buffer, bytes)
+    }
+
+    /// Detaches a held buffer, with what it still holds.
+    pub fn reclaim(&self, context: &mut Context<'_>) {
+        if let Ok(buffer) = context.object(&self.0) {
+            context.cx().reclaim_array_buffer(buffer);
+        }
+    }
+
     pub fn from_bytes(bytes: &[u8], context: &mut Context<'_>) -> JsResult<Self> {
         let buffer = Self::new(bytes.len(), context)?;
         buffer.write(0, bytes, context)?;
