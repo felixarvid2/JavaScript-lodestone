@@ -186,6 +186,16 @@ pub trait HostHooks {
     ) -> JsResult<()> {
         Ok(())
     }
+
+    /// `HostGetCodeForEval`: the text `eval` runs for the object `argument`;
+    /// with `None` it returns the object. Not in Boa.
+    fn code_for_eval(
+        &self,
+        _argument: &JsValue,
+        _context: &mut Context<'_>,
+    ) -> JsResult<Option<JsString>> {
+        Ok(None)
+    }
 }
 
 /// Boa's defaults.

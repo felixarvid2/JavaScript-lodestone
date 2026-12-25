@@ -42,6 +42,17 @@ impl Host for SystemHost {
         self.system.local_tz_offset_minutes(utc_ms)
     }
 
+    // Pages take the zone out of the brackets, which every browser writes. The name says no more
+    // than the offset before it: which place it is stays unsaid.
+    fn time_zone_name(&mut self, offset: i32) -> Option<String> {
+        if offset == 0 {
+            return Some("Coordinated Universal Time".into());
+        }
+        let sign = if offset < 0 { '+' } else { '-' };
+        let (hours, minutes) = (offset.abs() / 60, offset.abs() % 60);
+        Some(format!("GMT{sign}{hours:02}:{minutes:02}"))
+    }
+
     fn random_seed(&mut self) -> u64 {
         self.system.random_seed()
     }
@@ -180,6 +191,21 @@ impl Embedder for Hooks {
             &mut context,
         );
         allowed.map_err(|error| context.raise(error))
+    }
+
+    fn code_for_eval(
+        &self,
+        cx: &mut NativeCx<'_>,
+        argument: Value,
+    ) -> Result<Option<Value>, Throw> {
+        let mut context = self.context(cx);
+        let argument = context.lift(argument);
+        let hooks = Rc::clone(&context.state.hooks);
+        match hooks.code_for_eval(&argument, &mut context) {
+            Ok(None) => Ok(None),
+            Ok(Some(code)) => context.finish(Ok(code.into())).map(Some),
+            Err(error) => Err(context.raise(error)),
+        }
     }
 
     fn shown_file(&self, file: &str) -> Option<ShownFile> {

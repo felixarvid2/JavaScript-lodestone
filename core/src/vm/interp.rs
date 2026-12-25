@@ -1063,7 +1063,8 @@ fn call_other(
                     return Err(construct_failure(cx, function, pc));
                 }
                 let via = super::via::list(cx, pc);
-                let throw = error::type_error(cx, "not a function");
+                let message = super::callee::message(cx, pc);
+                let throw = error::type_error(cx, &message);
                 super::via::unlist(cx, via);
                 return Err(throw);
             }

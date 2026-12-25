@@ -460,6 +460,17 @@ impl Context<'_> {
         text
     }
 
+    /// [`Context::text_of`] for an error object, `None` for any other value.
+    pub fn error_text(&mut self, value: &JsValue) -> Option<Rc<str>> {
+        let mark = self.cx().heap_mut().roots().mark();
+        let text = match self.lower(value) {
+            Ok(value) if self.cx().is_error(value) => Some(self.describe(value)),
+            _ => None,
+        };
+        self.cx().heap_mut().roots().truncate(mark);
+        text
+    }
+
     /// The error of a full heap.
     #[cold]
     pub(crate) fn heap_error(&mut self, _: oxide_core::HeapError) -> JsError {

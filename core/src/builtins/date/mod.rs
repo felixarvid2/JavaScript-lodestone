@@ -194,7 +194,19 @@ fn argument_fields(cx: &mut Cx<'_>, site: &CallSite) -> Result<DateInputFields, 
 fn format(cx: &mut Cx<'_>, value: f64, method: DateStringMethod) -> Result<Value, Throw> {
     let fields = fields_of(cx, value, method.uses_local_time(), false);
     match format_date_string(fields.as_ref(), method) {
-        Ok(text) => string_text(cx, &text),
+        Ok(mut text) => {
+            if matches!(
+                method,
+                DateStringMethod::String | DateStringMethod::TimeString
+            ) && let Some(fields) = fields
+                && let Some(name) = cx.host.hooks.time_zone_name(-(fields[8] as i32))
+            {
+                text.push_str(" (");
+                text.push_str(&name);
+                text.push(')');
+            }
+            string_text(cx, &text)
+        }
         Err(_) => Err(error::range_error(cx, "Date value is NaN")),
     }
 }

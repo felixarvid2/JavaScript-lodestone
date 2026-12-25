@@ -991,3 +991,20 @@ fn a_held_buffer_is_the_hosts() {
     other.reclaim(context);
     assert_eq!(other.byte_length(context), 2);
 }
+
+/// Every browser names the zone, and pages read it without asking whether it is there. The name
+/// is that of the offset.
+#[test]
+fn a_date_names_its_time_zone() {
+    let context = &mut Context::default();
+    let source = r"
+        const d = new Date(0), text = `${d}`, offset = d.getTimezoneOffset();
+        const [, sign, hours, minutes, name] = /GMT([+-])(\d\d)(\d\d) \((.*)\)$/.exec(text);
+        const said = offset ? `GMT${sign}${hours}:${minutes}` : 'Coordinated Universal Time';
+        [name === said, text.endsWith(d.toTimeString()), /[(]/.test(d.toDateString()),
+         Date.parse(text), /[(]/.test(d.toUTCString()), `${new Date(NaN)}`].join()";
+    assert_eq!(
+        text(context, source),
+        "true,true,false,0,false,Invalid Date"
+    );
+}
