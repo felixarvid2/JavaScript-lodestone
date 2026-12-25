@@ -7,7 +7,7 @@ var e = new TypeError('x');
 print(Object.getOwnPropertyNames(e).join(), typeof e.stack, delete e.stack, typeof e.stack);
 print(get.call({}), get.call(Error.prototype), get.call(new Proxy(e, {})), Error.isError(e));
 try { get.call(1); } catch (x) { print(x.name); }
-var u = new Error('u'); u.stack = undefined; print(Object.keys(u).length, 'stack' in u, u.stack);
+try { set.call(e, 1); } catch (x) { print(x.name); }
 try { set.call(Error.prototype, ''); } catch (x) { print(x.name); }
 e.stack = 'mine';
 print(e.stack, Object.keys(e).join(), get.call(e) !== 'mine');
