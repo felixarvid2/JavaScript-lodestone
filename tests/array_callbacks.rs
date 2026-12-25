@@ -174,3 +174,35 @@ fn callbacks_of_other_kinds() {
         check(source, expected);
     }
 }
+
+/// jQuery's `uniqueSort` finds the duplicates it removes by its comparator
+/// being called with the same element twice.
+#[test]
+fn a_comparator_sees_the_same_value_twice() {
+    for source in [
+        "var o = {}, n = 0; [o, o].sort((a, b) => (n += a === b, 0)); String(n)",
+        "var n = 0; [1, 1].toSorted((a, b) => (n += a === b, 0)); String(n)",
+        "var o = {i: 1}, p = {i: 2}, n = 0;
+         [o, p, o].sort((a, b) => (n += a === b, a.i - b.i)); String(n)",
+    ] {
+        check(source, "1");
+    }
+}
+
+/// `concat` keeps the holes of `Array(n)`, as webpack's chunk maps are built.
+#[test]
+fn for_in_walks_what_concat_put_after_holes() {
+    for (source, expected) in [
+        (
+            "var s = []; for (var k in Array(3).concat([7, 8])) s.push(k); s.join()",
+            "3,4",
+        ),
+        ("Object.keys([, 1].concat(Array(2), 5)).join()", "1,4"),
+        (
+            "var s = []; for (var k in [1, 2].concat([3])) s.push(k); s.join()",
+            "0,1,2",
+        ),
+    ] {
+        check(source, expected);
+    }
+}

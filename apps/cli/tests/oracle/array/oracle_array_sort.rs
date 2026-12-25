@@ -7,10 +7,10 @@ use quickjs_oxide::engine::api::core::Value;
 // order and QuickJS's write-back shortcuts, not merely the final permutation.
 
 #[test]
-fn array_sort_atom_literal_identity_matches_quickjs() {
-    // QuickJS calls no comparator for two identical atoms. The embedding
-    // API copies strings across its boundary, so
-    // only the identities JavaScript itself makes are observable.
+fn array_sort_calls_the_comparator_for_identical_values() {
+    // QuickJS calls no comparator for two identical atoms. ECMA-262 has no
+    // such exception and browsers call it: jQuery's `uniqueSort` finds
+    // duplicates that way.
     let runtime = host_runtime();
     let caller = runtime.new_context().expect("create context");
     assert_eq!(
@@ -29,7 +29,7 @@ fn array_sort_atom_literal_identity_matches_quickjs() {
             )
             .unwrap(),
         Value::String(
-            quickjs_oxide::engine::api::core::JsString::try_from_utf8("0|0|1|0|0|0|1|1").unwrap(),
+            quickjs_oxide::engine::api::core::JsString::try_from_utf8("1|1|1|1|1|1|1|1").unwrap(),
         ),
     );
 }

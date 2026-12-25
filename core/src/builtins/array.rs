@@ -1762,8 +1762,9 @@ pub(crate) fn merge_sort_by(
     Ok(())
 }
 
-/// The order a user comparator gives two elements. Raw-identical values are
-/// equal without a call, as QuickJS has it.
+/// The order a user comparator gives two elements. It is called for the same
+/// value twice too, unlike in QuickJS: jQuery's `uniqueSort` finds the
+/// duplicates it removes that way.
 fn call_comparator(
     cx: &mut Cx<'_>,
     comparator: Value,
@@ -1771,9 +1772,6 @@ fn call_comparator(
     y: Value,
 ) -> Result<Ordering, Throw> {
     error::tick(cx)?;
-    if x == y {
-        return Ok(Ordering::Equal);
-    }
     let result = crate::vm::call(cx, comparator, Value::UNDEFINED, &[x, y])?;
     let number = match result.as_int32() {
         Some(int) => f64::from(int),
