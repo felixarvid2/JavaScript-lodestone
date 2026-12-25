@@ -1607,7 +1607,8 @@ fn fast_array_count(cx: &Cx<'_>, object: ObjectId) -> Option<u32> {
     {
         count += 1;
     }
-    // Not every array with a hole is in `holey`: `concat` makes others.
+    // Not every way to leave a hole is recorded in `holey`: `concat` after an
+    // array of holes keeps them as they are.
     (count == length).then_some(count)
 }
 

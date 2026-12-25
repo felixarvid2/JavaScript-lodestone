@@ -7,9 +7,10 @@ use quickjs_oxide::engine::api::core::Value;
 // order and QuickJS's write-back shortcuts, not merely the final permutation.
 
 #[test]
-fn array_sort_calls_the_comparator_for_identical_strings() {
-    // Not as QuickJS, which calls no comparator for two identical atoms: CompareArrayElements
-    // (ECMA-262 23.1.3.30.2) always does, and jQuery finds duplicates by it.
+fn array_sort_calls_the_comparator_for_identical_values() {
+    // QuickJS calls no comparator for two identical atoms. ECMA-262 has no
+    // such exception and browsers call it: jQuery's `uniqueSort` finds
+    // duplicates that way.
     let runtime = host_runtime();
     let caller = runtime.new_context().expect("create context");
     assert_eq!(
