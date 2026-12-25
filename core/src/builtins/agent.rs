@@ -266,6 +266,7 @@ impl Runtime {
             store: Store::Shared(bytes),
             detached: false,
             max,
+            held: false,
         };
         let object = cx
             .heap

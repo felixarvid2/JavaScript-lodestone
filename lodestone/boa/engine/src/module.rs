@@ -285,6 +285,7 @@ impl Module {
     }
 
     fn id(&self) -> ObjectId {
+        assert!(!self.0.root.is_gone(), "a module of a living context");
         self.0.root.value().as_object().expect("a module record")
     }
 

@@ -303,15 +303,18 @@ impl WellKnown {
 /// The running realm. A runtime has the first and one per
 /// [`Runtime::create_realm`]; this holds the one code is running in, and a
 /// switch exchanges its state with the heap's table. The atoms, well-known
-/// symbols and the brand are shared by every realm. A realm's objects are
-/// fixed roots of the heap, so a realm lives as long as the runtime.
+/// symbols and the brand are shared by every realm. The first realm's objects
+/// are fixed roots of the heap; `heap::realms` has those of the others.
 pub struct Realm {
     global: core::cell::Cell<ObjectId>,
+    /// What `this` is for a script: the global object, or what the embedder
+    /// shows for it ([`NativeCx::set_global_this`]).
+    this: core::cell::Cell<ObjectId>,
     /// Whether the installer may defer builtin method functions.
     pub(crate) lazy_builtins: bool,
     pub(crate) lazy_image_caches: bool,
     /// Cells so the builtins can record the intrinsics they create while the
-    /// realm is shared (installation runs with a `Cx`); each is a fixed root.
+    /// realm is shared (installation runs with a `Cx`); each is a root.
     intrinsics: [core::cell::Cell<ObjectId>; Intrinsic::COUNT],
     pub(crate) names: Names,
     pub(crate) symbols: WellKnown,
@@ -335,12 +338,23 @@ impl Realm {
         self.global.get()
     }
 
+    /// The `[[GlobalThisValue]]`.
+    #[inline]
+    pub fn global_this(&self) -> ObjectId {
+        self.this.get()
+    }
+
+    /// The caller makes `object` a root.
+    pub(crate) fn set_global_this(&self, object: ObjectId) {
+        self.this.set(object);
+    }
+
     #[inline]
     pub fn intrinsic(&self, intrinsic: Intrinsic) -> ObjectId {
         self.intrinsics[intrinsic as usize].get()
     }
 
-    /// Records an intrinsic; the caller makes it a fixed root.
+    /// Records an intrinsic; the caller makes it a root.
     pub(crate) fn record_intrinsic(&self, intrinsic: Intrinsic, object: ObjectId) {
         self.intrinsics[intrinsic as usize].set(object);
     }
@@ -348,6 +362,7 @@ impl Realm {
     pub(crate) fn save(&self) -> RealmState {
         RealmState {
             global: self.global(),
+            this: self.global_this(),
             intrinsics: Box::new(core::array::from_fn(|index| self.intrinsics[index].get())),
             regexp_flags: self.regexp_flags.get(),
             regexp_instance_shape: self.regexp_instance_shape.get(),
@@ -356,6 +371,7 @@ impl Realm {
 
     pub(crate) fn load(&self, state: &RealmState) {
         self.global.set(state.global);
+        self.this.set(state.this);
         for (cell, &object) in self.intrinsics.iter().zip(state.intrinsics.iter()) {
             cell.set(object);
         }
@@ -367,6 +383,7 @@ impl Realm {
 /// What differs between realms, for one that is not running.
 pub(crate) struct RealmState {
     pub(crate) global: ObjectId,
+    this: ObjectId,
     pub(crate) intrinsics: Box<[ObjectId; Intrinsic::COUNT]>,
     regexp_flags: Option<crate::builtins::RegExpFlagCache>,
     regexp_instance_shape: Option<(crate::value::ShapeId, u32)>,
@@ -385,18 +402,27 @@ impl RealmId {
 
 impl Cx<'_> {
     /// Creates a realm and installs its builtins; the running realm stays.
-    /// A realm lives as long as the runtime, also one whose installation
-    /// failed for memory.
+    /// It lives until [`Heap::release_realm`], and then while it is needed.
     pub(crate) fn create_realm(&mut self) -> Result<u32, HeapError> {
         if self.heap.realms.is_empty() {
             let running = self.realm.save();
             self.heap.realms.push(running);
         }
+        let start = self.heap.begin_realm();
         let mode = self.heap.set_atom_mode(crate::heap::AtomMode::Pin);
         let result = realm_base(self.heap).and_then(|base| {
-            let number =
-                u32::try_from(self.heap.realms.len()).map_err(|_| HeapError::OutOfMemory)?;
-            self.heap.realms.push(base);
+            let number = match self.heap.free_realm() {
+                Some(number) => {
+                    self.host.modules.retain(|&(realm, _), _| realm != number);
+                    self.heap.realms[number as usize] = base;
+                    number
+                }
+                None => {
+                    let number = u32::try_from(self.heap.realms.len());
+                    self.heap.realms.push(base);
+                    number.map_err(|_| HeapError::OutOfMemory)?
+                }
+            };
             self.in_realm(number, |cx| {
                 let out_of_memory = crate::builtins::install(cx)?;
                 cx.set_intrinsic(Intrinsic::OutOfMemoryError, out_of_memory);
@@ -404,6 +430,14 @@ impl Cx<'_> {
             })
         });
         self.heap.set_atom_mode(mode);
+        match result {
+            Ok(number) => self.heap.finish_realm(number, start),
+            Err(_) => {
+                self.heap.abandon_realm(start);
+                let failed = self.heap.realm_count() as usize;
+                self.heap.realms.truncate(failed);
+            }
+        }
         result
     }
 }
@@ -478,6 +512,7 @@ pub(crate) fn realm_base(heap: &mut Heap) -> Result<RealmState, HeapError> {
     }
     Ok(RealmState {
         global,
+        this: global,
         intrinsics: Box::new(intrinsics),
         regexp_flags: None,
         regexp_instance_shape: None,
@@ -667,6 +702,7 @@ impl Runtime {
         heap.add_fixed_root(Value::symbol(error_header));
         let realm = Realm {
             global: core::cell::Cell::new(base.global),
+            this: core::cell::Cell::new(base.global),
             lazy_builtins: config.lazy_builtins,
             lazy_image_caches: config.lazy_image_caches,
             intrinsics: core::array::from_fn(|index| core::cell::Cell::new(base.intrinsics[index])),
@@ -725,7 +761,7 @@ impl Runtime {
     }
 
     pub(crate) fn set_intrinsic(&mut self, intrinsic: Intrinsic, object: ObjectId) {
-        self.heap.add_fixed_root(Value::object(object));
+        self.heap.add_realm_root(Value::object(object));
         self.realm.record_intrinsic(intrinsic, object);
     }
 

@@ -75,6 +75,9 @@ pub struct Buffer {
     pub detached: bool,
     /// `maxByteLength` of a resizable or growable buffer.
     pub max: Option<usize>,
+    /// The bytes are the embedder's, such as a WebAssembly memory's: only it
+    /// may take them (a detach key other than undefined, in ECMA-262's terms).
+    pub held: bool,
 }
 
 impl Buffer {
@@ -83,6 +86,7 @@ impl Buffer {
             store: Store::Owned(vec![0; len]),
             detached: false,
             max,
+            held: false,
         }
     }
 
@@ -91,6 +95,7 @@ impl Buffer {
             store: Store::Shared(SharedBytes::new(len, max.unwrap_or(len))),
             detached: false,
             max,
+            held: false,
         }
     }
 

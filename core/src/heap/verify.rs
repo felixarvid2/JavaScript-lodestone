@@ -527,7 +527,12 @@ impl Heap {
                 value(self, v, format_args!("{list} {position}"));
             }
         }
-        for (position, &module) in self.modules.iter().enumerate() {
+        for (realm, roots) in self.realm_roots.iter().enumerate() {
+            for &v in roots.values() {
+                value(self, v, format_args!("a root of realm {}", realm + 1));
+            }
+        }
+        for (position, &(_, module)) in self.modules.iter().enumerate() {
             let Some(module) = module.as_object() else {
                 panic!("gc verify: module {position} is not an object");
             };
@@ -564,6 +569,7 @@ impl Heap {
             .chain(&self.arguments_shapes)
             .flatten()
             .chain(&self.regexp_shapes)
+            .chain(self.realm_roots.iter().flat_map(|roots| roots.shapes()))
         {
             record(
                 &self.shapes,

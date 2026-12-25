@@ -37,6 +37,8 @@ pub struct TracedData {
     pub(super) visits: Cell<u32>,
     /// What the object was made with ([`Heap::host_object_changed`]).
     prototype: Option<ObjectId>,
+    /// The realm that ran when it was made.
+    realm: u32,
     /// A weak collection, a `WeakRef` or a registry has had the object.
     held_weakly: Cell<bool>,
 }
@@ -174,6 +176,7 @@ impl Heap {
             trace,
             visits: Cell::new(0),
             prototype,
+            realm: self.realm,
             held_weakly: Cell::new(false),
         };
         let object = self.alloc_internal(
@@ -228,7 +231,11 @@ impl Heap {
         self.gc.markings += 1;
         if self.traced_hosts.is_empty() {
             self.gc.handle_visits.clear();
-            self.handles().each(|_, value| stack.push(value));
+            self.handles().each(|slot, value| {
+                if !self.is_released(self.handles().realm_of(slot)) {
+                    stack.push(value);
+                }
+            });
             return;
         }
         let mut visits = mem::take(&mut self.gc.handle_visits);
@@ -249,19 +256,40 @@ impl Heap {
             }
         }
         self.handles().each(|slot, value| {
-            if visits[slot] != EDGE {
+            if visits[slot] != EDGE && !self.is_released(self.handles().realm_of(slot)) {
                 stack.push(value);
             }
         });
         stack.extend(self.traced_hosts.iter().filter_map(
             |&object| match &self.internal(object).data {
-                InternalData::Traced(datum) if datum.owned_elsewhere() => {
+                InternalData::Traced(datum)
+                    if datum.owned_elsewhere() && !self.is_released(datum.realm) =>
+                {
                     Some(Value::object(object))
                 }
                 _ => None,
             },
         ));
         self.gc.handle_visits = visits;
+    }
+
+    /// What [`Self::push_host_roots`] left out: the roots made while `realm`,
+    /// released since, ran. They live as long as it does.
+    pub(super) fn push_realm_hosts(&self, realm: u32, stack: &mut Vec<Value>) {
+        let visits = &self.gc.handle_visits;
+        self.handles().each_of(realm, |slot, value| {
+            if visits.get(slot) != Some(&EDGE) {
+                stack.push(value);
+            }
+        });
+        stack.extend(self.traced_hosts.iter().filter_map(
+            |&object| match &self.internal(object).data {
+                InternalData::Traced(datum) if datum.realm == realm && datum.owned_elsewhere() => {
+                    Some(Value::object(object))
+                }
+                _ => None,
+            },
+        ));
     }
 
     /// Pushes what the datum of a marked host object owns.

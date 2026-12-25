@@ -110,6 +110,15 @@ pub trait HostTraps {
         key: PropertyKey,
         value: Value,
     ) -> Result<Option<bool>, Throw>;
+
+    /// The object that the proxy is but a name for now, as a `WindowProxy` is
+    /// for the window of the document shown. Every internal method of the
+    /// proxy is then this object's: no trap and no invariant is asked, and in
+    /// reads and writes of the proxy it is the receiver too. Asked each time,
+    /// in the realm that runs.
+    fn stands_for(&self, _: &mut NativeCx<'_>) -> Result<Option<ObjectId>, Throw> {
+        Ok(None)
+    }
 }
 
 /// What [`HostTraps::get`] found.

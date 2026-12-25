@@ -613,7 +613,7 @@ fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind<'_>) -> Result<Value, 
 fn run_function(cx: &mut Cx<'_>, function: ObjectId) -> Result<Value, Throw> {
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(function));
-    let global = Value::object(cx.realm.global());
+    let global = Value::object(cx.realm.global_this());
     let result = super::call(cx, Value::object(function), global, &[]);
     cx.heap.roots().truncate(mark);
     result
@@ -867,7 +867,7 @@ pub(crate) fn load_script(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
     let function = compile_named(cx, &units, CompileKind::Script, &path)?;
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(function));
-    let global = Value::object(cx.realm.global());
+    let global = Value::object(cx.realm.global_this());
     let result = super::call(cx, Value::object(function), global, &[]);
     cx.heap.roots().truncate(mark);
     result

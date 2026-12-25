@@ -438,7 +438,7 @@ pub(super) fn record_flag_cache(cx: &mut Cx<'_>) -> Result<(), HeapError> {
         symbol_slots[index] = (symbol, slot);
     }
     let shape = cx.heap.shape_of(prototype);
-    cx.heap.regexp_shapes.push(shape);
+    cx.heap.add_realm_shape(shape);
     cx.realm.regexp_flags.set(Some(RegExpFlagCache {
         shape,
         slots,

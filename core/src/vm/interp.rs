@@ -145,7 +145,7 @@ fn enter_plain(
         && vm.frames.len() < vm.frames.capacity()
     {
         let receiver = if this.is_undefined() && !unit.has(flags::STRICT) {
-            Value::object(cx.realm.global())
+            Value::object(cx.realm.global_this())
         } else if this.as_object().is_some() || unit.has(flags::STRICT) {
             this
         } else {
@@ -229,7 +229,7 @@ fn prepare_frame(
         let receiver = if unit.has(flags::STRICT) || this.as_object().is_some() {
             this
         } else if this.is_undefined() || this.is_null() {
-            Value::object(cx.realm.global())
+            Value::object(cx.realm.global_this())
         } else {
             return prepare_frame_slow(cx, unit, base, argc, this, function);
         };
@@ -338,7 +338,7 @@ fn initialize_window(
     registers[first..registers_end].fill(Value::UNDEFINED);
     if !unit.has(flags::STRICT) {
         if this.is_undefined() || this.is_null() {
-            registers[base] = Value::object(cx.realm.global());
+            registers[base] = Value::object(cx.realm.global_this());
         } else if this.as_object().is_none() {
             box_receiver(cx, base, root_end, function)?;
         }

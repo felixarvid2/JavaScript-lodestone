@@ -254,6 +254,43 @@ impl<'a> NativeCx<'a> {
         self.realm
     }
 
+    /// Creates a realm, as [`Runtime::create_realm`] does; the running one
+    /// stays.
+    pub fn create_realm(&mut self) -> Result<crate::RealmId, HeapError> {
+        self.cx().create_realm().map(crate::RealmId)
+    }
+
+    /// Lets go of a realm: it lives on while one of its functions does, or a
+    /// job, or an entry; then the collector frees it and its number may be
+    /// another's. What was rooted while it ran lives as long
+    /// ([`Rooted::is_gone`](crate::Rooted::is_gone)). The first realm stays.
+    pub fn release_realm(&mut self, realm: crate::RealmId) {
+        self.heap.release_realm(realm.0);
+    }
+
+    /// Whether a released realm has not been collected yet.
+    pub fn realm_is_alive(&self, realm: crate::RealmId) -> bool {
+        self.heap.realm_is_alive(realm.0)
+    }
+
+    /// The realm that runs.
+    #[inline]
+    pub fn running_realm(&self) -> crate::RealmId {
+        crate::RealmId(self.heap.realm)
+    }
+
+    /// Runs `body` with `realm`, one of this runtime's, as the running one.
+    pub fn in_realm<R>(
+        &mut self,
+        realm: crate::RealmId,
+        body: impl FnOnce(&mut NativeCx<'_>) -> R,
+    ) -> R {
+        let from = self.cx().switch_realm(realm.0);
+        let result = body(self);
+        self.cx().switch_realm(from);
+        result
+    }
+
     /// The flag another thread sets to interrupt the running script.
     pub fn interrupt_flag(&self) -> alloc::sync::Arc<core::sync::atomic::AtomicBool> {
         alloc::sync::Arc::clone(&self.host.interrupt)
@@ -305,10 +342,10 @@ impl NativeCx<'_> {
         crate::vm::call(&mut self.cx(), function, this, args)
     }
 
-    /// Runs a script function with the global object as `this`.
+    /// Runs a script function with the global `this`.
     pub fn run_script(&mut self, script: ObjectId) -> Result<Value, Throw> {
-        let global = Value::object(self.realm.global());
-        self.call(Value::object(script), global, &[])
+        let this = Value::object(self.realm.global_this());
+        self.call(Value::object(script), this, &[])
     }
 
     /// Holds `value` for the embedder until [`NativeCx::release`].
@@ -331,6 +368,31 @@ impl NativeCx<'_> {
 
     pub fn global_object(&self) -> ObjectId {
         self.realm.global()
+    }
+
+    /// What `this` is for the scripts of the running realm.
+    pub fn global_this(&self) -> ObjectId {
+        self.realm.global_this()
+    }
+
+    /// Makes `object` that, for as long as the realm lives. `globalThis` is a
+    /// property of the global object, for the caller to change.
+    pub fn set_global_this(&mut self, object: ObjectId) {
+        self.heap.add_realm_root(Value::object(object));
+        self.realm.set_global_this(object);
+    }
+
+    /// The object that `object` stands for, if it is a proxy whose handler
+    /// says so ([`HostTraps::stands_for`]).
+    pub fn stands_for(&mut self, object: ObjectId) -> Result<Option<ObjectId>, Throw> {
+        crate::vm::proxy::stands_for(&mut self.cx(), object)
+    }
+
+    /// The realm of the script that is running: for a host function that of
+    /// its caller, past any other native function. `None` when the host runs
+    /// something by itself.
+    pub fn script_realm(&self) -> Option<crate::RealmId> {
+        self.heap.script_realm()
     }
 
     pub fn intrinsic(&self, intrinsic: crate::Intrinsic) -> ObjectId {
@@ -698,6 +760,30 @@ impl NativeCx<'_> {
     /// backing unchanged. Hold the returned object before another allocation.
     pub fn new_static_array_buffer(&mut self, bytes: &'static [u8]) -> Result<ObjectId, Throw> {
         crate::builtins::new_static_array_buffer(&mut self.cx(), bytes)
+    }
+
+    /// An `ArrayBuffer` over `bytes`, which stay the embedder's: it can take
+    /// them for a while ([`Self::exchange_array_buffer`]) or for good
+    /// ([`Self::reclaim_array_buffer`]), and script cannot detach the
+    /// buffer. A WebAssembly memory's `buffer` is one.
+    pub fn new_held_array_buffer(&mut self, bytes: Vec<u8>) -> Result<ObjectId, Throw> {
+        let mut cx = self.cx();
+        let mark = cx.heap.roots().mark();
+        let buffer = crate::builtins::new_held_buffer(&mut cx, bytes);
+        cx.heap.roots().truncate(mark);
+        buffer
+    }
+
+    /// Exchanges the bytes of a held buffer with `bytes`; false for any
+    /// other object. Views keep their length meanwhile, so give as many
+    /// bytes back before any script runs.
+    pub fn exchange_array_buffer(&mut self, object: ObjectId, bytes: &mut Vec<u8>) -> bool {
+        crate::builtins::exchange_buffer(self.heap, object, bytes)
+    }
+
+    /// Detaches a held buffer. What it still holds is dropped.
+    pub fn reclaim_array_buffer(&mut self, object: ObjectId) {
+        crate::builtins::reclaim_buffer(self.heap, object);
     }
 
     /// The buffer record of an `ArrayBuffer` or `SharedArrayBuffer`.
