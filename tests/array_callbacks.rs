@@ -174,3 +174,49 @@ fn callbacks_of_other_kinds() {
         check(source, expected);
     }
 }
+
+/// jQuery finds duplicates by the calls with one value twice.
+#[test]
+fn a_comparator_is_called_for_the_same_value_too() {
+    for (source, expected) in [
+        (
+            "let o = {}, n = 0; [o, o].sort((x, y) => { n += x === y; return 0 }); String(n)",
+            "1",
+        ),
+        (
+            "let n = 0; [1, 1].sort(() => { n++; return 0 }); String(n)",
+            "1",
+        ),
+        (
+            "let n = 0; [2, 2].toSorted(() => { n++; return 0 }); String(n)",
+            "1",
+        ),
+    ] {
+        check(source, expected);
+    }
+}
+
+/// webpack writes its large chunks as `Array(462).concat([...])` and reads them with `for-in`.
+#[test]
+fn for_in_goes_past_the_holes_that_concat_leaves() {
+    for (source, expected) in [
+        (
+            "let k = []; for (let i in Array(1).concat([1])) k.push(i); k.join()",
+            "1",
+        ),
+        (
+            "let k = []; for (let i in [5].concat(Array(2), [6, 7])) k.push(i); k.join()",
+            "0,3,4",
+        ),
+        (
+            "let k = []; for (let i in Array(462).concat([1, 2])) k.push(i); k.join()",
+            "462,463",
+        ),
+        (
+            "let a = Array(2).concat([1]); a.x = 1; let k = []; for (let i in a) k.push(i); k.join()",
+            "2,x",
+        ),
+    ] {
+        check(source, expected);
+    }
+}

@@ -1607,7 +1607,8 @@ fn fast_array_count(cx: &Cx<'_>, object: ObjectId) -> Option<u32> {
     {
         count += 1;
     }
-    Some(count)
+    // Not every array with a hole is in `holey`: `concat` makes others.
+    (count == length).then_some(count)
 }
 
 /// QuickJS's `JS_GetOwnPropertyNamesInternal` with `JS_GPN_SET_ENUM`: the

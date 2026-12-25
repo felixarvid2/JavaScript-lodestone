@@ -1771,9 +1771,6 @@ fn call_comparator(
     y: Value,
 ) -> Result<Ordering, Throw> {
     error::tick(cx)?;
-    if x == y {
-        return Ok(Ordering::Equal);
-    }
     let result = crate::vm::call(cx, comparator, Value::UNDEFINED, &[x, y])?;
     let number = match result.as_int32() {
         Some(int) => f64::from(int),
