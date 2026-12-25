@@ -16,7 +16,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::cmp::Ordering;
+use core::{cmp::Ordering, fmt::Write as _};
 
 use super::bigint::{Big, BigError};
 use super::number::is_space;
@@ -315,29 +315,73 @@ fn free_big(value: f64, radix: u32) -> String {
 /// when it is as short. Elsewhere the interval is symmetric, so the
 /// farther neighbor misses whenever the nearest does.
 fn decimal_sequence(value: f64) -> (String, i32) {
-    let split = |text: &str| {
-        let (mantissa, exponent) = text.split_once('e').expect("an exponent");
-        let exponent: i32 = exponent.parse().expect("a decimal exponent");
-        let mut kept = String::with_capacity(mantissa.len());
-        let (first, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        kept.push_str(first);
-        kept.push_str(rest);
-        kept.truncate(kept.trim_end_matches('0').len().max(1));
-        (kept, exponent + 1)
-    };
-    let shortest = split(&format!("{value:e}"));
+    let mut text = Scientific::default();
+    write!(text, "{value:e}").expect("a double's shortest digits fit");
+    let shortest = text.split();
     let digits = shortest.0.len();
     // Decimals of 15 digits are further apart than doubles, so only one of
     // them reads back as `value`, unless it is subnormal.
     if digits <= 15 && value >= f64::MIN_POSITIVE {
         return shortest;
     }
-    let text = format!("{:.*e}", digits - 1, value);
     let power_of_two = value.to_bits() & ((1 << 52) - 1) == 0;
-    if power_of_two && text.parse::<f64>() != Ok(value) {
+    if !power_of_two && !halfway(value, digits as i32, shortest.1) {
         return shortest;
     }
-    split(&text)
+    let mut text = Scientific::default();
+    write!(text, "{:.*e}", digits - 1, value).expect("as many digits fit");
+    if power_of_two && text.as_str().parse::<f64>() != Ok(value) {
+        return shortest;
+    }
+    text.split()
+}
+
+/// Whether `value` may lie exactly between two decimals of `digits` digits,
+/// `exponent` of them before the point. Of those that read back as `value`
+/// Rust's shortest formatting gives the nearest, which leaves a choice only
+/// there: then `value` has exactly one digit more. A fraction with `n` binary
+/// places has `n` decimal places too, the last of them a 5.
+fn halfway(value: f64, digits: i32, exponent: i32) -> bool {
+    let (significand, binary_exponent) = decompose(value);
+    let places = -(binary_exponent + significand.trailing_zeros() as i32);
+    places <= 0 || places + exponent == digits + 1
+}
+
+/// A number as Rust writes it in scientific notation: `d.ddde-ddd`, with 17
+/// digits at most.
+#[derive(Default)]
+struct Scientific {
+    bytes: [u8; 32],
+    len: usize,
+}
+
+impl Scientific {
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).expect("whole strings were written")
+    }
+
+    /// The digits without trailing zeros, and the decimal point's position.
+    fn split(&self) -> (String, i32) {
+        let (mantissa, exponent) = self.as_str().split_once('e').expect("an exponent");
+        let exponent: i32 = exponent.parse().expect("a decimal exponent");
+        // Room for the point and the zeros before most numbers.
+        let mut kept = String::with_capacity(mantissa.len() + 8);
+        let (first, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        kept.push_str(first);
+        kept.push_str(rest);
+        kept.truncate(kept.trim_end_matches('0').len().max(1));
+        (kept, exponent + 1)
+    }
+}
+
+impl core::fmt::Write for Scientific {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.len + text.len();
+        let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
+        room.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
 }
 
 /// Places FREE-format digits: radix 10 switches to exponential notation
@@ -1109,6 +1153,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The digits are those of the exact value rounded to as many, half to even.
+    #[test]
+    fn decimal_digits_are_the_nearest_of_their_count() {
+        let mut state = 0x1319_8a2e_0370_7344_u64;
+        let mut halves = 0;
+        for round in 0..120_000 {
+            let bits = lcg(&mut state) & !(1 << 63);
+            let value = match round % 4 {
+                0 => f64::from_bits(bits),
+                // Few enough binary places for a tie.
+                1 => (bits >> 10) as f64 / (1u64 << (bits % 24)) as f64,
+                // Around one, as in a drawing.
+                2 => (bits >> 10) as f64 / (1u64 << 53) as f64 * 1000.0,
+                _ => f64::from_bits(bits >> 12 >> (bits % 50)),
+            };
+            if !value.is_finite() || value == 0.0 || value.to_bits() << 12 == 0 {
+                continue;
+            }
+            let (digits, exponent) = decimal_sequence(value);
+            let shortest = format!("{value:e}");
+            let mantissa = shortest.split_once('e').unwrap().0;
+            let count = mantissa.replace('.', "").len();
+            halves += usize::from(count > 15 && halfway(value, count as i32, exponent));
+            let exact = format!("{:.*e}", count - 1, value);
+            let (mantissa, power) = exact.split_once('e').unwrap();
+            let wanted = mantissa.replace('.', "");
+            let wanted = wanted.trim_end_matches('0');
+            assert_eq!(digits, wanted, "{value:?}");
+            assert_eq!(exponent, power.parse::<i32>().unwrap() + 1, "{value:?}");
+        }
+        assert!(halves > 1000, "{halves} near a tie");
     }
 
     #[test]
