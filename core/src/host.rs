@@ -73,6 +73,13 @@ pub trait Host {
         0
     }
 
+    /// The name of the time zone, which `Date.prototype.toString` puts in brackets at the end
+    /// (`TimeZoneString`), at a time where it is `offset` minutes behind UTC. The default has
+    /// none, as QuickJS.
+    fn time_zone_name(&mut self, _offset: i32) -> Option<String> {
+        None
+    }
+
     /// The initial `Math.random` state; a port may supply its own entropy.
     fn random_seed(&mut self) -> u64 {
         1
