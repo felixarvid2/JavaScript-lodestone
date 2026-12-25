@@ -56,6 +56,17 @@ pub trait Embedder {
         Ok(())
     }
 
+    /// `HostGetCodeForEval`: the string `eval` runs when it is called with
+    /// the object `argument`. With `None`, `eval` returns the object.
+    fn code_for_eval(
+        &self,
+        cx: &mut NativeCx<'_>,
+        argument: Value,
+    ) -> Result<Option<Value>, Throw> {
+        let _ = (cx, argument);
+        Ok(None)
+    }
+
     /// How `stack` shows the source file `file`; `None` leaves it as it is.
     fn shown_file(&self, file: &str) -> Option<ShownFile> {
         let _ = file;

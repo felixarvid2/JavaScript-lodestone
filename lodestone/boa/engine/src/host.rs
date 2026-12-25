@@ -182,6 +182,21 @@ impl Embedder for Hooks {
         allowed.map_err(|error| context.raise(error))
     }
 
+    fn code_for_eval(
+        &self,
+        cx: &mut NativeCx<'_>,
+        argument: Value,
+    ) -> Result<Option<Value>, Throw> {
+        let mut context = self.context(cx);
+        let argument = context.lift(argument);
+        let hooks = Rc::clone(&context.state.hooks);
+        match hooks.code_for_eval(&argument, &mut context) {
+            Ok(None) => Ok(None),
+            Ok(Some(code)) => context.finish(Ok(code.into())).map(Some),
+            Err(error) => Err(context.raise(error)),
+        }
+    }
+
     fn shown_file(&self, file: &str) -> Option<ShownFile> {
         if file == DYNAMIC {
             return Some(ShownFile {

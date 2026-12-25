@@ -634,16 +634,37 @@ pub(crate) fn may_compile(
     embedder.may_compile_strings(&mut crate::NativeCx::from_cx(cx), parameters, body, direct)
 }
 
+/// The string `eval(argument)` runs: a string, or what the host gives for an
+/// object (`HostGetCodeForEval`). `None`: `eval` returns its argument. The
+/// caller roots the result.
+pub(super) fn code_for_eval(cx: &mut Cx<'_>, argument: Value) -> Result<Option<Value>, Throw> {
+    if argument.as_string().is_some() {
+        return Ok(Some(argument));
+    }
+    if argument.as_object().is_none() {
+        return Ok(None);
+    }
+    let Some(embedder) = &cx.host.embedder else {
+        return Ok(None);
+    };
+    let embedder = alloc::rc::Rc::clone(embedder);
+    let code = embedder.code_for_eval(&mut crate::NativeCx::from_cx(cx), argument)?;
+    Ok(code.filter(|code| code.as_string().is_some()))
+}
+
 /// `%eval%(x)` called as a function: indirect eval. A call written as a
 /// direct `eval` runs in [`environment`](super::environment) instead.
 pub(crate) fn eval(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let source = site.arg(cx, 0);
-    let Some(string) = source.as_string() else {
-        return Ok(source);
+    let argument = site.arg(cx, 0);
+    let source = code_for_eval(cx, argument)?;
+    let Some((source, string)) = source.and_then(|s| Some((s, s.as_string()?))) else {
+        return Ok(argument);
     };
-    may_compile(cx, &[], source, false)?;
-    let units = ops::try_units(cx, string)?;
-    run(cx, &units, CompileKind::IndirectEval)
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(source);
+    let units = may_compile(cx, &[], source, false).and_then(|()| ops::try_units(cx, string));
+    cx.heap.roots().truncate(mark);
+    run(cx, &units?, CompileKind::IndirectEval)
 }
 
 /// Which `Function` constructor runs.

@@ -48,6 +48,18 @@ impl HostHooks for Policy {
         Ok(())
     }
 
+    fn code_for_eval(
+        &self,
+        argument: &JsValue,
+        context: &mut Context<'_>,
+    ) -> JsResult<Option<JsString>> {
+        let code = argument
+            .as_object()
+            .unwrap()
+            .get(js_string!("code"), context)?;
+        Ok(code.as_string())
+    }
+
     fn promise_rejection_tracker(
         &self,
         _: &JsObject<Promise>,
@@ -634,5 +646,23 @@ fn a_host_function_knows_whose_script_called() {
             .call(&JsValue::undefined(), &[], &mut context)
             .unwrap(),
         JsValue::null()
+    );
+}
+
+#[test]
+fn eval_runs_the_code_its_host_has_for_an_object() {
+    let (mut context, _) = two(Default::default());
+    let source = "var o = {code: 'typeof here'}, none = {code: 1}, seen = [];
+        (() => {
+            let here = 1;
+            seen.push(eval(o), (0, eval)(o), eval(...[o]), eval.call(null, o), eval(none) === none);
+            seen.push(eval({get code() { return 'he' + 're + 1'; }}));
+            try { eval({get code() { throw 'thrown'; }}); } catch (e) { seen.push(e); }
+            try { (0, eval)({code: '}'}); } catch (e) { seen.push(e.name); }
+        })();
+        seen.join()";
+    assert_eq!(
+        text(&mut context, source),
+        "number,undefined,number,undefined,true,2,thrown,SyntaxError"
     );
 }

@@ -113,7 +113,7 @@ pub(super) fn direct_eval(
     if reg(cx, frame, insn.b) != eval {
         return Ok(false);
     }
-    let source = if insn.imm & EVAL_SPREAD != 0 {
+    let argument = if insn.imm & EVAL_SPREAD != 0 {
         // The array a spread call builds is dense and unobservable.
         let array = reg(cx, frame, insn.b + 2);
         property::get(cx, array, PropertyKey::index(0).expect("an index"))?
@@ -122,13 +122,15 @@ pub(super) fn direct_eval(
     } else {
         reg(cx, frame, insn.b + 1)
     };
-    let Some(string) = source.as_string() else {
-        set_reg(cx, frame, insn.a, source);
+    let source = super::compile::code_for_eval(cx, argument)?;
+    let Some((source, string)) = source.and_then(|s| Some((s, s.as_string()?))) else {
+        set_reg(cx, frame, insn.a, argument);
         return Ok(true);
     };
     let units = ops::units(cx.heap, string);
     let environment = &unit.eval_environments()[(insn.imm & 0xffff) as usize];
     let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(source);
     // The backtrace places this frame at the call; `eval` itself is not
     // listed, as in QuickJS.
     cx.heap.vm.natives.push(super::NativeSite {
