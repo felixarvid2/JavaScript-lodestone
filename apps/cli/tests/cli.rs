@@ -88,6 +88,9 @@ mod options;
 #[path = "cli/core_options.rs"]
 mod core_options;
 
+#[cfg(target_os = "linux")]
+#[path = "cli/memory.rs"]
+mod memory;
 #[path = "cli/parser_depth_columns.rs"]
 mod parser_depth_columns;
 #[path = "cli/rejections.rs"]

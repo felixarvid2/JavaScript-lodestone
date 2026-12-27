@@ -138,6 +138,9 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
 
 // ---- allocation ----
 
+/// From here on it is worth asking whether the memory is there.
+const LARGE_BLOCK: usize = 1 << 24;
+
 /// A new buffer object (`AllocateArrayBuffer` / `AllocateSharedArrayBuffer`
 /// after the prototype lookup), rooted.
 pub(crate) fn alloc_buffer(
@@ -158,6 +161,19 @@ pub(crate) fn alloc_buffer(
     } else {
         len
     };
+    // `CreateByteDataBlock`: a block that cannot be had is a RangeError, not the end of the
+    // process. Asked for and given back, so that the block itself can come zeroed from the system.
+    if reserve >= LARGE_BLOCK {
+        let mut probe = Vec::<u8>::new();
+        // `black_box`: the compiler may leave out a block that nobody uses.
+        if core::hint::black_box(&mut probe)
+            .try_reserve_exact(reserve)
+            .is_err()
+        {
+            return Err(error::range_error(cx, "array buffer allocation failed"));
+        }
+        core::hint::black_box(&probe);
+    }
     let tag = if shared {
         InternalTag::SharedArrayBuffer
     } else {
