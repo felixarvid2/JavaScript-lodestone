@@ -23,6 +23,15 @@ fn after_jobs(source: &str) -> String {
     answer(&context, "String(answer)")
 }
 
+/// A collection at every allocation does with less.
+const fn times(all: usize, stressed: usize) -> usize {
+    if cfg!(feature = "gc-stress") {
+        stressed
+    } else {
+        all
+    }
+}
+
 #[test]
 fn scripts_see_what_v8_shows_them() {
     let answer = after_jobs(include_str!("promise_records/records.js"));
@@ -48,17 +57,17 @@ fn records_survive_collections() {
         }
         garbage();
         kept.forEach((settle, i) => { garbage(); settle(i); settle('again') });";
-    let expected: Vec<String> = (0..40)
+    let mut expected: Vec<String> = (0..40)
         .map(|i| match i % 2 {
             0 => format!("j{i}!"),
             _ => format!("r{i}"),
         })
         .collect();
-    let mut found: Vec<String> = after_jobs(source).split(',').map(Into::into).collect();
-    let mut expected_sorted = expected;
+    let source = source.replace("3000", &times(3000, 3).to_string());
+    let mut found: Vec<String> = after_jobs(&source).split(',').map(Into::into).collect();
     found.sort();
-    expected_sorted.sort();
-    assert_eq!(found, expected_sorted);
+    expected.sort();
+    assert_eq!(found, expected);
 }
 
 /// More turns than the flags have room to number in one go would need two
@@ -73,5 +82,7 @@ fn a_promise_passed_through_many_thenables_settles_once() {
             reject('late');
         } });
         new Promise(resolve => resolve(next())).then(v => { answer = v + used.length });";
-    assert_eq!(after_jobs(source), "end4002");
+    let turns = times(2000, 60);
+    let source = source.replace("2000", &turns.to_string());
+    assert_eq!(after_jobs(&source), format!("end{}", 2 * (turns + 1)));
 }
