@@ -91,19 +91,7 @@ pub(super) fn constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
         internal::prototype_from_constructor(cx, site.new_target, Intrinsic::PromisePrototype)?;
     let promise = jobs::new_promise(cx, prototype)?;
     root(cx, Value::object(promise));
-    let (resolve, reject) = jobs::resolving_functions(cx, promise)?;
-    if let Err(Throw(thrown)) = crate::vm::call(
-        cx,
-        executor,
-        Value::UNDEFINED,
-        &[Value::object(resolve), Value::object(reject)],
-    ) {
-        if !error::catchable(cx) {
-            return Err(Throw(thrown));
-        }
-        root(cx, thrown);
-        crate::vm::call(cx, Value::object(reject), Value::UNDEFINED, &[thrown])?;
-    }
+    jobs::run_executor(cx, promise, executor)?;
     Ok(Value::object(promise))
 }
 
@@ -137,9 +125,7 @@ pub(super) fn then(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let promise = this_promise(cx, &site)?;
     let (on_fulfilled, on_rejected) = (site.arg(cx, 0), site.arg(cx, 1));
     let constructor = species_constructor(cx, promise)?;
-    let capability = jobs::then_capability(cx, constructor)?;
-    jobs::perform_then(cx, promise, on_fulfilled, on_rejected, Some(capability))?;
-    Ok(capability[0])
+    jobs::then(cx, promise, constructor, on_fulfilled, on_rejected)
 }
 
 /// `Promise.prototype.catch(onRejected)`: `this.then(undefined, onRejected)`.

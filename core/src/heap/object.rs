@@ -248,7 +248,8 @@ pub struct FunctionRecord {
     /// The captured scope object, or [`NONE`].
     pub scope: u32,
     /// Where the scope's slots start in the value heap, for the loop to read
-    /// a capture without the scope's header; or [`NONE`].
+    /// a capture without the scope's header; or [`NONE`]. A promise's resolving
+    /// functions have the promise for a scope, and here the turn they are of.
     pub captures: u32,
     /// A [`FunctionBytecode`] index, or [`NONE`].
     pub bytecode: u32,
@@ -401,6 +402,13 @@ pub enum InternalData {
     /// An embedder's value attached to a host object
     /// (`InternalTag::HostData`).
     HostData(alloc::rc::Rc<dyn core::any::Any>),
+    /// The rest of a reaction kept in the promise `then` returned: the realm
+    /// that settles it, which the collector keeps, and what the embedder noted
+    /// for its handler. The handlers are in the promise's slots.
+    Then {
+        realm: u32,
+        registered: Option<alloc::rc::Rc<dyn core::any::Any>>,
+    },
     /// The same, with a value whose references the collector follows.
     Traced(super::host::TracedData),
 }
@@ -447,6 +455,7 @@ impl InternalData {
             | Self::HostFn(_)
             | Self::HostData(_)
             | Self::HostTraps(_)
+            | Self::Then { .. }
             | Self::Traced(_) => 0,
         }
     }

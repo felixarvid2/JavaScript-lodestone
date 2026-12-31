@@ -451,6 +451,10 @@ impl CodeUnit {
         self.metadata()?.filename.as_deref()
     }
 
+    pub fn shared_filename(&self) -> Option<alloc::rc::Rc<str>> {
+        self.metadata()?.filename.clone()
+    }
+
     pub fn definition(&self) -> Option<(u32, u32)> {
         self.metadata()?.definition
     }

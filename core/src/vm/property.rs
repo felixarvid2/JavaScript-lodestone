@@ -87,7 +87,15 @@ pub(crate) fn pending_value(
     function: ObjectId,
     key: PropertyKey,
 ) -> Option<Value> {
-    let unit = units.get(heap.bytecode_unit(heap.function_bytecode(function)?));
+    let Some(bytecode) = heap.function_bytecode(function) else {
+        let [length, name] = super::interp::native_length_and_name(heap, names, function);
+        return if key == Names::key(names.length) {
+            Some(length)
+        } else {
+            (key == Names::key(names.name)).then_some(name)
+        };
+    };
+    let unit = units.get(heap.bytecode_unit(bytecode));
     if key == Names::key(names.length) {
         Some(Value::int32(i32::from(unit.length)))
     } else if key == Names::key(names.name) {

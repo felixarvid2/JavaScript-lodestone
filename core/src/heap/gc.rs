@@ -710,12 +710,10 @@ impl Heap {
                                     }
                                     _ => push_heap_values(stack, &internal.slots),
                                 }
-                                if internal.tag == InternalTag::PromiseReaction
-                                    && let Some(realm) = crate::vm::jobs::reaction_realm(internal)
-                                {
-                                    capability = Some(realm);
-                                }
                                 match &internal.data {
+                                    super::object::InternalData::Then { realm, .. } => {
+                                        capability = Some(*realm);
+                                    }
                                     // A module namespace's export keys.
                                     super::object::InternalData::Exports(keys) => {
                                         stack.extend(keys.iter().filter_map(|key| key.heap_value()))

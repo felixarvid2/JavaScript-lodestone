@@ -9,7 +9,6 @@ use alloc::rc::Rc;
 use alloc::{
     format,
     string::{String, ToString},
-    vec,
     vec::Vec,
 };
 use core::cmp::Ordering;
@@ -1816,23 +1815,77 @@ fn closure_function(
         cx.heap
             .set_object_flag(function, crate::heap::object::flags::CONSTRUCTOR);
     }
+    pend(cx, function, cache, child_unit.has(flags::PROTOTYPE))?;
+    Ok(function)
+}
+
+/// Makes a new function without properties a pending closure of the kind
+/// `cache`.
+fn pend(cx: &mut Cx<'_>, function: ObjectId, cache: usize, prototype: bool) -> Result<(), Throw> {
     let names = cx.realm.names;
     let data = PropertyFlags::data(false, false, true);
-    let mut entries = vec![
+    let entries = [
         (Names::key(names.length), data),
         (Names::key(names.name), data),
-    ];
-    if child_unit.has(flags::PROTOTYPE) {
-        entries.push((
+        (
             Names::key(names.prototype),
             PropertyFlags::data(true, false, false),
-        ));
-    }
+        ),
+    ];
+    let count = if prototype { 3 } else { 2 };
     let shape = cx
         .heap
-        .pending_closure_shape(function, &entries)
+        .pending_closure_shape(function, &entries[..count])
         .map_err(|error| error::heap_error(cx, error))?;
     cx.heap.pending_closure_shapes[cache] = Some(shape);
+    Ok(())
+}
+
+/// How many arguments a call of `callee` can notice, if its code says so.
+pub(crate) fn arguments_read(cx: &Cx<'_>, callee: Value) -> Option<usize> {
+    let function = callee.as_object()?;
+    if cx.heap.object_kind(function) != ObjectKind::Function {
+        return None;
+    }
+    let unit = cx.unit(cx.heap.bytecode_unit(cx.heap.function_bytecode(function)?));
+    (!unit.has(flags::ARGUMENTS)).then_some(usize::from(unit.parameter_count))
+}
+
+/// The resolving function `native` of `promise`, for its turn `turn`; rooted.
+/// It has a pending `length` and `name` as a closure has.
+pub(crate) fn over_promise(
+    cx: &mut Cx<'_>,
+    native: Native,
+    promise: ObjectId,
+    turn: u32,
+) -> Result<ObjectId, Throw> {
+    debug_assert!(native.js_name().is_empty());
+    const KIND: usize = 0;
+    let prototype = cx.realm.intrinsic(Intrinsic::FunctionPrototype);
+    let record = FunctionRecord {
+        scope: promise.0,
+        captures: turn,
+        bytecode: NONE,
+        native: native.index(),
+        home_object: NONE,
+        fields: NONE,
+        realm: cx.heap.realm,
+    };
+    if let Some(function) = cx
+        .heap
+        .alloc_shaped_function(prototype, KIND, record, 0)
+        .map_err(|error| error::heap_error(cx, error))?
+    {
+        cx.heap.roots().push(Value::object(function));
+        return Ok(function);
+    }
+    let function = cx
+        .heap
+        .alloc_function_with(Some(prototype), None, 0)
+        .map_err(|error| error::heap_error(cx, error))?;
+    *cx.heap.function_record_mut(function) = record;
+    cx.heap.roots().push(Value::object(function));
+    pend(cx, function, KIND, false)?;
     Ok(function)
 }
 
@@ -1856,9 +1909,23 @@ pub(crate) fn pending_length_and_name(cx: &Cx<'_>, function: ObjectId) -> Option
     if !cx.heap.is_pending_closure(function) {
         return None;
     }
-    let unit = cx.unit(cx.heap.bytecode_unit(cx.heap.function_bytecode(function)?));
+    let Some(bytecode) = cx.heap.function_bytecode(function) else {
+        return Some(native_length_and_name(cx.heap, &cx.realm.names, function));
+    };
+    let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
     let name = unit.name_atom.unwrap_or(cx.realm.names.empty);
     Some([Value::int32(i32::from(unit.length)), Value::string(name)])
+}
+
+/// The same of a pending native function, which has no name.
+pub(crate) fn native_length_and_name(
+    heap: &crate::Heap,
+    names: &Names,
+    function: ObjectId,
+) -> [Value; 2] {
+    let native = Native::from_index(heap.function_record(function).native);
+    let length = native.expect("a native function").length();
+    [Value::int32(length as i32), Value::string(names.empty)]
 }
 
 /// Gives a pending closure the values of its `length`, `name` and
@@ -1872,10 +1939,10 @@ pub(crate) fn materialize_closure(
     function: ObjectId,
     prototype: Option<Value>,
 ) -> Result<(), Throw> {
-    let bytecode = cx
-        .heap
-        .function_bytecode(function)
-        .expect("a bytecode closure");
+    let Some(bytecode) = cx.heap.function_bytecode(function) else {
+        let values = native_length_and_name(cx.heap, &cx.realm.names, function);
+        return unpend(cx, function, 0, &values);
+    };
     let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(function));
@@ -1936,12 +2003,22 @@ fn closure_properties(
     };
     let values = [length, name, instance.unwrap_or(Value::UNDEFINED)];
     let count = if instance.is_some() { 3 } else { 2 };
+    unpend(cx, function, cache, &values[..count])
+}
+
+/// Gives a pending closure of the kind `cache` its values.
+fn unpend(
+    cx: &mut Cx<'_>,
+    function: ObjectId,
+    cache: usize,
+    values: &[Value],
+) -> Result<(), Throw> {
     let prototype = cx.heap.prototype_of(function);
     let cached = cx.heap.closure_shapes[cache]
         .filter(|&shape| cx.heap.prototype_of_shape(shape) == prototype);
     let shape = cx
         .heap
-        .unpend_closure(function, cached, &values[..count])
+        .unpend_closure(function, cached, values)
         .map_err(|error| error::heap_error(cx, error))?;
     cx.heap.closure_shapes[cache] = Some(shape);
     Ok(())

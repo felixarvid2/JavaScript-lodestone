@@ -7,11 +7,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use oxide_core::JobId;
+use oxide_core::{JobId, ObjectId};
 
-use crate::builtins_js::JsFunction;
-use crate::object::{JsData, NativeObject};
-use crate::{Context, JsResult, JsValue};
+use crate::{Context, JsObject, JsResult, JsValue};
 
 type JobFn = Box<dyn FnOnce(&mut Context<'_>) -> JsResult<JsValue>>;
 
@@ -136,43 +134,26 @@ impl JobExecutor for SimpleJobExecutor {
     }
 }
 
-/// A callback and what the host remembers of its registration.
-pub struct JobCallback {
-    callback: JsFunction,
-    host_defined: Rc<dyn Any>,
-}
-
-impl std::fmt::Debug for JobCallback {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("JobCallback")
-    }
-}
+/// The callback of a promise reaction, for
+/// [`HostHooks`](crate::context::HostHooks). Boa's owns the function and what
+/// the hook remembers; a page makes too many of them for that. This one is good
+/// for the hook's call only.
+#[derive(Debug)]
+pub struct JobCallback(ObjectId);
 
 impl JobCallback {
-    pub fn new<T: NativeObject + JsData>(callback: JsFunction, host_defined: T) -> Self {
-        JobCallback {
-            callback,
-            host_defined: Rc::new(host_defined),
-        }
+    pub(crate) fn new(callback: ObjectId) -> Self {
+        JobCallback(callback)
     }
 
-    pub(crate) fn with_registered(callback: JsFunction, host_defined: Rc<dyn Any>) -> Self {
-        JobCallback {
-            callback,
-            host_defined,
-        }
+    pub fn callback(&self, context: &Context<'_>) -> JsObject {
+        context.lift_object(self.0)
     }
 
-    /// What the hooks noted; `None` when that is nothing.
-    pub(crate) fn into_host_defined(self) -> Option<Rc<dyn Any>> {
-        (!self.host_defined.is::<()>()).then_some(self.host_defined)
-    }
-
-    pub fn callback(&self) -> &JsFunction {
-        &self.callback
-    }
-
-    pub fn host_defined(&self) -> &dyn Any {
-        &*self.host_defined
+    /// The source path its code was compiled with; `None` for a function that
+    /// is not JavaScript, or without a path.
+    pub fn file(&self, context: &mut Context<'_>) -> Option<Rc<str>> {
+        let file = context.cx().function_file(self.0)?;
+        crate::vm::is_path(&file).then_some(file)
     }
 }

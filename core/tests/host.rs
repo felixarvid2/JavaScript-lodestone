@@ -301,3 +301,38 @@ fn many_host_objects_survive_while_rooted() {
         assert_eq!(datum.downcast_ref::<u32>(), Some(&index));
     }
 }
+
+/// A promise `then` returned waits for its handlers in its own slots. An
+/// embedder that settles it first ends that, whatever the other does.
+#[test]
+fn an_embedder_can_settle_what_then_returned() {
+    let mut runtime = runtime();
+    let calls = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&calls);
+    let handler = host_function(&mut runtime, "handler", 1, false, &[], move |_, call| {
+        counted.set(counted.get() + 1);
+        assert_eq!(call.argc(), 1);
+        Ok(Value::int32(7))
+    });
+    for first in [true, false] {
+        let cx = &mut runtime.native_cx();
+        let source = cx.new_promise().unwrap();
+        let source_kept = cx.root(Value::object(source));
+        let derived = cx.promise_then(source, handler, handler).unwrap();
+        let derived_kept = cx.root(Value::object(derived));
+        assert_eq!(
+            cx.promise_state(Value::object(derived)),
+            Some((0, Value::UNDEFINED))
+        );
+        if first {
+            cx.resolve_promise(derived, Value::int32(1)).unwrap();
+        }
+        cx.resolve_promise(source, Value::int32(2)).unwrap();
+        runtime.run_jobs().unwrap();
+        let state = runtime.native_cx().promise_state(derived_kept.value());
+        let settled = if first { 1 } else { 7 };
+        assert_eq!(state, Some((1, Value::int32(settled))));
+        assert_eq!(calls.get(), i32::from(!first));
+        drop(source_kept);
+    }
+}

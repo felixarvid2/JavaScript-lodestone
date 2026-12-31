@@ -1,12 +1,14 @@
 //! The facade as an embedder uses it.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::class::{Class, ClassBuilder};
-use boa_engine::context::ContextBuilder;
+use boa_engine::context::{ContextBuilder, HostHooks};
+use boa_engine::job::JobCallback;
 use boa_engine::module::{Module, ModuleLoaded, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::builtins::{JsArrayBuffer, JsPromise};
 use boa_engine::object::{ConstructorBuilder, JsObject, ObjectInitializer};
@@ -1007,4 +1009,90 @@ fn a_date_names_its_time_zone() {
         text(context, source),
         "true,true,false,0,false,Invalid Date"
     );
+}
+
+/// Notes where reactions are registered and what they are called with.
+#[derive(Default)]
+struct Reactions(RefCell<Vec<String>>);
+
+impl HostHooks for Reactions {
+    fn register_job_callback(
+        &self,
+        callback: &JobCallback,
+        context: &mut Context<'_>,
+    ) -> Option<Rc<dyn Any>> {
+        let function = callback.callback(context);
+        let name = function.get(js_string!("name"), context).unwrap();
+        let name = name.as_string().unwrap().to_std_string_escaped();
+        let running = context.running_file();
+        let mut log = self.0.borrow_mut();
+        log.push(format!("{name} from {running:?}"));
+        (name != "ignored").then(|| Rc::new(log.len()) as Rc<dyn Any>)
+    }
+
+    fn enter_job_callback(
+        &self,
+        callback: &JobCallback,
+        registered: &dyn Any,
+        context: &mut Context<'_>,
+    ) {
+        let number: &usize = registered.downcast_ref().unwrap();
+        let file = callback.file(context);
+        assert!(context.running_file().is_none());
+        self.0.borrow_mut().push(format!("{number} in {file:?}"));
+    }
+}
+
+#[test]
+fn hooks_hear_of_promise_reactions() {
+    let hooks = Rc::new(Reactions::default());
+    let mut context = ContextBuilder::new()
+        .host_hooks(Rc::clone(&hooks))
+        .build()
+        .unwrap();
+    let mut run = |path: &str, source: &str| {
+        let source = Source::from_bytes(source).with_path(std::path::Path::new(path));
+        context.eval(source).unwrap();
+        context.run_jobs().unwrap();
+        std::mem::take(&mut *hooks.0.borrow_mut())
+    };
+    let heard = run(
+        "a.js",
+        "var log = [], named = function named(v) { log.push(v) };
+         const p = Promise.resolve(1);
+         p.then(named, function other() {}).then().then(undefined, function rejected() {});
+         p.then(function ignored(v) { log.push(v) });",
+    );
+    assert_eq!(
+        heard,
+        [
+            "named from Some(\"a.js\")",
+            "rejected from Some(\"a.js\")",
+            "ignored from Some(\"a.js\")",
+            "1 in Some(\"a.js\")",
+        ]
+    );
+    let heard = run(
+        "b.js",
+        "(0, eval)(\"var made = function made(v) { throw v }\");
+         Promise.resolve(2).then(named).then(made).catch(Math.abs);
+         Promise.resolve({ then(resolve) { log.push(typeof resolve); resolve() } });
+         Promise.resolve(3).then(named.bind(null));",
+    );
+    assert_eq!(
+        heard,
+        [
+            "named from Some(\"b.js\")",
+            "made from Some(\"b.js\")",
+            "abs from Some(\"b.js\")",
+            "then from Some(\"b.js\")",
+            "bound named from Some(\"b.js\")",
+            "1 in Some(\"a.js\")",
+            "4 in Some(\"b.js\")",
+            "5 in None",
+            "2 in None",
+            "3 in None",
+        ]
+    );
+    assert_eq!(text(&mut context, "log.join()"), "1,1,2,function,3");
 }

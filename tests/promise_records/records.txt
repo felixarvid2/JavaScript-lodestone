@@ -1,0 +1,101 @@
+2 function function false
+length=1/001 name=""/001 | length=1/001 name=""/001
+true true true
+false true 1 ""
+true
+1 length=1/001 name=""/001 x=1/111
+true length=1/001
+true name=""/001
+ length=1/001 name=""/001
+q length=1/001 name="q"/001
+true length=1/000 name=""/000
+0 length=1/001 name=""/001
+ length=1/001 name=""/001
+bound 1 length=1/001 name=""/001
+undefined length=1/001 name=""/001
+true length=1/001 name=""/001
+[object Function] length=1/001 name=""/001
+  
+apply 2
+not one true
+read 1
+ true true 0
+P resolve number
+true
+species 2
+1
+promise,resolve,reject length=1/001 name=""/001
+sync
+a ok number 1
+b no 1
+c no TypeError
+e ok undefined undefined
+f ok number 4
+g ok number 1
+h no 2
+i no 1
+exec none no 1
+exec one ok number 1
+exec one throws no 1
+exec both no functionfunction
+exec one late throw ok number 1
+exec default ok string function
+exec rest no 2
+exec rest after ok number 1
+exec pattern ok number 1
+exec three ok string undefined
+exec arguments no 2
+exec arguments 1 ok number 2
+exec inner no i
+exec eval no e
+exec eval arrow ok string undefined
+exec strict ok string 2undefined
+exec bound no bfunction
+exec bound one ok string b
+exec proxy ok number 1
+exec plain proxy no 2
+exec async throws ok string out
+exec method ok string undefined
+exec class no TypeError
+exec function ok string undefined
+exec deep ok number 0
+get no getter
+never read twice ok object [object Object]
+x ran 1
+P resolve number
+own resolve 10
+w no w
+await 1 7
+then 2 7
+await 3 7
+exec thenable throw ok string q
+exec async ok string async
+calls then throws ok string kept
+both ok string r!
+self no TypeError
+non error no undefined
+x twice ok number 2
+x twice ok number 2
+sub ok number 2
+P resolve number
+race ok string fast
+await q 8
+then q 8
+native then ok string inner
+native no no inner
+skip no r
+to thenable ok string t
+catch 2
+all ok object 1,2,3
+any ok string 1,2
+settled ok string rejected,fulfilled
+chain no third 3 8
+to promise ok string p
+to rejected no p
+finally 0
+chain after no third
+y ok number 2
+caught ok number 4
+d ok string late
+sum 1225
+chain 50

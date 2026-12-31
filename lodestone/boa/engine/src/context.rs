@@ -20,7 +20,6 @@ use oxide_core::vm::INTERRUPT_INTERVAL;
 use oxide_core::{NativeCx, RealmId, Rooted, Runtime, RuntimeOptions, Throw, Value};
 
 use crate::builtins::promise::{OperationType, Promise};
-use crate::builtins_js::JsFunction;
 use crate::error::{EngineError, RuntimeLimitError};
 use crate::intrinsics::{Intrinsics, Originals, StandardConstructor};
 use crate::job::{Job, JobCallback, JobExecutor, SimpleJobExecutor};
@@ -176,20 +175,25 @@ impl Default for Context<'static> {
 
 /// The hooks an embedder can take over.
 pub trait HostHooks {
-    /// `HostMakeJobCallback`.
-    fn make_job_callback(&self, callback: JsFunction, _context: &mut Context<'_>) -> JobCallback {
-        JobCallback::new(callback, ())
+    /// `HostMakeJobCallback`: what to remember of the registration of
+    /// `callback` with a promise. In place of Boa's `make_job_callback`.
+    fn register_job_callback(
+        &self,
+        _callback: &JobCallback,
+        _context: &mut Context<'_>,
+    ) -> Option<Rc<dyn Any>> {
+        None
     }
 
-    /// `HostCallJobCallback`.
-    fn call_job_callback(
+    /// The host's part of `HostCallJobCallback`: `callback` is called next.
+    /// Only for one that [`Self::register_job_callback`] remembers something
+    /// of. In place of Boa's `call_job_callback`.
+    fn enter_job_callback(
         &self,
-        job: &JobCallback,
-        this: &JsValue,
-        args: &[JsValue],
-        context: &mut Context<'_>,
-    ) -> JsResult<JsValue> {
-        job.callback().call(this, args, context)
+        _callback: &JobCallback,
+        _registered: &dyn Any,
+        _context: &mut Context<'_>,
+    ) {
     }
 
     /// `HostPromiseRejectionTracker`.
