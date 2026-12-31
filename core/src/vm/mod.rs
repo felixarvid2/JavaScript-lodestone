@@ -80,6 +80,10 @@ pub mod frame_flags {
     /// The callback of a builtin the loop runs: its return goes to
     /// `interp::walk`.
     pub const WALK: u8 = 1 << 6;
+    /// The body of an async function that has not suspended: its completion
+    /// becomes a settled promise, and only its first `await` makes a record
+    /// (a resumed body is an entry frame without the mark).
+    pub const ASYNC: u8 = 1 << 7;
 }
 
 /// One activation. `return_pc` and `return_dst` belong to the caller: where

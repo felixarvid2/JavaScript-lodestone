@@ -2591,8 +2591,9 @@ fn complete_call<'a>(
     cx.heap.vm.top = end;
     match result {
         Ok(value) if tail => match finish_return(cx, value) {
-            Returned::Exit(value) => Called::Exit(value),
-            Returned::Resume(pc) => Called::Resume(pc),
+            Ok(Returned::Exit(value)) => Called::Exit(value),
+            Ok(Returned::Resume(pc)) => Called::Resume(pc),
+            Err(throw) => Called::Threw(throw),
         },
         Ok(value) => Called::Value(value),
         Err(throw) => Called::Threw(throw),
@@ -3877,7 +3878,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                 & (frame_flags::ENTRY
                                     | frame_flags::CONSTRUCT
                                     | frame_flags::TAIL
-                                    | frame_flags::WALK)
+                                    | frame_flags::WALK
+                                    | frame_flags::ASYNC)
                                 == 0
                         {
                             let resume = Resume {
@@ -3907,16 +3909,21 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             continue 'dispatch;
                         }
                         match finish_return(cx, value) {
-                            Returned::Exit(value) => return value,
-                            Returned::Resume(resume) => break 'restore resume,
+                            Ok(Returned::Exit(value)) => return value,
+                            Ok(Returned::Resume(resume)) => break 'restore resume,
+                            Err(throw) => Err(throw),
                         }
+                    }
+                    Opcode::AsyncStart => {
+                        let frames = &mut cx.heap.vm.frames;
+                        frames.last_mut().expect("a frame").flags |= frame_flags::ASYNC;
+                        Ok(())
                     }
                     Opcode::Throw => Err(Throw(reg!(insn.a))),
 
                     // ---- suspension, out of line ----
                     Opcode::CompileLazy
                     | Opcode::InitialYield
-                    | Opcode::AsyncStart
                     | Opcode::Yield
                     | Opcode::YieldStar
                     | Opcode::Await => {
@@ -3942,7 +3949,10 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
             if cx.heap.vm.interrupted {
                 return Err(unwind_uncatchable(cx, thrown));
             }
-            break 'restore unwind_catchable(cx, thrown, pc)?;
+            match unwind_catchable(cx, thrown, pc)? {
+                Returned::Exit(value) => return value,
+                Returned::Resume(resume) => break 'restore resume,
+            }
         };
         load_frame!();
         cx.heap.vm.registers[resume.dst as usize] = resume.value;
@@ -3953,11 +3963,11 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
 
 /// Enters the getter that the instruction before `next` left; one that cannot be entered unwinds.
 #[inline(never)]
-fn getter_or_unwind(cx: &mut Cx<'_>, next: usize) -> Result<Resume, Throw> {
+fn getter_or_unwind(cx: &mut Cx<'_>, next: usize) -> Result<Returned, Throw> {
     let id = top_frame(&cx.heap.vm.frames).unit;
     let unit = cx.unit(id);
     match enter_getter(cx, unit.code[next - 1].a, next) {
-        Ok(resume) => Ok(resume),
+        Ok(resume) => Ok(Returned::Resume(resume)),
         Err(Throw(thrown)) => {
             error::place_frame(cx, thrown, &unit, next as u32);
             if cx.heap.vm.interrupted {
@@ -3968,13 +3978,18 @@ fn getter_or_unwind(cx: &mut Cx<'_>, next: usize) -> Result<Resume, Throw> {
     }
 }
 
-/// Handler search is cold. No allocation occurs while frames are popped;
+/// Handler search is cold. No allocation occurs while frames are popped, but
+/// for the rejected promise of an async body, which its caller receives;
 /// the shared continuation restores the handler's roots before writing its value.
 /// `next` is the instruction after the one that threw. [`Value::EMPTY`] is no throw but a getter
 /// to enter ([`getter_value`]): here, so that the loop has no code for it.
 #[cold]
 #[inline(never)]
-fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut next: usize) -> Result<Resume, Throw> {
+fn unwind_catchable(
+    cx: &mut Cx<'_>,
+    mut thrown: Value,
+    mut next: usize,
+) -> Result<Returned, Throw> {
     if thrown.is_empty() {
         return getter_or_unwind(cx, next);
     }
@@ -3987,11 +4002,19 @@ fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut next: usize) -> Result<R
             .iter()
             .find(|handler| handler.start as usize <= at && at < handler.end as usize)
         {
-            return Ok(Resume {
+            return Ok(Returned::Resume(Resume {
                 pc: handler.target,
                 dst: frame.base + u32::from(handler.register),
                 value: thrown,
-            });
+            }));
+        }
+        if frame.flags & frame_flags::ASYNC != 0 {
+            match finish_async(cx, Err(Throw(thrown))) {
+                Ok(returned) => return Ok(returned),
+                // No room for the promise: the call itself throws.
+                Err(Throw(error)) if error::catchable(cx) => thrown = error,
+                Err(Throw(error)) => return Err(unwind_uncatchable(cx, error)),
+            }
         }
         let done = cx.heap.vm.frames.pop().expect("an unwinding frame");
         if done.flags & frame_flags::ENTRY != 0 {
@@ -4447,16 +4470,16 @@ fn enter_compiled_pinned(
         }
         Err(throw) => {
             let promise = entry_failed(cx, &unit, throw, false)?;
-            Ok(finish_return(cx, promise))
+            finish_return(cx, promise)
         }
     }
 }
 
 /// The suspension opcodes, and `CompileLazy`. Each saves the running frame into its activation
 /// record and leaves it: `InitialYield` returns the new generator to the
-/// caller, `AsyncStart` runs the body and returns the promise, `Yield`,
-/// `YieldStar` and `Await` leave the nested loop of the resumption (their frame
-/// is its entry frame).
+/// caller, an async function's first `Await` its promise; `Yield`, `YieldStar`
+/// and every later `Await` leave the nested loop of the resumption (their
+/// frame is its entry frame).
 #[inline(never)]
 fn suspend_op(
     cx: &mut Cx<'_>,
@@ -4492,59 +4515,23 @@ fn suspension(
             };
             let record = suspend::new_record(cx, tag, prototype, frame, unit, aux)?;
             suspend::save_frame(cx, frame, unit, pc as u32, record, suspend::START);
-            Ok(finish_return(cx, Value::object(record)))
-        }
-        Opcode::AsyncStart => {
-            let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
-            let promise = super::jobs::new_promise(cx, prototype)?;
-            cx.heap.roots().push(Value::object(promise));
-            let object_prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
-            let record = suspend::new_record(
-                cx,
-                InternalTag::AsyncFunction,
-                object_prototype,
-                frame,
-                unit,
-                Value::object(promise),
-            );
-            cx.heap.roots().pop_one();
-            let record = record?;
-            suspend::save_frame(cx, frame, unit, pc as u32, record, suspend::START);
-            let done = cx.heap.vm.frames.pop().expect("the async frame");
-            cx.heap.vm.top = done.base;
-            // The body runs on a frame entered from here: the backtrace
-            // places the caller at its call.
-            let entered = done.return_pc > 0;
-            if entered {
-                cx.heap.vm.natives.push(super::NativeSite {
-                    depth: cx.heap.vm.frames.len() as u32,
-                    pc: super::site_of(done.return_pc),
-                    callee: Value::UNDEFINED,
-                });
-            }
-            cx.site_pc = done.return_pc;
-            let promise = suspend::start_async(cx, record);
-            if entered {
-                cx.heap.vm.natives.pop();
-            }
-            let promise = promise?;
-            if done.flags & frame_flags::ENTRY != 0 {
-                return Ok(Returned::Exit(Ok(promise)));
-            }
-            if done.flags & frame_flags::WALK != 0 {
-                return Ok(walk::returned(cx, promise));
-            }
-            Ok(Returned::Resume(Resume {
-                pc: done.return_pc,
-                dst: done.return_dst,
-                value: promise,
-            }))
+            finish_return(cx, Value::object(record))
         }
         Opcode::Yield | Opcode::YieldStar => {
             let record = *cx.heap.vm.active.last().expect("a running generator");
             let value = cx.heap.vm.registers[frame.base as usize + insn.a as usize];
             suspend::save_frame(cx, frame, unit, pc as u32, record, suspend::YIELD);
-            Ok(finish_return(cx, value))
+            finish_return(cx, value)
+        }
+        _ if frame.flags & frame_flags::ASYNC != 0 => {
+            let value = cx.heap.vm.registers[frame.base as usize + insn.a as usize];
+            let mark = cx.heap.roots().mark();
+            let promise = suspend::first_await(cx, frame, unit, pc as u32, value);
+            cx.heap.roots().truncate(mark);
+            let promise = promise?;
+            let mut done = cx.heap.vm.frames.pop().expect("the async frame");
+            done.flags &= !frame_flags::ASYNC;
+            finish_popped_return(cx, done, promise)
         }
         _ => {
             let value = cx.heap.vm.registers[frame.base as usize + insn.a as usize];
@@ -4556,7 +4543,7 @@ fn suspension(
                 .last()
                 .expect("a running async activation");
             suspend::save_frame(cx, frame, unit, pc as u32, record, suspend::AWAIT);
-            Ok(finish_return(cx, Value::UNDEFINED))
+            finish_return(cx, Value::UNDEFINED)
         }
     }
 }
@@ -4565,7 +4552,7 @@ fn suspension(
 /// applies a constructor's receiver rule and hands the caller's completion
 /// to the dispatch loop, which restores the root range before writing it.
 #[inline]
-fn finish_return(cx: &mut Cx<'_>, value: Value) -> Returned {
+fn finish_return(cx: &mut Cx<'_>, value: Value) -> Result<Returned, Throw> {
     let done = cx.heap.vm.frames.pop().expect("a frame");
     finish_popped_return(cx, done, value)
 }
@@ -4573,8 +4560,16 @@ fn finish_return(cx: &mut Cx<'_>, value: Value) -> Returned {
 /// A return already detached by the loop; uncommon receiver and tail rules
 /// consume it without looking up or popping the same frame again.
 #[inline(never)]
-fn finish_popped_return(cx: &mut Cx<'_>, mut done: Frame, mut value: Value) -> Returned {
+fn finish_popped_return(
+    cx: &mut Cx<'_>,
+    mut done: Frame,
+    mut value: Value,
+) -> Result<Returned, Throw> {
     loop {
+        if done.flags & frame_flags::ASYNC != 0 {
+            cx.heap.vm.frames.push(done);
+            return finish_async(cx, Ok(value));
+        }
         if done.flags & frame_flags::CONSTRUCT != 0 {
             learn_receiver_size(cx, &done);
             if value.as_object().is_none() {
@@ -4582,7 +4577,7 @@ fn finish_popped_return(cx: &mut Cx<'_>, mut done: Frame, mut value: Value) -> R
             }
         }
         if done.flags & frame_flags::ENTRY != 0 {
-            return Returned::Exit(Ok(value));
+            return Ok(Returned::Exit(Ok(value)));
         }
         if done.flags & frame_flags::WALK != 0 {
             return walk::returned(cx, value);
@@ -4591,12 +4586,51 @@ fn finish_popped_return(cx: &mut Cx<'_>, mut done: Frame, mut value: Value) -> R
             done = cx.heap.vm.frames.pop().expect("a tail caller");
             continue;
         }
-        return Returned::Resume(Resume {
+        return Ok(Returned::Resume(Resume {
             pc: done.return_pc,
             dst: done.return_dst,
             value,
-        });
+        }));
     }
+}
+
+/// The body of an async function that never suspended completed with
+/// `outcome`: its frame, on top, returns a promise settled with it. An error
+/// (no room for the promise, or an interrupt) leaves the frame there.
+#[inline(never)]
+fn finish_async(cx: &mut Cx<'_>, outcome: Result<Value, Throw>) -> Result<Returned, Throw> {
+    use super::jobs;
+    let (Ok(value) | Err(Throw(value))) = outcome;
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(value);
+    let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
+    let promise = match jobs::new_promise(cx, prototype) {
+        Ok(promise) => promise,
+        Err(throw) => {
+            cx.heap.roots().truncate(mark);
+            return Err(throw);
+        }
+    };
+    cx.heap.roots().push(Value::object(promise));
+    // Settling can run code (a `then` getter): the body has returned by then,
+    // and its caller is at its call.
+    let mut done = cx.heap.vm.frames.pop().expect("the async frame");
+    let settled = if outcome.is_ok() {
+        let outer = core::mem::replace(&mut cx.site_pc, done.return_pc);
+        let settled = jobs::resolve_promise(cx, promise, value);
+        cx.site_pc = outer;
+        settled
+    } else {
+        jobs::reject_promise(cx, promise, value);
+        Ok(())
+    };
+    cx.heap.roots().truncate(mark);
+    if let Err(throw) = settled {
+        cx.heap.vm.frames.push(done);
+        return Err(throw);
+    }
+    done.flags &= !frame_flags::ASYNC;
+    finish_popped_return(cx, done, Value::object(promise))
 }
 
 /// `i * j` unless it overflows or is `-0`.

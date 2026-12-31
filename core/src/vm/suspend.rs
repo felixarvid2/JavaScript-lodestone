@@ -244,16 +244,32 @@ pub(super) fn generator_prototype(
 
 // ---- async functions ----
 
-/// The `AsyncStart` of an async function whose frame the loop just popped:
-/// runs its body until it awaits or completes and returns its promise.
-pub(super) fn start_async(cx: &mut Cx<'_>, record: ObjectId) -> Result<Value, Throw> {
-    let promise = cx.heap.internal_slot(record, 1);
-    let mark = cx.heap.roots().mark();
+/// The first `await` of an async function, whose body has run on its caller's
+/// loop so far: makes its promise, which is returned, and its record, and
+/// saves the frame there to resume at `pc`. The caller releases the roots.
+pub(super) fn first_await(
+    cx: &mut Cx<'_>,
+    frame: &Frame,
+    unit: &CodeUnit,
+    pc: u32,
+    value: Value,
+) -> Result<Value, Throw> {
+    let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
+    let promise = Value::object(jobs::new_promise(cx, prototype)?);
+    cx.heap.roots().push(promise);
+    let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+    let record = new_record(
+        cx,
+        InternalTag::AsyncFunction,
+        prototype,
+        frame,
+        unit,
+        promise,
+    )?;
     cx.heap.roots().push(Value::object(record));
-    let result = resume(cx, record, Resumption::Start);
-    let outcome = finish_async(cx, record, result);
-    cx.heap.roots().truncate(mark);
-    outcome.map(|()| promise)
+    await_in(cx, record, value)?;
+    save_frame(cx, frame, unit, pc, record, AWAIT);
+    Ok(promise)
 }
 
 /// After an async function's activation ran: nothing while it awaits; its
@@ -285,9 +301,7 @@ fn finish_async(
     }
 }
 
-/// `Await(value)` in the running activation: `PromiseResolve(%Promise%,
-/// value)` and a reaction that resumes it. Runs before the frame is saved,
-/// so a throw here is catchable at the `await`.
+/// [`await_in`] for the running activation.
 pub(super) fn await_value(cx: &mut Cx<'_>, value: Value) -> Result<(), Throw> {
     let record = *cx
         .heap
@@ -295,6 +309,13 @@ pub(super) fn await_value(cx: &mut Cx<'_>, value: Value) -> Result<(), Throw> {
         .active
         .last()
         .expect("an active async activation");
+    await_in(cx, record, value)
+}
+
+/// `Await(value)` of the activation `record`: `PromiseResolve(%Promise%,
+/// value)` and a reaction that resumes it. Runs before the frame is saved,
+/// so a throw here is catchable at the `await`.
+fn await_in(cx: &mut Cx<'_>, record: ObjectId, value: Value) -> Result<(), Throw> {
     let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
     let mark = cx.heap.roots().mark();
     let result = (|| {
