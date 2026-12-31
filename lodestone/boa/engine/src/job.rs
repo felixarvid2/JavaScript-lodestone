@@ -7,6 +7,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use oxide_core::JobId;
+
 use crate::builtins_js::JsFunction;
 use crate::object::{JsData, NativeObject};
 use crate::{Context, JsResult, JsValue};
@@ -14,18 +16,36 @@ use crate::{Context, JsResult, JsValue};
 type JobFn = Box<dyn FnOnce(&mut Context<'_>) -> JsResult<JsValue>>;
 
 /// A promise job.
-pub struct PromiseJob(JobFn);
+pub struct PromiseJob(Work);
+
+enum Work {
+    /// One the engine queued.
+    Engine(JobId),
+    Host(JobFn),
+}
 
 impl PromiseJob {
     pub fn new<F>(run: F) -> Self
     where
         F: FnOnce(&mut Context<'_>) -> JsResult<JsValue> + 'static,
     {
-        PromiseJob(Box::new(run))
+        PromiseJob(Work::Host(Box::new(run)))
+    }
+
+    pub(crate) fn engine(job: JobId) -> Self {
+        PromiseJob(Work::Engine(job))
     }
 
     pub fn call(self, context: &mut Context<'_>) -> JsResult<JsValue> {
-        (self.0)(context)
+        match self.0 {
+            // A job the host runs is an entry of its own.
+            Work::Engine(job) => context.op(|context| {
+                let result = context.cx().run_job(job);
+                let result = result.map_err(|thrown| context.thrown(thrown));
+                result.map(|()| JsValue::undefined())
+            }),
+            Work::Host(run) => run(context),
+        }
     }
 }
 

@@ -536,6 +536,11 @@ pub(super) fn frame_end(frame: &Frame, unit: &CodeUnit) -> u32 {
     end
 }
 
+/// The frames an async function can start above. Each level of an endless
+/// recursion that ends in an `await` leaves a promise and a record behind:
+/// at the depth plain calls reach they would take hundreds of megabytes.
+const MAX_ASYNC_DEPTH: usize = 1 << 16;
+
 /// The opcodes that no hot path runs: accessor and spill-scope accesses,
 /// `arguments`, rest parameters, `new.target`, regular-expression literals,
 /// `for-in` setup, spread elements and unsupported constructs. Kept out of the
@@ -548,8 +553,11 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
     let reg = |cx: &Cx<'_>, register: u8| cx.heap.vm.registers[base + register as usize];
     let (register, value) = match insn.op {
         Opcode::AsyncStart => {
-            let frame = cx.heap.vm.frames.last_mut().expect("the async frame");
-            frame.flags |= frame_flags::ASYNC;
+            let frames = &mut cx.heap.vm.frames;
+            frames.last_mut().expect("the async frame").flags |= frame_flags::ASYNC;
+            if frames.len() > MAX_ASYNC_DEPTH {
+                return Err(error::stack_overflow(cx));
+            }
             return Ok(());
         }
         Opcode::DefineGetter | Opcode::DefineSetter => {

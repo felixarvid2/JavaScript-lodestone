@@ -7,7 +7,9 @@
 //! slot 0 the function, slot 1 the kind's own state (an async function's
 //! promise, an async generator's request queue), the registers after them,
 //! and a [`SavedFrame`] header. While an activation runs, its record is on
-//! `VmStack::active`, where `Yield` and `Await` find it.
+//! `VmStack::active`, where `Yield` and `Await` find it. An async function
+//! has no record until its first `await`: its body starts on its caller's
+//! loop, on a frame with `frame_flags::ASYNC`.
 
 use super::error;
 use super::interp;
