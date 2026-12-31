@@ -8,6 +8,7 @@
 use std::any::{Any, TypeId};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
@@ -32,7 +33,38 @@ use crate::string::Units;
 use crate::value::{JsBigInt, JsSymbol, JsVariant, SymbolRepr, immediate};
 use crate::{JsError, JsNativeError, JsResult, JsString, JsValue};
 
-type DataMap = HashMap<TypeId, Rc<dyn Any>>;
+type DataMap = IdMap<TypeId, Rc<dyn Any>>;
+
+/// A map by a number the program chose: a type's identity, itself a hash, or
+/// a realm's number. Host functions look their data up at every call, which
+/// the standard map's keyed hash would make most of.
+pub(crate) type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
+
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u32(&mut self, number: u32) {
+        self.write_u64(u64::from(number));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, number: u64) {
+        // The map takes bits from both ends.
+        self.0 = (self.0.rotate_left(5) ^ number).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 /// How far a script may go.
 pub struct RuntimeLimits {
@@ -61,7 +93,7 @@ const WIDE_KEPT: usize = 4;
 /// [`Context::create_realm`] added.
 pub(crate) struct Group {
     /// By the number of the realm.
-    pub states: RefCell<HashMap<RealmId, Rc<State>>>,
+    pub states: RefCell<IdMap<RealmId, Rc<State>>>,
 }
 
 impl Group {
@@ -77,7 +109,7 @@ pub(crate) struct State {
     pub group: Weak<Group>,
     data: RefCell<Rc<DataMap>>,
     /// The registered native classes, by their Rust type.
-    pub classes: RefCell<HashMap<TypeId, StandardConstructor>>,
+    pub classes: RefCell<IdMap<TypeId, StandardConstructor>>,
     pub hooks: Rc<dyn HostHooks>,
     pub executor: Rc<dyn JobExecutor>,
     pub loader: Rc<dyn ModuleLoader>,
@@ -425,7 +457,7 @@ impl Context<'_> {
             .partition(|(realm, _)| !cx.realm_is_alive(*realm));
         *group.states.borrow_mut() = live;
         // Only now: what a context held may run finalizers.
-        let dead: HashMap<RealmId, Rc<State>> = dead;
+        let dead: IdMap<RealmId, Rc<State>> = dead;
         drop(dead);
     }
 

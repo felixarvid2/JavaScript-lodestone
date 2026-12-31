@@ -328,8 +328,8 @@ pub enum InternalTag {
     WrapForValidIterator,
     AsyncFromSyncIterator,
     Promise,
-    /// A `then` record: the capability's promise, resolve and reject, the two
-    /// handlers, and the async frame an `await` resumes.
+    /// A `then` record: the capability's promise, resolve and reject, and the
+    /// two handlers.
     PromiseReaction,
     Map,
     Set,

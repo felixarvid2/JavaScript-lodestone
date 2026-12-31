@@ -97,16 +97,8 @@ pub(crate) fn announce(context: &mut Context<'_>) {
         })
         .collect();
     for job in jobs {
-        // A job the host runs is an entry of its own.
-        let job = PromiseJob::new(move |context| {
-            context.op(|context| {
-                let result = context.cx().run_job(job);
-                let result = result.map_err(|thrown| context.thrown(thrown));
-                result.map(|()| JsValue::undefined())
-            })
-        });
         let executor = Rc::clone(&context.state.executor);
-        executor.enqueue_job(job.into(), context);
+        executor.enqueue_job(PromiseJob::engine(job).into(), context);
     }
     for (event, promise, realm, files) in rejections {
         let operation = match event {

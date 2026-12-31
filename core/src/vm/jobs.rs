@@ -4,8 +4,8 @@
 //! its state, its result, whether it is handled, and then its pending
 //! `then` records. A `then` record ([`InternalTag::PromiseReaction`]) holds
 //! the capability (promise, resolve, reject; `undefined` when there is
-//! none), the fulfill and reject handlers, and the suspended async frame an
-//! `await` resumes. Nothing drains the queue implicitly: the host calls
+//! none) and the fulfill and reject handlers. An `await` has no record: the
+//! suspended activation it resumes takes its place. Nothing drains the queue implicitly: the host calls
 //! [`run_jobs`] at its boundary.
 
 use alloc::collections::VecDeque;
@@ -26,7 +26,8 @@ use crate::value::{ObjectId, Value};
 /// One pending job. Every value it names is a root until it runs.
 #[derive(Clone, Debug)]
 pub(crate) enum Job {
-    /// `PromiseReactionJob`: a `then` record and the settled value.
+    /// `PromiseReactionJob`: a `then` record, or the activation an `await`
+    /// suspended, and the settled value.
     Reaction {
         record: ObjectId,
         argument: Value,
@@ -169,7 +170,6 @@ const CAPABILITY_RESOLVE: usize = 1;
 const CAPABILITY_REJECT: usize = 2;
 const ON_FULFILLED: usize = 3;
 const ON_REJECTED: usize = 4;
-const ASYNC: usize = 5;
 
 fn root(cx: &mut Cx<'_>, value: Value) {
     cx.heap.roots().push(value);
@@ -196,14 +196,17 @@ pub(crate) fn result(cx: &Cx<'_>, promise: ObjectId) -> Value {
 /// A pending promise with `prototype`.
 pub(crate) fn new_promise(cx: &mut Cx<'_>, prototype: ObjectId) -> Result<ObjectId, Throw> {
     cx.heap
-        .alloc_internal(
+        .alloc_internal_with(
             ObjectKind::Builtin,
             InternalTag::Promise,
             Some(prototype),
             0,
             &[Value::int32(PENDING), Value::UNDEFINED, Value::FALSE],
-            Default::default(),
             0,
+            // Most promises get one reaction.
+            REACTIONS + 1,
+            0,
+            InternalData::default,
         )
         .map_err(|error| error::heap_error(cx, error))
 }
@@ -315,20 +318,21 @@ fn settle(cx: &mut Cx<'_>, promise: ObjectId, state: i32, value: Value) {
     if internal.slots[STATE].as_int32() != Some(PENDING) {
         return;
     }
-    let reactions: Vec<Value> = internal.slots.drain(REACTIONS..).collect();
     internal.slots[STATE] = Value::int32(state);
     internal.slots[RESULT] = value;
     let rejected = state == REJECTED;
     if rejected && internal.slots[HANDLED] != Value::TRUE {
         track_rejection(cx, promise, crate::host::RejectionEvent::Rejected);
     }
-    for record in reactions {
+    for slot in REACTIONS..cx.heap.internal(promise).slots.len() {
+        let record = cx.heap.internal_slot(promise, slot);
         cx.heap.jobs.push_back(Job::Reaction {
-            record: record.as_object().expect("a then record"),
+            record: record.as_object().expect("a reaction"),
             argument: value,
             rejected,
         });
     }
+    cx.heap.internal_mut(promise).slots.truncate(REACTIONS);
 }
 
 /// `HostPromiseRejectionTracker`: tells the host and, while the embedder
@@ -366,15 +370,13 @@ pub(crate) fn track_rejection(
 }
 
 /// `PerformPromiseThen(promise, onFulfilled, onRejected, capability)`; the
-/// handlers are dropped unless callable. `awaiting` is the async frame an
-/// `await` resumes instead of the handlers.
+/// handlers are dropped unless callable.
 pub(crate) fn perform_then(
     cx: &mut Cx<'_>,
     promise: ObjectId,
     on_fulfilled: Value,
     on_rejected: Value,
     capability: Option<[Value; 3]>,
-    awaiting: Value,
 ) -> Result<(), Throw> {
     let on_fulfilled = if ops::is_callable(cx.heap, on_fulfilled) {
         on_fulfilled
@@ -403,7 +405,6 @@ pub(crate) fn perform_then(
                 cap_reject,
                 on_fulfilled,
                 on_rejected,
-                awaiting,
             ] {
                 root(cx, value);
             }
@@ -426,12 +427,18 @@ pub(crate) fn perform_then(
                 cap_reject,
                 on_fulfilled,
                 on_rejected,
-                awaiting,
             ],
             data,
             0,
         )
         .map_err(|error| error::heap_error(cx, error))?;
+    react(cx, promise, record)
+}
+
+/// The end of `PerformPromiseThen`: `record`, a `then` record or the
+/// activation of an `await`, is queued when `promise` settles or, if it has,
+/// now.
+fn react(cx: &mut Cx<'_>, promise: ObjectId, record: ObjectId) -> Result<(), Throw> {
     match state(cx, promise) {
         PENDING => {
             cx.heap
@@ -452,6 +459,29 @@ pub(crate) fn perform_then(
     }
     cx.heap.set_internal_slot(promise, HANDLED, Value::TRUE);
     Ok(())
+}
+
+/// `Await(value)` for the activation `record`, which resumes in a later job:
+/// `PromiseResolve(%Promise%, value)`, then the reaction. Nothing sees the
+/// promise a primitive would get, so none is made. The caller roots both and
+/// releases what is rooted here.
+pub(crate) fn await_activation(
+    cx: &mut Cx<'_>,
+    value: Value,
+    record: ObjectId,
+) -> Result<(), Throw> {
+    if value.as_object().is_none() {
+        cx.heap.jobs.push_back(Job::Reaction {
+            record,
+            argument: value,
+            rejected: false,
+        });
+        return Ok(());
+    }
+    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
+    let promise = promise_resolve(cx, constructor, value)?;
+    root(cx, promise);
+    react(cx, promise.as_object().expect("a promise"), record)
 }
 
 /// The promise of a capability of the intrinsic constructor, rooted, when
@@ -575,7 +605,6 @@ pub(crate) fn await_then(
         on_fulfilled,
         on_rejected,
         None,
-        Value::UNDEFINED,
     )
 }
 
@@ -677,11 +706,11 @@ fn reaction_job(
     argument: Value,
     rejected: bool,
 ) -> Result<(), Throw> {
-    let mut slots = [Value::UNDEFINED; ASYNC + 1];
-    slots.copy_from_slice(&cx.heap.internal(record).slots);
-    if let Some(awaiting) = slots[ASYNC].as_object() {
-        return super::suspend::resume_await(cx, awaiting, argument, rejected);
+    if cx.heap.internal_tag(record) != InternalTag::PromiseReaction {
+        return super::suspend::resume_await(cx, record, argument, rejected);
     }
+    let mut slots = [Value::UNDEFINED; ON_REJECTED + 1];
+    slots.copy_from_slice(&cx.heap.internal(record).slots);
     let handler = if rejected {
         slots[ON_REJECTED]
     } else {

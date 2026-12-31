@@ -573,6 +573,16 @@ pub struct PrototypeInfo {
     pub dependents: Vec<ObjectId>,
 }
 
+/// How many root shapes [`Heap::last_roots`] keeps per kind.
+pub(crate) const LAST_ROOTS: usize = 4;
+
+/// Where the root shape under `prototype` is in its kind's row. Prototypes
+/// made after each other often have ids that differ by a multiple of four.
+#[inline]
+fn last_root(prototype: u32) -> usize {
+    ((prototype ^ (prototype >> 2) ^ (prototype >> 5)) as usize) % LAST_ROOTS
+}
+
 impl Heap {
     // ---- shape construction (raw: callers have passed a safepoint) ----
 
@@ -584,7 +594,7 @@ impl Heap {
         need: &Need,
     ) -> ShapeId {
         let key = (prototype.map_or(NONE, |p| p.0), kind);
-        if let Some((cached, shape)) = self.last_roots[kind as usize]
+        if let Some((cached, shape)) = self.last_roots[kind as usize][last_root(key.0)]
             && cached == key.0
         {
             return shape;
@@ -601,7 +611,7 @@ impl Heap {
         need: &Need,
     ) -> ShapeId {
         if let Some(&shape) = self.shape_roots.get(&key) {
-            self.last_roots[kind as usize] = Some((key.0, shape));
+            self.last_roots[kind as usize][last_root(key.0)] = Some((key.0, shape));
             return shape;
         }
         if let Some(prototype) = prototype {
@@ -631,7 +641,7 @@ impl Heap {
         if cache {
             self.shape_roots.insert(key, shape);
         }
-        self.last_roots[kind as usize] = Some((key.0, shape));
+        self.last_roots[kind as usize][last_root(key.0)] = Some((key.0, shape));
         shape
     }
 

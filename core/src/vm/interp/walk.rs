@@ -226,7 +226,7 @@ fn entered(cx: &Cx<'_>) -> Resume {
 
 /// The callback of the innermost walk returned `value`, its frame popped.
 #[inline(never)]
-pub(super) fn returned(cx: &mut Cx<'_>, value: Value) -> Returned {
+pub(super) fn returned(cx: &mut Cx<'_>, value: Value) -> Result<Returned, Throw> {
     let walk = *cx.heap.vm.walks.last().expect("a walk");
     let next = match take(cx, &walk, value) {
         Ok(None) => step(cx),
@@ -234,17 +234,17 @@ pub(super) fn returned(cx: &mut Cx<'_>, value: Value) -> Returned {
         Err(throw) => Err(throw),
     };
     match next {
-        Ok(Step::Called) => Returned::Resume(entered(cx)),
+        Ok(Step::Called) => Ok(Returned::Resume(entered(cx))),
         Ok(Step::Done(value)) => {
             end(cx);
             if walk.tail {
                 return finish_return(cx, value);
             }
-            Returned::Resume(Resume {
+            Ok(Returned::Resume(Resume {
                 pc: walk.return_pc,
                 dst: walk.return_dst,
                 value,
-            })
+            }))
         }
         Err(throw) => failed(cx, &walk, throw),
     }
@@ -253,19 +253,16 @@ pub(super) fn returned(cx: &mut Cx<'_>, value: Value) -> Returned {
 /// A step threw: the builtin's call throws, in its caller's frame.
 #[cold]
 #[inline(never)]
-fn failed(cx: &mut Cx<'_>, walk: &Walk, Throw(thrown): Throw) -> Returned {
+fn failed(cx: &mut Cx<'_>, walk: &Walk, Throw(thrown): Throw) -> Result<Returned, Throw> {
     end(cx);
     let caller = top_frame(&cx.heap.vm.frames);
     let unit = cx.unit(caller.unit);
     raise_top(cx, frame_end(&caller, &unit));
     error::place_frame(cx, thrown, &unit, walk.return_pc);
     if cx.heap.vm.interrupted {
-        return Returned::Exit(Err(unwind_uncatchable(cx, thrown)));
+        return Ok(Returned::Exit(Err(unwind_uncatchable(cx, thrown))));
     }
-    match unwind_catchable(cx, thrown, walk.return_pc as usize) {
-        Ok(resume) => Returned::Resume(resume),
-        Err(throw) => Returned::Exit(Err(throw)),
-    }
+    Ok(unwind_catchable(cx, thrown, walk.return_pc as usize))
 }
 
 /// Uses what the callback returned for the element of the last step: the

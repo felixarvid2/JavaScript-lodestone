@@ -188,7 +188,7 @@ pub struct Heap {
     /// Transition-tree roots by `(prototype index or NONE, kind)`. Weak.
     pub(crate) shape_roots: FxHashMap<(u32, ObjectKind), ShapeId>,
     /// One-entry cache in front of `shape_roots`; cleared by every collection.
-    pub(crate) last_roots: [Option<(u32, ShapeId)>; ObjectKind::COUNT],
+    pub(crate) last_roots: [[Option<(u32, ShapeId)>; crate::shape::LAST_ROOTS]; ObjectKind::COUNT],
     /// The atoms of the Latin-1 units, each found once between two
     /// collections ([`Heap::unit_atom`]), or [`NONE`].
     pub(crate) unit_atoms: [u32; 256],
@@ -299,7 +299,7 @@ impl Heap {
             compiled: Default::default(),
             regexps: Default::default(),
             shape_roots: FxHashMap::default(),
-            last_roots: [None; ObjectKind::COUNT],
+            last_roots: [[None; crate::shape::LAST_ROOTS]; ObjectKind::COUNT],
             unit_atoms: [NONE; 256],
             prototypes: FxHashMap::default(),
             dependent_bytes: 0,

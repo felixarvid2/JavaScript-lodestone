@@ -474,7 +474,7 @@ impl Heap {
                 format_args!("{kind:?} shape root of prototype {prototype}"),
             );
         }
-        for (_, shape) in self.last_roots.iter().flatten() {
+        for (_, shape) in self.last_roots.iter().flatten().flatten() {
             record(
                 &self.shapes,
                 "shape",

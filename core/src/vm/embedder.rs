@@ -226,9 +226,9 @@ impl Heap {
 impl NativeCx<'_> {
     /// Every job made and every rejection tracked since the last call. The
     /// promises are unrooted.
-    pub fn announce(&mut self) -> (Vec<JobId>, Vec<Rejection>) {
+    pub fn announce(&mut self) -> (impl Iterator<Item = JobId> + use<>, Vec<Rejection>) {
         let jobs = &mut self.heap.jobs;
-        let made = (jobs.unannounced..jobs.next()).map(JobId).collect();
+        let made = (jobs.unannounced..jobs.next()).map(JobId);
         jobs.unannounced = jobs.next();
         (made, core::mem::take(&mut self.heap.rejection_events))
     }
@@ -271,7 +271,6 @@ impl NativeCx<'_> {
                     on_fulfilled,
                     on_rejected,
                     Some(capability),
-                    Value::UNDEFINED,
                 )?;
                 Ok(capability[0].as_object().expect("a promise"))
             },

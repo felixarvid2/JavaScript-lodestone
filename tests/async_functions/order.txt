@@ -1,0 +1,106 @@
+A s
+ret promise
+ret thenable
+sync end
+B s
+t 1
+A 1
+then called
+await then
+non callable 5
+B 1
+t 2
+A 2
+TH
+AT
+B 2
+t 3
+A 3
+RP
+B 3
+t 4
+done A
+t 5
+w 1
+t 6
+w 2
+t 7
+w 3
+t 8
+w 4
+t 9
+w 5
+t 10
+w 6
+t 11
+w 7
+t 12
+w 8
+w 9
+w 10
+w 11
+w 12
+w 13
+w 14
+w 15
+w 16
+w 17
+w 18
+w 19
+w 20
+no sync throw true
+caught x
+param 1
+fin
+fin2
+r
+f3
+c1
+it 1
+it 2
+2
+ctor
+ctor
+rej ctor
+tg
+tg
+got 7
+got 8
+[{"status":"fulfilled","value":2},{"status":"rejected","reason":"two"},{"status":"fulfilled","value":6}]
+true 3,1,2
+2 2 true
+6
+4:1,2,3,49
+7
+3
+TypeError
+x b
+gfin
+[{"status":"fulfilled","value":{"value":1,"done":false}},{"status":"fulfilled","value":{"value":2,"done":false}},{"status":"fulfilled","value":{"value":"f","done":false}},{"status":"rejected",E},{"status":"fulfilled","value":{"done":true}},{"status":"fulfilled","value":{"value":"q","done":true}},{"status":"rejected","reason":3}]
+{"value":5,"done":true} {"done":true}
+gfin
+{"value":"f","done":false} {"value":"e","done":true} {"done":true}
+4
+TypeError
+fa 1
+fa 2
+fa 1
+z
+yr {"done":true}
+3 true
+then calls 0 1
+ctor 1
+1 1 5
+true
+--
+a0
+b0
+c 1
+a1
+b1
+c 2
+a2
+b2
+c 3
+c 4
+8 4 
