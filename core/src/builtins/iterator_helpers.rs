@@ -225,7 +225,11 @@ fn step_value_direct(
 
 fn step_result(cx: &mut Cx<'_>, result: Value) -> Result<Option<Value>, Throw> {
     let Some(result) = result.as_object() else {
-        return Err(error::type_error(cx, "iterator must return an object"));
+        return Err(error::bad_iterator_result(
+            cx,
+            "iterator must return an object",
+            result,
+        ));
     };
     root(cx, Value::object(result));
     let names = cx.realm.names;
@@ -242,7 +246,11 @@ fn step_result(cx: &mut Cx<'_>, result: Value) -> Result<Option<Value>, Throw> {
 fn step_only(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Result<bool, Throw> {
     let result = crate::vm::call(cx, next, iterator, &[])?;
     let Some(result) = result.as_object() else {
-        return Err(error::type_error(cx, "iterator must return an object"));
+        return Err(error::bad_iterator_result(
+            cx,
+            "iterator must return an object",
+            result,
+        ));
     };
     root(cx, Value::object(result));
     let done = internal::get_property(cx, result, Names::key(cx.realm.names.done))?;
@@ -310,6 +318,7 @@ fn this_tagged(cx: &mut Cx<'_>, site: &CallSite, tag: InternalTag) -> Result<Obj
                 InternalTag::IteratorHelper => "Iterator Helper",
                 _ => "Iterator Concat",
             },
+            this,
         )),
     }
 }
@@ -425,7 +434,7 @@ fn create_helper(cx: &mut Cx<'_>, site: CallSite, kind: Kind) -> Result<Value, T
         }
         _ => {
             if !ops::is_callable(cx.heap, argument) {
-                let throw = error::type_error(cx, "not a function");
+                let throw = error::not_callable(cx, argument);
                 return Err(close_unread(cx, iterator, throw));
             }
             callback = argument;
@@ -877,7 +886,7 @@ fn consumer(cx: &mut Cx<'_>, site: &CallSite) -> Result<(iter::Iter, Value), Thr
     let iterator = this_iterator(cx, site)?;
     let callback = site.arg(cx, 0);
     if !ops::is_callable(cx.heap, callback) {
-        let throw = error::type_error(cx, "not a function");
+        let throw = error::not_callable(cx, callback);
         return Err(close_unread(cx, iterator, throw));
     }
     Ok((iter::direct(cx, iterator)?, callback))

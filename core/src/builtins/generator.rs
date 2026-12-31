@@ -3,6 +3,8 @@
 //! `%AsyncFunction%`; the async generator counterparts, whose natives are in
 //! `vm::async_generator`.
 
+use crate::vm::wording;
+use alloc::format;
 use alloc::vec::Vec;
 
 use super::{Native, methods, plain_object, to_string_tag};
@@ -186,7 +188,13 @@ fn this_generator(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
             }
             Ok(object)
         }
-        _ => Err(error::type_error(cx, "not a generator")),
+        _ => Err(error::worded(cx, "not a generator", |cx| {
+            format!(
+                "Method [Generator].prototype.{} called on incompatible receiver {}",
+                wording::native_name(cx),
+                wording::shown(cx, this)
+            )
+        })),
     }
 }
 
@@ -351,7 +359,7 @@ fn continuation(
     close_on_rejection: bool,
 ) -> Result<Value, Throw> {
     let Some(result_object) = result.as_object() else {
-        let error = error::type_error(cx, "iterator must return an object");
+        let error = error::bad_iterator_result(cx, "iterator must return an object", result);
         return reject_with(cx, capability, error);
     };
     root(cx, result);

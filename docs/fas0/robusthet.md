@@ -39,6 +39,8 @@ utan modul-, async- och negativa tester; samma resultat före och efter).
 - `error::scratch`/`reserve` prövar tillfälliga Rust-buffertar mot heaptaket
   innan de allokeras.
 - Regexpmotorn får inbäddarens avbrott och en gräns för backtrackstacken.
+  Efter 65 536 steg i ett försök antecknar den vad den prövat (`regexp/src/tried.rs`),
+  så att mönster som `/^(a+)+$/` inte längre fördubblar tiden för varje bokstav.
 - BigInt: långdivision med Knuths algoritm D, textkonvertering i 64-bitarsbitar.
 
 ## Kvar

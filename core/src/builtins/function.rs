@@ -140,7 +140,9 @@ pub(super) fn constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
 pub(super) fn to_string(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.this(cx);
     if !ops::is_callable(cx.heap, this) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::worded(cx, "not a function", |_| {
+            "Function.prototype.toString requires that 'this' be a Function".into()
+        }));
     }
     let object = this.as_object().unwrap();
     if let Some(text) = crate::vm::compile::function_source(cx, object) {
@@ -229,7 +231,7 @@ pub(super) fn call(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.arg(cx, 0);
     let args: Vec<Value> = (1..site.argc).map(|index| site.arg(cx, index)).collect();
     if !ops::is_callable(cx.heap, function) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::bad_apply(cx, function));
     }
     crate::vm::call(cx, function, this, &args)
 }
@@ -240,7 +242,7 @@ pub(super) fn apply(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.arg(cx, 0);
     let list = site.arg(cx, 1);
     if !ops::is_callable(cx.heap, function) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::bad_apply(cx, function));
     }
     if list.is_undefined() || list.is_null() {
         return crate::vm::call(cx, function, this, &[]);
@@ -260,7 +262,9 @@ pub(super) fn apply(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let target = site.this(cx);
     if !ops::is_callable(cx.heap, target) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::worded(cx, "not a function", |_| {
+            "Bind must be called on a function".into()
+        }));
     }
     let target_object = target.as_object().unwrap();
     // BoundFunctionCreate step 1: the target's [[GetPrototypeOf]], which a

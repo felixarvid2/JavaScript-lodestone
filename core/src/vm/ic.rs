@@ -109,12 +109,17 @@ pub const MEGA_TAG: u32 = NONE - 3;
 /// `w0` of a `GetField` entry for `length` read on an array or a string: the
 /// array's length or the string's unit count, with no shape to compare.
 pub const LENGTH_TAG: u32 = NONE - 4;
-/// The bit of `w2` in a megamorphic entry that holds no data property: an accessor's slot, or
-/// [`ABSENT`]. The inline paths never see such an entry, and any site may use it: a getter's site
-/// has no entry of its own.
+/// The bit of `w2` in an entry that holds no data property: an accessor's slot, or [`ABSENT`]. In
+/// the megamorphic table any site may use such an entry.
 pub(crate) const RARE: u32 = 1 << 31;
-/// `w2` of a megamorphic entry of a key that is nowhere on the chain.
+/// `w2` of an entry of a key that is nowhere on the chain.
 const ABSENT: u32 = u32::MAX;
+/// The bit a site's own entry with [`RARE`] sets in `w0` beside the shape. No object has such a
+/// shape, so the inline paths miss the entry without knowing of it, and the path after them
+/// ([`Heap::rare_hit`]) asks for it first.
+const RARE_SHAPE: u32 = 1 << 31;
+/// The shapes that leave `w0` room for [`RARE_SHAPE`] below the tags.
+const RARE_SHAPES: u32 = RARE_SHAPE - 16;
 /// Entries a polymorphic site probes, in order, on the out-of-line path.
 pub const POLY: usize = 4;
 /// Maximum entries of the direct-mapped table megamorphic `GetField` sites
@@ -198,7 +203,7 @@ pub(crate) fn get_hit(
     Some(values.get_at(objects.get(holder).slots_start + entry.w2))
 }
 
-/// What a megamorphic entry with the [`RARE`] bit says.
+/// What an entry with the [`RARE`] bit says.
 #[derive(Clone, Copy)]
 pub(crate) enum Rare {
     /// No object on the chain has the key.
@@ -208,7 +213,17 @@ pub(crate) enum Rare {
 }
 
 impl Heap {
-    /// The [`Rare`] entry of `key` for `object`.
+    /// What `entry`, one of a site, says of `object` when it is one with [`RARE_SHAPE`].
+    #[inline(always)]
+    pub(crate) fn rare_hit(&self, entry: IcEntry, object: ObjectId) -> Option<Rare> {
+        if entry.w0 != self.shape_of(object).index() | RARE_SHAPE || !self.cells.get(entry.w3).valid
+        {
+            return None;
+        }
+        Some(self.rare_of(entry, object))
+    }
+
+    /// The [`Rare`] entry of `key` for `object` in the megamorphic table.
     #[inline]
     pub(crate) fn rare_entry(&self, object: ObjectId, key: PropertyKey) -> Option<Rare> {
         let entry = self
@@ -217,8 +232,13 @@ impl Heap {
         if entry.w2 & RARE == 0 || !self.cells.get(entry.w3).valid {
             return None;
         }
+        Some(self.rare_of(entry, object))
+    }
+
+    #[inline(always)]
+    fn rare_of(&self, entry: IcEntry, object: ObjectId) -> Rare {
         if entry.w2 == ABSENT {
-            return Some(Rare::Absent);
+            return Rare::Absent;
         }
         let holder = if entry.w1 == NONE {
             object
@@ -226,26 +246,38 @@ impl Heap {
             ObjectId(entry.w1)
         };
         let slot = entry.w2 & !RARE;
-        Some(Rare::Accessor(
-            self.get_slot(holder, slot),
-            self.get_slot(holder, slot + 1),
-        ))
+        Rare::Accessor(self.get_slot(holder, slot), self.get_slot(holder, slot + 1))
     }
 
     /// Notes what a walk of `object`'s chain found for `key`: the accessor in a slot of `holder`,
-    /// or nothing. `object` must be rooted: a new validity cell can collect.
+    /// or nothing. The entry is `site`'s own, or in the megamorphic table without one or when the
+    /// site is megamorphic. `object` must be rooted: a new validity cell can collect.
     pub(crate) fn record_rare(
         &mut self,
         object: ObjectId,
         key: PropertyKey,
         found: Option<(ObjectId, u32)>,
+        site: Option<usize>,
     ) -> bool {
         if self.is_dictionary(object) && !self.may_cache_dictionary(object) {
             return false;
         }
-        match found {
-            Some((holder, slot)) => self.record_slot(object, key, holder, slot | RARE),
-            None => self.record_slot(object, key, object, ABSENT),
+        let (holder, slot) = match found {
+            Some((holder, slot)) => (holder, slot | RARE),
+            None => (object, ABSENT),
+        };
+        let Some(fill) = self.entry_for(object, holder, slot) else {
+            return false;
+        };
+        match site {
+            Some(site) if fill.w0 < RARE_SHAPES && !self.ics.is_megamorphic(site) => {
+                let fill = IcEntry {
+                    w0: fill.w0 | RARE_SHAPE,
+                    ..fill
+                };
+                self.record_field(site, fill)
+            }
+            _ => self.record_mega(key.raw(), fill),
         }
     }
 
@@ -261,16 +293,15 @@ impl Heap {
         if self.is_dictionary(object) && !self.may_cache_dictionary(object) {
             return false;
         }
-        self.record_slot(object, key, holder, slot)
+        match self.entry_for(object, holder, slot) {
+            Some(fill) => self.record_mega(key.raw(), fill),
+            None => false,
+        }
     }
 
-    fn record_slot(
-        &mut self,
-        object: ObjectId,
-        key: PropertyKey,
-        holder: ObjectId,
-        slot: u32,
-    ) -> bool {
+    /// The entry that says `slot` of `holder` holds what `object` has; `None` without room for a
+    /// validity cell.
+    fn entry_for(&mut self, object: ObjectId, holder: ObjectId, slot: u32) -> Option<IcEntry> {
         let (what, holder, cell) = if slot == ABSENT {
             (Cached::Absent, NONE, self.validity_cell(object))
         } else if holder == object {
@@ -278,17 +309,14 @@ impl Heap {
         } else {
             (Cached::Absent, holder.index(), self.validity_cell(object))
         };
-        let Ok(cell) = cell else {
-            return false;
-        };
+        let cell = cell.ok()?;
         self.note_cached(object, what);
-        let fill = IcEntry {
+        Some(IcEntry {
             w0: self.shape_of(object).index(),
             w1: holder,
             w2: slot,
             w3: cell.index(),
-        };
-        self.record_mega(key.raw(), fill)
+        })
     }
 }
 
@@ -1035,8 +1063,10 @@ fn records(kind: IcKind, entry: IcEntry) -> impl Iterator<Item = Record> {
     match kind {
         IcKind::Get if entry.w0 == LENGTH_TAG => {}
         IcKind::Get => {
-            if entry.w0 != STRING_RECEIVER_TAG {
+            if entry.w0 & RARE_SHAPE == 0 {
                 found[0] = Some(Record::Shape(entry.w0));
+            } else if entry.w0 != STRING_RECEIVER_TAG {
+                found[0] = Some(Record::Shape(entry.w0 & !RARE_SHAPE));
             }
             if entry.w1 != NONE {
                 found[1] = Some(Record::Object(entry.w1));

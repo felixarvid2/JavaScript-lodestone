@@ -5,6 +5,8 @@
 //! method first. `localeCompare` is QuickJS's code-unit comparison; the locale
 //! case mappings are the plain ones.
 
+use crate::ErrorKind;
+use crate::vm::wording;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::vec::Vec;
@@ -231,7 +233,17 @@ pub(super) fn from_code_point(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, 
         let code = site.arg(cx, index);
         let code = ops::to_number(cx, code)?;
         if crate::float::fract(code) != 0.0 || !(0.0..=1_114_111.0).contains(&code) {
-            return Err(error::range_error(cx, "invalid code point"));
+            return Err(error::worded_kind(
+                cx,
+                ErrorKind::Range,
+                "invalid code point",
+                |cx| {
+                    format!(
+                        "Invalid code point {}",
+                        wording::shown(cx, Value::number(code))
+                    )
+                },
+            ));
         }
         push_code_point(&mut text, code as u32);
     }
@@ -644,12 +656,17 @@ pub(super) fn concat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 pub(super) fn repeat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let string = this_string(cx, &site)?;
-    let count = site.arg(cx, 0);
-    let count = integer(cx, count)?;
+    let given = site.arg(cx, 0);
+    let count = integer(cx, given)?;
     // 22.1.3.18: a negative or infinite count; a long result is the string
     // length limit.
     if count < 0.0 || count == f64::INFINITY {
-        return Err(error::range_error(cx, "invalid repeat count"));
+        return Err(error::worded_kind(
+            cx,
+            ErrorKind::Range,
+            "invalid repeat count",
+            |cx| format!("Invalid count value: {}", wording::shown(cx, given)),
+        ));
     }
     let len = length(cx, string);
     if len == 0 || count == 0.0 {

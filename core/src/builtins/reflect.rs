@@ -46,7 +46,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
 fn target(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
     match site.arg(cx, 0).as_object() {
         Some(object) => Ok(object),
-        None => Err(error::type_error(cx, "not an object")),
+        None => Err(error::non_object(cx, "Reflect")),
     }
 }
 
@@ -60,7 +60,7 @@ fn key(cx: &mut Cx<'_>, site: &CallSite, index: usize) -> Result<crate::Property
 pub(super) fn apply(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let function = site.arg(cx, 0);
     if !ops::is_callable(cx.heap, function) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::bad_apply(cx, function));
     }
     let this = site.arg(cx, 1);
     let list = site.arg(cx, 2);
@@ -174,7 +174,7 @@ pub(super) fn set_prototype_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
     let object = target(cx, &site)?;
     let prototype = site.arg(cx, 1);
     if prototype.as_object().is_none() && !prototype.is_null() {
-        return Err(error::type_error(cx, "not an object"));
+        return Err(error::bad_prototype(cx, "not an object", prototype));
     }
     internal::set_prototype_of(cx, object, prototype).map(Value::bool)
 }

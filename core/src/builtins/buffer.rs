@@ -394,6 +394,7 @@ fn buffer_of(cx: &mut Cx<'_>, value: Value, tag: InternalTag) -> Result<ObjectId
             } else {
                 "SharedArrayBuffer"
             },
+            value,
         )),
     }
 }
@@ -772,7 +773,9 @@ pub(super) fn data_view_constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<V
     }
     let buffer = site.arg(cx, 0);
     if !is_buffer(cx, buffer) {
-        return Err(error::object_expected(cx, "ArrayBuffer"));
+        return Err(error::worded(cx, "ArrayBuffer object expected", |_| {
+            "First argument to DataView constructor must be an ArrayBuffer".into()
+        }));
     }
     let store = buffer.as_object().unwrap();
     let offset = site.arg(cx, 1);
@@ -851,7 +854,7 @@ fn this_view_method(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw>
     let this = site.this(cx);
     match this.as_object() {
         Some(object) if cx.heap.internal_tag(object) == InternalTag::DataView => Ok(object),
-        _ => Err(error::object_expected(cx, "DataView")),
+        _ => Err(error::object_expected(cx, "DataView", this)),
     }
 }
 

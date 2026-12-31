@@ -7,6 +7,7 @@
 //! initializer defines that symbol on each instance; a private method or
 //! accessor checks the receiver for the brand of its home object.
 
+use super::wording;
 use alloc::{format, vec::Vec};
 
 use super::error::{self, ErrorKind};
@@ -237,7 +238,7 @@ fn class_op_rooted(
                     let value = cx.heap.get_slot(target, slot);
                     set_reg(cx, frame, insn.a, value);
                 }
-                None => return Err(missing_private(cx, key)),
+                None => return Err(missing_private(cx, key, false)),
             }
         }
         Opcode::PutPrivate => {
@@ -250,7 +251,7 @@ fn class_op_rooted(
             let key = private_name(cx, name)?;
             match cx.heap.lookup_own(target, key) {
                 Some((slot, _)) => cx.heap.set_slot(target, slot, value),
-                None => return Err(missing_private(cx, key)),
+                None => return Err(missing_private(cx, key, true)),
             }
         }
         Opcode::DefinePrivate => {
@@ -279,7 +280,16 @@ fn class_op_rooted(
         Opcode::PrivateIn => {
             let (target, name) = (reg(cx, frame, insn.b), reg(cx, frame, insn.c));
             let Some(target) = target.as_object() else {
-                return Err(error::type_error(cx, "invalid 'in' operand"));
+                return Err(error::worded(cx, "invalid 'in' operand", |cx| {
+                    let name = name
+                        .as_symbol()
+                        .map(|name| property::atom_text(cx.heap, PropertyKey::symbol(name)));
+                    format!(
+                        "Cannot use 'in' operator to search for '{}' in {}",
+                        name.unwrap_or_else(|| "#private".into()),
+                        wording::shown(cx, target)
+                    )
+                }));
             };
             // A name a computed key reads before its class created it: no
             // object has it yet.
@@ -312,7 +322,16 @@ fn class_op_rooted(
         Opcode::PrivateBrandIn => {
             let (target, method) = (reg(cx, frame, insn.b), reg(cx, frame, insn.c));
             let Some(target) = target.as_object() else {
-                return Err(error::type_error(cx, "invalid 'in' operand"));
+                return Err(error::worded(cx, "invalid 'in' operand", |cx| {
+                    let name = method
+                        .as_object()
+                        .and_then(|method| wording::name_of(cx, method));
+                    format!(
+                        "Cannot use 'in' operator to search for '{}' in {}",
+                        name.unwrap_or_else(|| "#private".into()),
+                        wording::shown(cx, target)
+                    )
+                }));
             };
             // Likewise for a method whose class has no brand yet.
             let has = has_brand(cx, method) && brand_check(cx, Value::object(target), method)?;
@@ -350,7 +369,7 @@ fn class_op_rooted(
                     ));
                 }
                 if !flags.has(PropertyFlags::WRITABLE) {
-                    return Err(binding_error(cx, ErrorKind::Type, key, " is read-only"));
+                    return Err(super::interp::constant(cx, key));
                 }
                 Value::object(lexical)
             } else {
@@ -448,17 +467,23 @@ fn private_name(cx: &mut Cx<'_>, name: Value) -> Result<PropertyKey, Throw> {
 fn private_target(cx: &mut Cx<'_>, target: Value) -> Result<ObjectId, Throw> {
     match target.as_object() {
         Some(target) => Ok(target),
-        None => Err(error::type_error(cx, "not an object")),
+        None => Err(error::worded(cx, "not an object", |_| {
+            "Cannot access a private member of a value that is not an object".into()
+        })),
     }
 }
 
 #[cold]
-fn missing_private(cx: &mut Cx<'_>, key: PropertyKey) -> Throw {
-    let message = format!(
-        "private class field '{}' does not exist",
-        property::atom_text(cx.heap, key)
-    );
-    error::type_error(cx, &message)
+fn missing_private(cx: &mut Cx<'_>, key: PropertyKey, write: bool) -> Throw {
+    let name = property::atom_text(cx.heap, key);
+    let message = format!("private class field '{name}' does not exist");
+    error::worded(cx, &message, |_| {
+        format!(
+            "Cannot {} private member {name} {} an object whose class did not declare it",
+            if write { "write" } else { "read" },
+            if write { "to" } else { "from" }
+        )
+    })
 }
 
 #[cold]
@@ -504,15 +529,30 @@ fn make_class(
         if parent.is_null() {
             (None, cx.realm.intrinsic(Intrinsic::FunctionPrototype))
         } else if !object::is_constructor(cx, parent) {
-            return Err(error::type_error(cx, "parent class must be constructor"));
+            return Err(error::worded(
+                cx,
+                "parent class must be constructor",
+                |cx| {
+                    format!(
+                        "Class extends value {} is not a constructor or null",
+                        wording::shown(cx, parent)
+                    )
+                },
+            ));
         } else {
             let parent_object = parent.as_object().unwrap();
             let names = cx.realm.names;
             let prototype = object::get_property(cx, parent_object, Names::key(names.prototype))?;
             if prototype.as_object().is_none() && !prototype.is_null() {
-                return Err(error::type_error(
+                return Err(error::worded(
                     cx,
                     "parent prototype must be an object or null",
+                    |cx| {
+                        format!(
+                            "Class extends value does not have valid prototype property {}",
+                            wording::shown(cx, prototype)
+                        )
+                    },
                 ));
             }
             (prototype.as_object(), parent_object)
@@ -662,7 +702,17 @@ fn has_brand(cx: &Cx<'_>, method: Value) -> bool {
 
 fn check_brand(cx: &mut Cx<'_>, target: Value, method: Value) -> Result<(), Throw> {
     if !brand_check(cx, target, method)? {
-        return Err(error::type_error(cx, "invalid brand on object"));
+        return Err(error::worded(cx, "invalid brand on object", |cx| {
+            let name = method
+                .as_object()
+                .map(|method| cx.heap.function_record(method).home_object)
+                .filter(|&home| home != NONE)
+                .and_then(|home| wording::constructor_name(cx, ObjectId(home)));
+            match name {
+                Some(name) => format!("Receiver must be an instance of class {name}"),
+                None => "Receiver must be an instance of the class".into(),
+            }
+        }));
     }
     Ok(())
 }

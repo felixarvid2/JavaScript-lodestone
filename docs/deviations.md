@@ -213,6 +213,28 @@ writes) the line has the file alone, unless the error is thrown through the
 frame, which places it: recording the instruction there would grow the
 interpreter loop.
 
+## Error messages
+
+The specification leaves the messages open. Without an embedder (`qjs`, the
+oracle tests) they are QuickJS's. With one installed, as Lodestone's facade
+does, they are worded as browsers word them, since scripts match on them:
+`g.patch is not a function`, `Cannot read properties of undefined (reading
+'x')`, `o.list is not iterable`.
+
+- `core/src/vm/wording.rs` holds the words. Most errors are thrown with
+  QuickJS's text and translated by its table; those that show a value or name
+  an expression make their own (`error::worded`).
+- A value is shown without running any JavaScript, so accessors and proxies
+  are not asked.
+- The name is what the source has at the instruction's position
+  (`naming.rs`), read when the error is made; a program that throws nothing
+  pays nothing. Where the instruction has no position of its own, as in
+  `let [x] = q`, the message says what the value is: `number 5 is not
+  iterable (cannot read property Symbol(Symbol.iterator))`.
+- `lodestone/boa/engine/tests/messages.rs` compares 246 with Node 22's. Known
+  to differ: many syntax errors, and spread of something not iterable in a
+  call's arguments.
+
 ## Open specification departures
 
 quickjs-oxide still matches pinned QuickJS in these areas where QuickJS

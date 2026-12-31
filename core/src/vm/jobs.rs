@@ -501,7 +501,7 @@ pub(crate) fn new_capability(cx: &mut Cx<'_>, constructor: Value) -> Result<[Val
     if !object::is_constructor(cx, constructor) {
         // QuickJS's callers require an object first.
         if constructor.as_object().is_none() {
-            return Err(error::type_error(cx, "not an object"));
+            return Err(error::non_object(cx, "Promise"));
         }
         return Err(error::not_a_constructor(cx, constructor));
     }
@@ -514,7 +514,9 @@ pub(crate) fn new_capability(cx: &mut Cx<'_>, constructor: Value) -> Result<[Val
     let resolve = cx.heap.internal_slot(data, 0);
     let reject = cx.heap.internal_slot(data, 1);
     if !ops::is_callable(cx.heap, resolve) || !ops::is_callable(cx.heap, reject) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::worded(cx, "not a function", |_| {
+            "Promise resolve or reject function is not callable".into()
+        }));
     }
     Ok([promise, resolve, reject])
 }

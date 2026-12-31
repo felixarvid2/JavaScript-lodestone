@@ -6,6 +6,8 @@
 //! allocates neither the iterator nor any `{value, done}` result; every
 //! other iterable goes through its `next` method.
 
+use crate::vm::wording;
+use alloc::format;
 use alloc::vec::Vec;
 
 use super::error;
@@ -118,9 +120,12 @@ pub(crate) fn get_iterator(cx: &mut Cx<'_>, value: Value) -> Result<Iter, Throw>
         cx.heap.roots().push(value);
         return Ok(Iter::Array { array, index: 0 });
     }
+    if value.is_undefined() || value.is_null() {
+        return Err(error::not_iterable_nullish(cx, value));
+    }
     let key = WellKnown::key(cx.realm.symbols.iterator);
     let Some(method) = object::get_method(cx, value, key)? else {
-        return Err(error::type_error(cx, "value is not iterable"));
+        return Err(error::not_iterable(cx, value));
     };
     cx.heap.roots().push(method);
     from_method(cx, value, method)
@@ -130,7 +135,9 @@ pub(crate) fn get_iterator(cx: &mut Cx<'_>, value: Value) -> Result<Iter, Throw>
 pub(crate) fn from_method(cx: &mut Cx<'_>, value: Value, method: Value) -> Result<Iter, Throw> {
     let iterator = super::call(cx, method, value, &[])?;
     if iterator.as_object().is_none() {
-        return Err(error::type_error(cx, "not an object"));
+        return Err(error::worded(cx, "not an object", |_| {
+            "Result of the Symbol.iterator method is not an object".into()
+        }));
     }
     cx.heap.roots().push(iterator);
     let next = property::get_known(cx, iterator, Names::key(cx.realm.names.next))?;
@@ -254,7 +261,11 @@ pub(crate) fn step(cx: &mut Cx<'_>, iter: &mut Iter) -> Result<Option<Value>, Th
                 None => super::call_next(cx, *next, *iterator)?,
             };
             let Some(result) = result.as_object() else {
-                return Err(error::type_error(cx, "iterator must return an object"));
+                return Err(error::bad_iterator_result(
+                    cx,
+                    "iterator must return an object",
+                    result,
+                ));
             };
             let mark = cx.heap.roots().mark();
             cx.heap.roots().push(Value::object(result));
@@ -322,7 +333,9 @@ pub(crate) fn close(
     cx.heap.roots().truncate(mark);
     completion?;
     match result? {
-        Some(value) if value.as_object().is_none() => Err(error::type_error(cx, "not an object")),
+        Some(value) if value.as_object().is_none() => {
+            Err(error::bad_iterator_result(cx, "not an object", value))
+        }
         _ => Ok(()),
     }
 }
@@ -381,6 +394,22 @@ pub(crate) fn result_object(cx: &mut Cx<'_>, value: Value, done: bool) -> Result
     result.map_err(|error| object::heap_error(cx, error))
 }
 
+/// What the running instruction iterates has no iterator.
+#[cold]
+#[inline(never)]
+pub(crate) fn not_iterable(cx: &mut Cx<'_>, value: Value) -> Throw {
+    let pc = super::site_of(cx.site_pc) as usize;
+    let name = (wording::browser(cx))
+        .then(|| wording::iterated(cx, pc))
+        .flatten();
+    match name {
+        Some(name) => error::worded(cx, "value is not iterable", |_| {
+            format!("{name} is not iterable")
+        }),
+        None => error::not_iterable(cx, value),
+    }
+}
+
 // ---- the loop's iteration opcodes ----
 
 use super::Frame;
@@ -410,8 +439,18 @@ fn iter_op_rooted(cx: &mut Cx<'_>, frame: &Frame, insn: Insn) -> Result<(), Thro
                 [iterable, Value::EMPTY, Value::int32(0)]
             } else {
                 let key = WellKnown::key(cx.realm.symbols.iterator);
-                let Some(method) = object::get_method(cx, iterable, key)? else {
-                    return Err(error::type_error(cx, "value is not iterable"));
+                let method = if wording::browser(cx) {
+                    // The message names what the script iterates.
+                    match iterable.is_null() || iterable.is_undefined() {
+                        true => None,
+                        false => Some(property::get_known(cx, iterable, key)?)
+                            .filter(|&method| ops::is_callable(cx.heap, method)),
+                    }
+                } else {
+                    object::get_method(cx, iterable, key)?
+                };
+                let Some(method) = method else {
+                    return Err(not_iterable(cx, iterable));
                 };
                 cx.heap.roots().push(method);
                 match from_method(cx, iterable, method)? {
@@ -497,8 +536,13 @@ fn iter_op_rooted(cx: &mut Cx<'_>, frame: &Frame, insn: Insn) -> Result<(), Thro
             cx.heap.vm.registers[dst + 1] = Value::bool(missing);
         }
         Opcode::IterCheckObject => {
-            if cx.heap.vm.registers[at(insn.a)].as_object().is_none() {
-                return Err(error::type_error(cx, "iterator must return an object"));
+            let result = cx.heap.vm.registers[at(insn.a)];
+            if result.as_object().is_none() {
+                return Err(error::bad_iterator_result(
+                    cx,
+                    "iterator must return an object",
+                    result,
+                ));
             }
         }
         Opcode::IterStartAsync => {
@@ -521,7 +565,11 @@ fn iter_op_rooted(cx: &mut Cx<'_>, frame: &Frame, insn: Insn) -> Result<(), Thro
             let record = at(insn.b);
             let result = cx.heap.vm.registers[at(insn.a)];
             let Some(result) = result.as_object() else {
-                return Err(error::type_error(cx, "iterator must return an object"));
+                return Err(error::bad_iterator_result(
+                    cx,
+                    "iterator must return an object",
+                    result,
+                ));
             };
             let names = cx.realm.names;
             let done = object::get_property(cx, result, Names::key(names.done))?;
@@ -621,7 +669,11 @@ fn record_skip(cx: &mut Cx<'_>, record: usize) -> Result<(), Throw> {
         None => super::call_next(cx, next, iterator)?,
     };
     let Some(result) = result.as_object() else {
-        return Err(error::type_error(cx, "iterator must return an object"));
+        return Err(error::bad_iterator_result(
+            cx,
+            "iterator must return an object",
+            result,
+        ));
     };
     cx.heap.roots().push(Value::object(result));
     let done = object::get_property(cx, result, Names::key(cx.realm.names.done))?;
@@ -640,7 +692,9 @@ pub(crate) fn get_async_iterator(cx: &mut Cx<'_>, value: Value) -> Result<(Value
         let key = WellKnown::key(cx.realm.symbols.iterator);
         let method = property::get(cx, value, key)?;
         if !ops::is_callable(cx.heap, method) {
-            return Err(error::type_error(cx, "not a function"));
+            return Err(error::worded(cx, "not a function", |cx| {
+                format!("{} is not async iterable", wording::shown(cx, value))
+            }));
         }
         cx.heap.roots().push(method);
         let sync = from_method(cx, value, method)?;

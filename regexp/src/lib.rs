@@ -19,6 +19,7 @@ mod executor;
 mod flags;
 mod group_name;
 mod opcode;
+mod tried;
 
 pub use compiler::{
     CompileError, CompileErrorKind, CompileErrorSource, CompiledRegExp, ValidatedProgram,

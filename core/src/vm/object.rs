@@ -19,6 +19,7 @@
 //! rooted on the root stack. Keys returned by [`own_property_keys`] stay
 //! rooted until the caller cuts the stack back.
 
+use crate::vm::wording;
 use alloc::{format, string::ToString, vec::Vec};
 
 use super::arguments;
@@ -1416,7 +1417,15 @@ pub(crate) fn cannot_define(cx: &mut Cx<'_>, mut object: ObjectId, key: Property
         },
         _ => cannot_define_ordinary(cx, object, key),
     };
-    error::type_error(cx, message)
+    if message == "object is not extensible" {
+        return error::not_extensible(cx, key, "define");
+    }
+    error::worded(cx, message, |cx| {
+        format!(
+            "Cannot redefine property: {}",
+            property::key_text(cx.heap, key)
+        )
+    })
 }
 
 /// [`cannot_define`]'s reason on an object that is neither a proxy nor a
@@ -1466,7 +1475,7 @@ pub(crate) fn delete_or_throw(
     if delete(cx, object, key)? {
         Ok(())
     } else {
-        Err(error::type_error(cx, "could not delete property"))
+        Err(property::cannot_delete(cx, Value::object(object), key))
     }
 }
 
@@ -1610,7 +1619,13 @@ pub(crate) fn get_method_or(
         return Ok(None);
     }
     if !ops::is_callable(cx.heap, method) {
-        return Err(error::type_error(cx, message));
+        return Err(if message == "value is not iterable" {
+            error::not_iterable(cx, value)
+        } else {
+            error::worded(cx, message, |cx| {
+                format!("{} is not a function", wording::typed(cx, method))
+            })
+        });
     }
     Ok(Some(method))
 }
@@ -1716,10 +1731,7 @@ pub(crate) fn ordinary_has_instance(
     };
     let prototype = get_property(cx, constructor, Names::key(cx.realm.names.prototype))?;
     let Some(prototype) = prototype.as_object() else {
-        return Err(error::type_error(
-            cx,
-            "operand 'prototype' property is not an object",
-        ));
+        return Err(error::bad_instance_prototype(cx, prototype));
     };
     loop {
         // A proxy in the chain can make it endless: stay interruptible.
@@ -1819,7 +1831,12 @@ pub(crate) fn array_create_with_capacity(
 /// `ToPropertyDescriptor`. The descriptor's values are rooted.
 pub(crate) fn to_property_descriptor(cx: &mut Cx<'_>, value: Value) -> Result<Descriptor, Throw> {
     let Some(object) = value.as_object() else {
-        return Err(error::type_error(cx, "not an object"));
+        return Err(error::worded(cx, "not an object", |cx| {
+            format!(
+                "Property description must be an object: {}",
+                wording::shown(cx, value)
+            )
+        }));
     };
     let names = cx.realm.names;
     let mut descriptor = Descriptor::default();
@@ -1850,19 +1867,33 @@ pub(crate) fn to_property_descriptor(cx: &mut Cx<'_>, value: Value) -> Result<De
         Some(getter) if getter.is_undefined() || ops::is_callable(cx.heap, getter) => {
             descriptor.get = Some(getter);
         }
-        Some(_) => return Err(error::type_error(cx, "invalid getter")),
+        Some(getter) => {
+            return Err(error::worded(cx, "invalid getter", |cx| {
+                format!("Getter must be a function: {}", wording::shown(cx, getter))
+            }));
+        }
     }
     match field(cx, names.set)? {
         None => {}
         Some(setter) if setter.is_undefined() || ops::is_callable(cx.heap, setter) => {
             descriptor.set = Some(setter);
         }
-        Some(_) => return Err(error::type_error(cx, "invalid setter")),
+        Some(setter) => {
+            return Err(error::worded(cx, "invalid setter", |cx| {
+                format!("Setter must be a function: {}", wording::shown(cx, setter))
+            }));
+        }
     }
     if descriptor.is_accessor() && descriptor.is_data() {
-        return Err(error::type_error(
+        return Err(error::worded(
             cx,
             "cannot have setter/getter and value or writable",
+            |cx| {
+                format!(
+                    "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, {}",
+                    wording::shown(cx, value)
+                )
+            },
         ));
     }
     Ok(descriptor)

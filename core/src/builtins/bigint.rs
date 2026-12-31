@@ -1,6 +1,8 @@
 //! `BigInt`: the function (callable, not constructible), `asIntN`, `asUintN`,
 //! and `BigInt.prototype`'s `toString(radix)`, `toLocaleString` and `valueOf`.
 
+use crate::vm::wording;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -74,38 +76,61 @@ fn convert(cx: &mut Cx<'_>, value: Value, constructor: bool) -> Result<Value, Th
             cx.heap.vm.work(digits.saturating_mul(digits));
             match Big::parse_checked(&text) {
                 Some(value) => alloc(cx, value),
-                None => Err(error::throw(
+                None => Err(error::worded_kind(
                     cx,
                     crate::ErrorKind::Syntax,
                     "invalid bigint literal",
+                    |cx| {
+                        format!(
+                            "Cannot convert {} to a BigInt",
+                            wording::shown(cx, primitive)
+                        )
+                    },
                 )),
             }
         }
         Kind::Undefined | Kind::Null | Kind::Empty | Kind::Number | Kind::Int32 | Kind::Symbol => {
-            Err(error::type_error(cx, failure))
+            Err(error::worded(cx, failure, |cx| {
+                format!(
+                    "Cannot convert {} to a BigInt",
+                    wording::shown(cx, primitive)
+                )
+            }))
         }
         Kind::Object => unreachable!("ToPrimitive returned an object"),
     }
 }
 
+#[cold]
+fn not_an_integer(cx: &mut Cx<'_>, message: &str, number: Value) -> Throw {
+    error::worded_kind(cx, crate::ErrorKind::Range, message, |cx| {
+        format!(
+            "The number {} cannot be converted to a BigInt because it is not an integer",
+            wording::shown(cx, number)
+        )
+    })
+}
+
 /// `BigInt(value)`.
 pub(super) fn constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if site.construct {
-        return Err(error::not_a_constructor(cx, site.new_target));
+        return Err(error::native_not_a_constructor(cx, site.new_target));
     }
     let value = site.arg(cx, 0);
     let primitive = ops::to_primitive(cx, value, ops::Hint::Number)?;
     if let Some(number) = primitive.as_f64() {
         if !number.is_finite() {
-            return Err(error::range_error(
+            return Err(not_an_integer(
                 cx,
                 "cannot convert NaN or Infinity to BigInt",
+                primitive,
             ));
         }
         if crate::float::trunc(number) != number {
-            return Err(error::range_error(
+            return Err(not_an_integer(
                 cx,
                 "cannot convert to BigInt: not an integer",
+                primitive,
             ));
         }
         let big = Big::from_f64(number).expect("an integer");
@@ -244,7 +269,25 @@ pub(crate) fn to_index(cx: &mut Cx<'_>, value: Value) -> Result<u64, Throw> {
     }
     let integer = internal::to_integer_or_infinity(cx, value)?;
     if !(0.0..=9_007_199_254_740_991.0).contains(&integer) {
-        return Err(error::range_error(cx, "invalid array index"));
+        return Err(error::worded_kind(
+            cx,
+            crate::ErrorKind::Range,
+            "invalid array index",
+            |cx| match wording::native_name(cx).as_str() {
+                "ArrayBuffer" | "SharedArrayBuffer" => "Invalid array buffer length".into(),
+                "DataView" => format!(
+                    "Start offset {} is outside the bounds of the buffer",
+                    wording::shown(cx, value)
+                ),
+                name if name.starts_with("get") || name.starts_with("set") => {
+                    "Offset is outside the bounds of the DataView".into()
+                }
+                name if name.ends_with("Array") => {
+                    format!("Invalid typed array length: {}", wording::shown(cx, value))
+                }
+                name => format!("Invalid value for {name}: {}", wording::shown(cx, value)),
+            },
+        ));
     }
     Ok(integer as u64)
 }

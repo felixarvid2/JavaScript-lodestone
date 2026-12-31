@@ -120,7 +120,7 @@ pub(super) fn broadcast(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
                 }
             }
         }
-        _ => return Err(error::object_expected(cx, "ArrayBuffer")),
+        _ => return Err(error::object_expected(cx, "ArrayBuffer", Value::UNDEFINED)),
     };
     let value = site.arg(cx, 1);
     let value = ops::to_number(cx, value)?;

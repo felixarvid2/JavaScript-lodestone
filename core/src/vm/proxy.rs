@@ -178,7 +178,12 @@ fn dispatch(
             used += frame;
         }
         if is_revoked(cx.heap, proxy) {
-            return Err(error::type_error(cx, "revoked proxy"));
+            return Err(error::worded(cx, "revoked proxy", |cx| {
+                format!(
+                    "Cannot perform '{}' on a proxy that has been revoked",
+                    super::property::key_text(cx.heap, key)
+                )
+            }));
         }
         if let Some(object) = stands_for(cx, proxy)? {
             return Ok(Dispatch::Forward(object));
@@ -775,7 +780,7 @@ pub(crate) fn call(
     args: &[Value],
 ) -> Result<Value, Throw> {
     if !cx.heap.header(proxy).has(flags::CALLABLE) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, Value::object(proxy)));
     }
     scoped(cx, |cx| {
         for &arg in args {
@@ -858,7 +863,9 @@ pub(crate) fn construct(
 /// `ProxyCreate(target, handler)`.
 pub(crate) fn create(cx: &mut Cx<'_>, target: Value, handler: Value) -> Result<ObjectId, Throw> {
     let (Some(target_object), Some(_)) = (target.as_object(), handler.as_object()) else {
-        return Err(error::type_error(cx, "not an object"));
+        return Err(error::worded(cx, "not an object", |_| {
+            "Cannot create proxy with a non-object as target or handler".into()
+        }));
     };
     let header = *cx.heap.header(target_object);
     let callable = header.flags & (flags::CALLABLE | flags::CONSTRUCTOR);

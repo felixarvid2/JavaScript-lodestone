@@ -344,7 +344,7 @@ fn set_prototype_on_the_chain_invalidates() {
 }
 
 #[test]
-fn dictionary_receivers_are_cached_and_misses_are_not() {
+fn dictionary_receivers_are_cached_and_misses_apart() {
     let mut reader = Reader::new("x");
     let object = reader.object(None);
     reader.add(object, "x", 1);
@@ -369,7 +369,14 @@ fn dictionary_receivers_are_cached_and_misses_are_not() {
     let mut reader = Reader::new("x");
     let empty = reader.object(None);
     assert_eq!(reader.read(Value::object(empty)), Value::UNDEFINED);
-    assert!(reader.entry().is_empty());
+    // The site notes that no object has the key, but never under the shape
+    // itself, which the inline paths take for a slot.
+    let shape = reader.runtime.heap().shape_of(empty).index();
+    assert!(!reader.entry().is_empty());
+    assert_ne!(reader.entry().w0, shape);
+    assert_eq!(reader.read(Value::object(empty)), Value::UNDEFINED);
+    reader.add(empty, "x", 4);
+    assert_eq!(reader.read(Value::object(empty)), Value::int32(4));
     // The global object is a dictionary from creation.
     let global = reader.runtime.global_object();
     reader.add(global, "x", 3);
