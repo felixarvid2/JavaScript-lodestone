@@ -6,6 +6,7 @@
 //! or two-byte storage. `matchAll` and `split` construct through
 //! `SpeciesConstructor`.
 
+use crate::vm::wording;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -208,7 +209,7 @@ pub(super) fn constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
 pub(super) fn compile(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.this(cx);
     let Some(object) = regexp_object(cx, this) else {
-        return Err(error::object_expected(cx, "RegExp"));
+        return Err(error::object_expected(cx, "RegExp", this));
     };
     // Only an expression `%RegExp%` itself constructed, told apart by its
     // prototype (the legacy RegExp features proposal).
@@ -312,10 +313,10 @@ fn this_record(cx: &mut Cx<'_>, site: &CallSite) -> Result<Option<u32>, Throw> {
             return Ok(None);
         }
     }
-    if this.as_object().is_none() {
+    if this.as_object().is_none() && !wording::browser(cx) {
         return Err(error::type_error(cx, "not an object"));
     }
-    Err(error::object_expected(cx, "RegExp"))
+    Err(error::object_expected(cx, "RegExp", this))
 }
 
 /// `EscapeRegExpPattern`: `/` outside a class and line terminators escaped,
@@ -876,7 +877,7 @@ fn regexp_exec(cx: &mut Cx<'_>, object: ObjectId, string: StringId) -> Result<Va
         return Ok(result);
     }
     if cx.heap.object_kind(object) != ObjectKind::RegExp {
-        return Err(error::object_expected(cx, "RegExp"));
+        return Err(error::object_expected(cx, "RegExp", Value::object(object)));
     }
     builtin_exec(cx, object, string)
 }
@@ -884,7 +885,7 @@ fn regexp_exec(cx: &mut Cx<'_>, object: ObjectId, string: StringId) -> Result<Va
 pub(super) fn exec(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.this(cx);
     let Some(object) = regexp_object(cx, this) else {
-        return Err(error::object_expected(cx, "RegExp"));
+        return Err(error::object_expected(cx, "RegExp", this));
     };
     let string = site.arg(cx, 0);
     let string = to_string_id(cx, string)?;
@@ -919,7 +920,7 @@ pub(super) fn test(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         return Ok(Value::bool(!result.is_null()));
     }
     let Some(object) = regexp_object(cx, this) else {
-        return Err(error::object_expected(cx, "RegExp"));
+        return Err(error::object_expected(cx, "RegExp", this));
     };
     Ok(Value::bool(builtin_match(cx, object, string)?.is_some()))
 }
@@ -1096,7 +1097,7 @@ pub(super) fn string_iterator_next(cx: &mut Cx<'_>, site: CallSite) -> Result<Va
         .as_object()
         .filter(|&object| cx.heap.internal_tag(object) == InternalTag::RegExpStringIterator)
     else {
-        return Err(error::object_expected(cx, "RegExp String Iterator"));
+        return Err(error::object_expected(cx, "RegExp String Iterator", this));
     };
     step_regexp_string(cx, iterator)?.into_result(cx)
 }

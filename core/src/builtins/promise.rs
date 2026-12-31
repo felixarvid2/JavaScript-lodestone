@@ -2,6 +2,8 @@
 //! combinators, over `vm::jobs`. `then` and `finally` construct through
 //! `SpeciesConstructor`.
 
+use crate::vm::wording;
+use alloc::format;
 use alloc::vec::Vec;
 
 use super::{
@@ -78,7 +80,12 @@ pub(super) fn constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thro
     }
     let executor = site.arg(cx, 0);
     if !ops::is_callable(cx.heap, executor) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::worded(cx, "not a function", |cx| {
+            format!(
+                "Promise resolver {} is not a function",
+                wording::shown(cx, executor)
+            )
+        }));
     }
     let prototype =
         internal::prototype_from_constructor(cx, site.new_target, Intrinsic::PromisePrototype)?;
@@ -117,7 +124,7 @@ fn this_promise(cx: &mut Cx<'_>, site: &CallSite) -> Result<ObjectId, Throw> {
     if jobs::is_promise(cx, this) {
         return Ok(this.as_object().unwrap());
     }
-    Err(error::object_expected(cx, "Promise"))
+    Err(error::object_expected(cx, "Promise", this))
 }
 
 /// `SpeciesConstructor(promise, %Promise%)`, rooted.
@@ -380,7 +387,11 @@ fn keyed_combinator(cx: &mut Cx<'_>, site: CallSite, kind: Combinator) -> Result
     let promises = site.arg(cx, 0);
     let outcome = (|| {
         let resolve = internal::get_method(cx, constructor, Names::key(cx.realm.names.resolve))?
-            .ok_or_else(|| error::type_error(cx, "not a function"))?;
+            .ok_or_else(|| {
+                error::worded(cx, "not a function", |_| {
+                    "Promise resolve or reject function is not callable".into()
+                })
+            })?;
         root(cx, resolve);
         let Some(promises) = promises.as_object() else {
             return Err(error::type_error(cx, "not an object"));
@@ -484,7 +495,11 @@ fn combinator(cx: &mut Cx<'_>, site: CallSite, kind: Combinator) -> Result<Value
     let iterable = site.arg(cx, 0);
     let outcome = (|| {
         let resolve = internal::get_method(cx, constructor, Names::key(cx.realm.names.resolve))?
-            .ok_or_else(|| error::type_error(cx, "not a function"))?;
+            .ok_or_else(|| {
+                error::worded(cx, "not a function", |_| {
+                    "Promise resolve or reject function is not callable".into()
+                })
+            })?;
         root(cx, resolve);
         let mut record = iter::get_iterator(cx, iterable)?;
         let result = perform(cx, kind, constructor, resolve, capability, &mut record);

@@ -119,6 +119,7 @@ fn this_iterator(cx: &mut Cx<'_>, site: &CallSite, tag: InternalTag) -> Result<O
             } else {
                 "String Iterator"
             },
+            this,
         )),
     }
 }

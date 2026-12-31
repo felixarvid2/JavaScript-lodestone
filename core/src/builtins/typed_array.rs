@@ -3,6 +3,7 @@
 //! `map`, `filter`, `slice` and `subarray` create their result through
 //! `TypedArraySpeciesCreate`, the others one of the receiver's kind.
 
+use crate::ErrorKind;
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::format;
@@ -776,7 +777,7 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         return Err(error::construct_error(cx, constructor));
     }
     if !mapper.is_undefined() && !ops::is_callable(cx.heap, mapper) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, mapper));
     }
     let key = WellKnown::key(cx.realm.symbols.iterator);
     let values = match internal::get_method(cx, source, key)? {
@@ -908,7 +909,7 @@ pub(super) fn to_string_tag_getter(cx: &mut Cx<'_>, site: CallSite) -> Result<Va
 fn callback(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
     let callback = site.arg(cx, 0);
     if !ops::is_callable(cx.heap, callback) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, callback));
     }
     Ok(callback)
 }
@@ -1461,7 +1462,7 @@ fn sorted(
 fn comparator(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
     let comparator = site.arg(cx, 0);
     if !comparator.is_undefined() && !ops::is_callable(cx.heap, comparator) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::bad_comparator(cx, comparator));
     }
     Ok(comparator)
 }
@@ -1536,7 +1537,12 @@ pub(super) fn with(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     };
     root(cx, value);
     if typed::valid_index(cx.heap, object, actual).is_none() {
-        return Err(error::range_error(cx, "invalid array index"));
+        return Err(error::worded_kind(
+            cx,
+            ErrorKind::Range,
+            "invalid array index",
+            |_| "Invalid typed array index".into(),
+        ));
     }
     let result = same_type(cx, object, length as u64)?;
     // The conversion may have shrunk the array: the elements past its end

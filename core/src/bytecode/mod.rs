@@ -224,13 +224,37 @@ pub struct SourceSlice {
     text: alloc::sync::Arc<[u8]>,
     start: usize,
     end: usize,
+    /// The byte of `text` at [`UnitMetadata::definition`], if known.
+    definition: Option<core::num::NonZeroUsize>,
 }
 
 impl SourceSlice {
-    /// Bytes `start..end` of `text`, if it has them.
-    pub fn new(text: alloc::sync::Arc<[u8]>, start: usize, end: usize) -> Option<Self> {
+    /// Bytes `start..end` of `text`, if it has them, of a function whose
+    /// [definition](UnitMetadata::definition) is the byte `definition`.
+    pub fn new(
+        text: alloc::sync::Arc<[u8]>,
+        start: usize,
+        end: usize,
+        definition: usize,
+    ) -> Option<Self> {
         text.get(start..end)?;
-        Some(SourceSlice { text, start, end })
+        text.get(definition..)?;
+        Some(SourceSlice {
+            text,
+            start,
+            end,
+            definition: core::num::NonZeroUsize::new(definition + 1),
+        })
+    }
+
+    /// The text its holders share, and which bytes of it are this part.
+    pub(crate) fn whole(&self) -> (&[u8], core::ops::Range<usize>) {
+        (&self.text, self.start..self.end)
+    }
+
+    /// The byte of the whole text where the function's definition is.
+    pub(crate) fn definition(&self) -> Option<usize> {
+        self.definition.map(|after| after.get() - 1)
     }
 }
 
@@ -239,6 +263,7 @@ impl From<&[u8]> for SourceSlice {
         SourceSlice {
             start: 0,
             end: text.len(),
+            definition: None,
             text: text.into(),
         }
     }

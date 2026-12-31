@@ -382,7 +382,7 @@ fn to_primitive_object(cx: &mut Cx<'_>, object: ObjectId, hint: Hint) -> Result<
     let exotic = property::get_known(cx, Value::object(object), key)?;
     if !exotic.is_undefined() && !exotic.is_null() {
         if !is_callable(cx.heap, exotic) {
-            return Err(error::type_error(cx, "not a function"));
+            return Err(error::not_callable(cx, exotic));
         }
         let hint = match hint {
             Hint::Default => names.default,
@@ -609,7 +609,9 @@ fn mixed(cx: &mut Cx<'_>, op: Arith) -> Throw {
     if op == Arith::Shr {
         return shr_bigint(cx);
     }
-    error::type_error(cx, "cannot convert bigint to number")
+    error::worded(cx, "cannot convert bigint to number", |_| {
+        "Cannot mix BigInt and other types, use explicit conversions".into()
+    })
 }
 
 #[cold]
@@ -1086,7 +1088,11 @@ fn class(value: Value) -> Class {
 #[inline(never)]
 pub(crate) fn instance_of(cx: &mut Cx<'_>, x: Value, f: Value) -> Result<bool, Throw> {
     let Some(function) = f.as_object() else {
-        return Err(error::type_error(cx, "invalid 'instanceof' right operand"));
+        return Err(error::worded(
+            cx,
+            "invalid 'instanceof' right operand",
+            |_| "Right-hand side of 'instanceof' is not an object".into(),
+        ));
     };
     // A constructor closure with its cached shape: `prototype` is its third
     // slot and `@@hasInstance` the intrinsic one (below).
@@ -1130,7 +1136,7 @@ pub(crate) fn instance_of(cx: &mut Cx<'_>, x: Value, f: Value) -> Result<bool, T
         });
     if !intrinsic && !handler.is_undefined() && !handler.is_null() {
         if !is_callable(cx.heap, handler) {
-            return Err(error::type_error(cx, "not a function"));
+            return Err(error::not_callable(cx, handler));
         }
         let result = super::call(cx, handler, f, &[x])?;
         return Ok(to_boolean(cx.heap, result));
@@ -1138,7 +1144,11 @@ pub(crate) fn instance_of(cx: &mut Cx<'_>, x: Value, f: Value) -> Result<bool, T
     if !intrinsic {
         // QuickJS's legacy case: no `@@hasInstance` at all.
         if !is_callable(cx.heap, f) {
-            return Err(error::type_error(cx, "invalid 'instanceof' right operand"));
+            return Err(error::worded(
+                cx,
+                "invalid 'instanceof' right operand",
+                |_| "Right-hand side of 'instanceof' is not callable".into(),
+            ));
         }
         return ordinary_instance_of(cx, x, f, function);
     }
@@ -1185,10 +1195,7 @@ fn ordinary_instance_of(
     let names = cx.realm.names;
     let prototype = property::get_known(cx, Value::object(function), Names::key(names.prototype))?;
     let Some(prototype) = prototype.as_object() else {
-        return Err(error::type_error(
-            cx,
-            "operand 'prototype' property is not an object",
-        ));
+        return Err(error::bad_instance_prototype(cx, prototype));
     };
     inherits(cx, f, object, prototype)
 }
@@ -1220,7 +1227,7 @@ fn inherits(
 #[inline(never)]
 pub(crate) fn has_property(cx: &mut Cx<'_>, key: Value, object: Value) -> Result<bool, Throw> {
     let Some(target) = object.as_object() else {
-        return Err(error::type_error(cx, "invalid 'in' operand"));
+        return Err(error::bad_in(cx, key, object));
     };
     let key = to_property_key(cx, key)?;
     property::has(cx, target, key)

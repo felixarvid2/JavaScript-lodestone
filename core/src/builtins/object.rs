@@ -1,6 +1,8 @@
 //! `Object`: the constructor and its static functions, and `Object.prototype`
 //! with the Annex B accessors.
 
+use crate::vm::wording;
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -89,10 +91,10 @@ fn root(cx: &mut Cx<'_>, value: Value) {
 }
 
 /// The argument as an object, or a `TypeError`.
-fn object_arg(cx: &mut Cx<'_>, value: Value, _what: &str) -> Result<ObjectId, Throw> {
+fn object_arg(cx: &mut Cx<'_>, value: Value) -> Result<ObjectId, Throw> {
     match value.as_object() {
         Some(object) => Ok(object),
-        None => Err(error::type_error(cx, "not an object")),
+        None => Err(error::non_object(cx, "Object")),
     }
 }
 
@@ -113,6 +115,14 @@ fn prototype_refused(cx: &mut Cx<'_>, object: ObjectId) -> Throw {
     } else {
         "circular prototype chain"
     };
+    if message == "object is not extensible" {
+        return error::worded(cx, message, |cx| {
+            format!(
+                "{} is not extensible",
+                wording::shown(cx, Value::object(object))
+            )
+        });
+    }
     error::type_error(cx, message)
 }
 
@@ -242,7 +252,9 @@ pub(super) fn proto_getter(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
 pub(super) fn proto_setter(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.this(cx);
     if this.is_undefined() || this.is_null() {
-        return Err(error::type_error(cx, "not an object"));
+        return Err(error::worded(cx, "not an object", |_| {
+            "Object.prototype.__proto__ called on null or undefined".into()
+        }));
     }
     let prototype = site.arg(cx, 0);
     if prototype.as_object().is_none() && !prototype.is_null() {
@@ -261,7 +273,12 @@ fn define_accessor_half(cx: &mut Cx<'_>, site: CallSite, setter: bool) -> Result
     let object = this_object(cx, &site)?;
     let function = site.arg(cx, 1);
     if !ops::is_callable(cx.heap, function) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::worded(cx, "not a function", |cx| {
+            format!(
+                "Object.prototype.{}: Expecting function",
+                wording::native_name(cx)
+            )
+        }));
     }
     let key = site.arg(cx, 0);
     let key = ops::to_property_key(cx, key)?;
@@ -347,7 +364,7 @@ pub(super) fn assign(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 pub(super) fn create(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let prototype = site.arg(cx, 0);
     if prototype.as_object().is_none() && !prototype.is_null() {
-        return Err(error::type_error(cx, "not a prototype"));
+        return Err(error::bad_prototype(cx, "not a prototype", prototype));
     }
     let object = cx
         .heap
@@ -400,7 +417,7 @@ fn define_properties_from(
 /// `Object.defineProperties(O, Properties)`.
 pub(super) fn define_properties(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = site.arg(cx, 0);
-    let target = object_arg(cx, object, "Object.defineProperties")?;
+    let target = object_arg(cx, object)?;
     let properties = site.arg(cx, 1);
     define_properties_from(cx, target, properties)?;
     Ok(object)
@@ -409,7 +426,7 @@ pub(super) fn define_properties(cx: &mut Cx<'_>, site: CallSite) -> Result<Value
 /// `Object.defineProperty(O, P, Attributes)`.
 pub(super) fn define_property(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let object = site.arg(cx, 0);
-    let target = object_arg(cx, object, "Object.defineProperty")?;
+    let target = object_arg(cx, object)?;
     let key = site.arg(cx, 1);
     let key = ops::to_property_key(cx, key)?;
     root(cx, key.to_value());
@@ -611,9 +628,10 @@ pub(super) fn from_entries(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Thr
         let mark = cx.heap.roots().mark();
         root(cx, entry);
         let result = (|| {
-            let Some(entry) = entry.as_object() else {
-                return Err(error::type_error(cx, "not an object"));
+            let Some(pair) = entry.as_object() else {
+                return Err(error::bad_entry(cx, entry));
             };
+            let entry = pair;
             let key = entry_part(cx, entry, 0)?;
             root(cx, key);
             let value = entry_part(cx, entry, 1)?;
@@ -704,7 +722,9 @@ pub(super) fn get_own_property_symbols(cx: &mut Cx<'_>, site: CallSite) -> Resul
 pub(super) fn get_prototype_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let value = site.arg(cx, 0);
     if value.is_undefined() || value.is_null() {
-        return Err(error::type_error(cx, "not an object"));
+        return Err(error::worded(cx, "not an object", |_| {
+            "Cannot convert undefined or null to object".into()
+        }));
     }
     let object = internal::to_object(cx, value)?;
     root(cx, Value::object(object));
@@ -715,11 +735,13 @@ pub(super) fn get_prototype_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value,
 pub(super) fn set_prototype_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let value = site.arg(cx, 0);
     if value.is_undefined() || value.is_null() {
-        return Err(error::type_error(cx, "not an object"));
+        return Err(error::worded(cx, "not an object", |_| {
+            "Object.setPrototypeOf called on null or undefined".into()
+        }));
     }
     let prototype = site.arg(cx, 1);
     if prototype.as_object().is_none() && !prototype.is_null() {
-        return Err(error::type_error(cx, "not an object"));
+        return Err(error::bad_prototype(cx, "not an object", prototype));
     }
     let Some(object) = value.as_object() else {
         return Ok(value);
@@ -773,7 +795,7 @@ pub(crate) fn group(
         return Err(error::not_iterable_nullish(cx, items));
     }
     if !ops::is_callable(cx.heap, callback) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, callback));
     }
     let mut iterator = iter::get_iterator(cx, items)?;
     // The groups in order of their first member; `index` maps a key to its

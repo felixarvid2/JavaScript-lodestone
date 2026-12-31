@@ -6,6 +6,7 @@
 //! a `RegExp` object's payload names its program, a collection marks the
 //! programs of the live objects (and their two atoms), and sweeps the rest.
 
+use crate::vm::wording;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -248,11 +249,10 @@ pub(crate) fn set_program(
         let (source_units, flag_units) = (units(source), units(flags));
         let recent = &mut cx.heap.regexps.recent;
         let program = recent.compile(&source_units, &flag_units).map_err(|err| {
-            error::throw(
-                cx,
-                ErrorKind::Syntax,
-                oxide_regexp::javascript_compile_error_message(&err),
-            )
+            let message = oxide_regexp::javascript_compile_error_message(&err);
+            error::worded_kind(cx, ErrorKind::Syntax, message, |_| {
+                wording::pattern(&source_units, &flag_units, message)
+            })
         })?;
         let keep = [
             Value::object(object),

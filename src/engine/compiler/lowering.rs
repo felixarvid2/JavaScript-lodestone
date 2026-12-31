@@ -1588,6 +1588,7 @@ fn build_unlinked_debug(
 ) -> Result<UnlinkedFunctionDebug, Error> {
     let carrier = source.carrier();
     let mut previous_site = definition;
+    let definition_byte = definition.as_usize();
     let definition = located
         .locate(definition)
         .map_err(|error| Error::internal(error.to_string()))?;
@@ -1628,8 +1629,13 @@ fn build_unlinked_debug(
             {
                 return Err(Error::internal("function source range is invalid"));
             }
-            oxide_core::bytecode::SourceSlice::new(source.shared_raw_bytes(), start, end)
-                .ok_or_else(|| Error::internal("function source range is invalid"))
+            oxide_core::bytecode::SourceSlice::new(
+                source.shared_raw_bytes(),
+                start,
+                end,
+                definition_byte,
+            )
+            .ok_or_else(|| Error::internal("function source range is invalid"))
         })
         .transpose()?;
 

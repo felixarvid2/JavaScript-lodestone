@@ -443,7 +443,7 @@ fn relative_index(cx: &mut Cx<'_>, value: Value, length: u64, default: u64) -> R
 fn callback(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
     let function = site.arg(cx, 0);
     if !ops::is_callable(cx.heap, function) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, function));
     }
     Ok(function)
 }
@@ -528,7 +528,7 @@ pub(super) fn from(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let constructor = site.this(cx);
     let (items, map, this_arg) = (site.arg(cx, 0), site.arg(cx, 1), site.arg(cx, 2));
     if !map.is_undefined() && !ops::is_callable(cx.heap, map) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, map));
     }
     // `Array.from(set)` defines the set's entries on a new array.
     if map.is_undefined()
@@ -2104,7 +2104,7 @@ fn sort_slots(
 fn comparator(cx: &mut Cx<'_>, site: &CallSite) -> Result<Value, Throw> {
     let comparator = site.arg(cx, 0);
     if !comparator.is_undefined() && !ops::is_callable(cx.heap, comparator) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::bad_comparator(cx, comparator));
     }
     Ok(comparator)
 }

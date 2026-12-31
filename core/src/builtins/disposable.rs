@@ -186,7 +186,7 @@ fn callable(cx: &mut Cx<'_>, value: Value) -> Result<Value, Throw> {
     if ops::is_callable(cx.heap, value) {
         Ok(value)
     } else {
-        Err(error::type_error(cx, "not a function"))
+        Err(error::not_callable(cx, value))
     }
 }
 

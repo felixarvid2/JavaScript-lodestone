@@ -4,6 +4,7 @@
 //! and `new` on bytecode functions stay in the loop; a throw unwinds through
 //! the handler tables.
 
+use crate::vm::wording;
 use alloc::rc::Rc;
 use alloc::{
     format,
@@ -676,15 +677,28 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
         }
         Opcode::CheckCtor => {
             if reg(cx, insn.a).is_undefined() {
-                return Err(error::type_error(
+                return Err(error::worded(
                     cx,
                     "class constructors must be invoked with 'new'",
+                    |cx| {
+                        let frame = cx.heap.vm.frames.last();
+                        let class = frame
+                            .and_then(|frame| wording::name_of(cx, frame.function))
+                            .unwrap_or_default();
+                        format!("Class constructor {class} cannot be invoked without 'new'")
+                    },
                 ));
             }
             return Ok(());
         }
         Opcode::ToObject => {
             let value = reg(cx, insn.b);
+            if (value.is_null() || value.is_undefined()) && wording::browser(cx) {
+                return Err(error::worded(cx, "", |cx| {
+                    let pc = super::site_of(cx.site_pc) as usize;
+                    wording::destructured(cx, pc, value)
+                }));
+            }
             let object = super::object::to_object(cx, value)?;
             (insn.a, Value::object(object))
         }
@@ -1061,14 +1075,16 @@ fn call_native(
 #[inline(never)]
 fn construct_this(
     cx: &mut Cx<'_>,
-    object: ObjectId,
+    frame: &Frame,
     function: Value,
     unit: &CodeUnit,
-    at: usize,
     site: Option<usize>,
 ) -> Result<(Value, Value), Throw> {
+    let (object, at) = (frame.function, frame.base as usize);
     if !unit.has(flags::CONSTRUCTOR) {
-        return Err(error::not_a_constructor(cx, function));
+        // The frame would have gone on after the `new`.
+        let pc = (frame.return_pc as usize).saturating_sub(1);
+        return Err(construct_failure(cx, function, pc));
     }
     let new_target = cx.heap.vm.registers[at];
     if unit.has(flags::DERIVED) {
@@ -1160,6 +1176,7 @@ fn call_other(
             super::via::unlist(cx, via);
             result
         }
+        Callee::Native(_) if wording::browser(cx) => Err(construct_failure(cx, function, pc)),
         Callee::Native(_) => Err(error::not_a_constructor(cx, function)),
         Callee::Foreign(_) => call_foreign(cx, function, at, this, argc, construct, new_target, pc),
         _ => {
@@ -1179,7 +1196,7 @@ fn call_other(
                     return Err(construct_failure(cx, function, pc));
                 }
                 let via = super::via::list(cx, pc);
-                let message = super::callee::message(cx, pc);
+                let message = super::callee::message(cx, pc, function);
                 let throw = error::type_error(cx, &message);
                 super::via::unlist(cx, via);
                 return Err(throw);
@@ -1232,6 +1249,15 @@ fn call_foreign(
 fn construct_failure(cx: &mut Cx<'_>, function: Value, pc: usize) -> Throw {
     let frame = *cx.heap.vm.frames.last().expect("a frame");
     let spread = cx.unit(frame.unit).code.get(pc).map(|insn| insn.op) == Some(Opcode::NewSpread);
+    if wording::browser(cx) {
+        return error::worded(cx, "", |cx| {
+            let name = super::callee::named(cx, pc).unwrap_or_else(|| match function.as_object() {
+                Some(_) => "(intermediate value)".into(),
+                None => wording::shown(cx, function),
+            });
+            format!("{name} is not a constructor")
+        });
+    }
     if spread && !ops::is_callable(cx.heap, function) {
         return error::type_error(cx, "not a function");
     }
@@ -1298,7 +1324,7 @@ fn enter_callee<const CONSTRUCT: bool, const TAIL: bool>(
     let at = frame.base as usize;
     let mut new_target = Value::UNDEFINED;
     if CONSTRUCT {
-        match construct_this(cx, frame.function, function, unit, at, site) {
+        match construct_this(cx, frame, function, unit, site) {
             Ok(pair) => (this, new_target) = pair,
             Err(throw) => return Entry::Threw(throw),
         }
@@ -1481,8 +1507,8 @@ fn call_exotic_from_rust(
 
 #[cold]
 #[inline(never)]
-fn not_a_function(cx: &mut Cx<'_>, _function: Value) -> Throw {
-    error::type_error(cx, "not a function")
+fn not_a_function(cx: &mut Cx<'_>, function: Value) -> Throw {
+    error::not_callable(cx, function)
 }
 
 /// Constructs `function` with `argc` arguments from `registers[base + 1]`
@@ -1608,6 +1634,25 @@ fn key_error(cx: &mut Cx<'_>, kind: ErrorKind, insn: Insn, before: &str, after: 
             .collect();
     }
     error::throw_units(cx, kind, &message)
+}
+
+/// An assignment to `key`, which is a `const` or a private name that takes
+/// none.
+#[cold]
+#[inline(never)]
+pub(super) fn constant(cx: &mut Cx<'_>, key: PropertyKey) -> Throw {
+    if !wording::browser(cx) {
+        let message = error::atom_message(cx.heap, "'", key, "' is read-only");
+        return error::throw_units(cx, ErrorKind::Type, &message);
+    }
+    error::worded(cx, "", |cx| {
+        let name = property::key_text(cx.heap, key);
+        if name.starts_with('#') {
+            format!("Private method '{name}' is not writable")
+        } else {
+            "Assignment to constant variable.".into()
+        }
+    })
 }
 
 /// [`key_error`] of a script's declaration prologue: QuickJS checks the
@@ -2146,7 +2191,7 @@ fn set_global(
         }
         if !property.has(PropertyFlags::WRITABLE) {
             cx.heap.ics.count_miss(site, false);
-            return Err(key_error(cx, ErrorKind::Type, insn, "'", "' is read-only"));
+            return Err(constant(cx, key));
         }
         cx.heap.set_slot(lexical, slot, value);
         let entry = global_entry(cx.heap, lexical, slot, property);
@@ -2749,7 +2794,7 @@ fn local_binding_error(cx: &mut Cx<'_>, insn: Insn) -> Throw {
         Opcode::CheckInit | Opcode::CheckCellInit => {
             key_error(cx, ErrorKind::Reference, insn, "", " is not initialized")
         }
-        Opcode::ThrowConstAssign => key_error(cx, ErrorKind::Type, insn, "'", "' is read-only"),
+        Opcode::ThrowConstAssign => constant(cx, insn.key()),
         _ => unreachable!("not a local binding error"),
     }
 }

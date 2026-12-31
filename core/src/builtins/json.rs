@@ -4,6 +4,7 @@
 //! `SerializeJSONProperty` over the internal methods, so proxies, getters and
 //! `toJSON` are observed in spec order.
 
+use crate::vm::wording;
 use alloc::borrow::{Cow, ToOwned};
 use alloc::format;
 use alloc::string::String;
@@ -642,6 +643,18 @@ fn parse_text(
     };
     match parser.document(cx) {
         Ok(parsed) => Ok(parsed),
+        Err(Failure::Syntax(message, at)) if file.is_none() && wording::browser(cx) => {
+            let message = wording::json(units, &message, at).unwrap_or(message);
+            let (line, column) = position(units, at);
+            Err(error::throw_located(
+                cx,
+                ErrorKind::Syntax,
+                &message,
+                "<input>",
+                line,
+                column,
+            ))
+        }
         Err(Failure::Syntax(message, at)) => Err(match file {
             Some(file) => {
                 let (line, column) = position(units, at);
@@ -982,6 +995,17 @@ struct Level {
     mark: crate::RootMark,
 }
 
+impl Level {
+    /// The key of the member being written.
+    fn current(&self) -> Option<PropertyKey> {
+        let at = self.next.checked_sub(1)?;
+        match &self.keys {
+            Some(keys) => keys.get(at as usize).copied(),
+            None => u32::try_from(at).ok().and_then(PropertyKey::index),
+        }
+    }
+}
+
 /// `JSON.stringify(value, replacer, space)`.
 pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let value = site.arg(cx, 0);
@@ -1178,7 +1202,7 @@ impl Serializer {
         mark: crate::RootMark,
     ) -> Result<bool, Throw> {
         let mut levels: Vec<Level> = Vec::new();
-        match self.prepare(cx, holder, key, value)? {
+        match self.prepare(cx, holder, key, value, &levels)? {
             Prepared::Done(serialized) => return Ok(serialized),
             Prepared::Container(object, is_array) => {
                 levels.push(self.open(cx, object, is_array, mark)?);
@@ -1255,7 +1279,7 @@ impl Serializer {
                 Some(value) => value,
                 None => internal::get(cx, object, member, holder)?,
             };
-            match self.prepare(cx, holder, member, value)? {
+            match self.prepare(cx, holder, member, value, &levels)? {
                 Prepared::Done(serialized) => {
                     cx.heap.roots().truncate(child_mark);
                     let level = levels.last_mut().expect("a level");
@@ -1293,6 +1317,7 @@ impl Serializer {
         holder: Value,
         key: PropertyKey,
         mut value: Value,
+        levels: &[Level],
     ) -> Result<Prepared, Throw> {
         cx.heap.roots().push(value);
         if matches!(value.kind(), Kind::Object | Kind::BigInt) {
@@ -1345,7 +1370,22 @@ impl Serializer {
             Kind::Object if !ops::is_callable(cx.heap, value) => {
                 let object = value.as_object().unwrap();
                 if self.stack.contains(object) {
-                    return Err(error::type_error(cx, "circular reference"));
+                    return Err(error::worded(cx, "circular reference", |cx| {
+                        // From where the object is open already.
+                        let first = levels.iter().position(|level| level.object == object);
+                        let levels = &levels[first.unwrap_or(0)..];
+                        let mut under = None;
+                        let path: Vec<_> = levels
+                            .iter()
+                            .map(|level| {
+                                (
+                                    level.object,
+                                    core::mem::replace(&mut under, level.current()),
+                                )
+                            })
+                            .collect();
+                        wording::circular(cx, &path, under)
+                    }));
                 }
                 let is_array = internal::is_array(cx, value)?;
                 Ok(Prepared::Container(object, is_array))

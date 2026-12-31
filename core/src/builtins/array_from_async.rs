@@ -97,7 +97,7 @@ fn finish(cx: &mut Cx<'_>, record: ObjectId, outcome: Result<(), Throw>) -> Resu
 fn start(cx: &mut Cx<'_>, record: ObjectId, site: &CallSite) -> Result<(), Throw> {
     let mapper = get(cx, record, MAPPER);
     if !mapper.is_undefined() && !ops::is_callable(cx.heap, mapper) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, mapper));
     }
     let items = site.arg(cx, 0);
     let constructor = site.this(cx);
@@ -195,7 +195,11 @@ fn fulfilled(cx: &mut Cx<'_>, record: ObjectId, value: Value) -> Result<(), Thro
     match get(cx, record, STATE).as_int32() {
         Some(AWAIT_NEXT) => {
             let Some(result) = value.as_object() else {
-                return Err(error::type_error(cx, "iterator must return an object"));
+                return Err(error::bad_iterator_result(
+                    cx,
+                    "iterator must return an object",
+                    value,
+                ));
             };
             let names = cx.realm.names;
             let done = internal::get_property(cx, result, Names::key(names.done))?;

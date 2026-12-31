@@ -13,7 +13,7 @@ use alloc::{
 use core::fmt::Write;
 
 use super::embedder::ShownFile;
-use super::{Cx, Throw, frame_flags};
+use super::{Cx, Throw, frame_flags, wording};
 use crate::heap::atom::PropertyKey;
 use crate::heap::{Heap, HeapError};
 use crate::runtime::{Intrinsic, Names, Realm};
@@ -697,8 +697,212 @@ pub(crate) fn heap_error(cx: &Cx<'_>, _: HeapError) -> Throw {
 /// `JS_ThrowError2` buffer leaves it ([`buffered_message`]).
 #[inline(never)]
 pub(crate) fn throw(cx: &mut Cx<'_>, kind: ErrorKind, message: &str) -> Throw {
+    if wording::browser(cx)
+        && let Some(message) = wording::translate(cx, kind, message)
+    {
+        return throw_text(cx, kind, &message);
+    }
     let units: Vec<u16> = message.encode_utf16().collect();
-    throw_units(cx, kind, &units)
+    throw_buffered(cx, kind, &units)
+}
+
+/// A new `kind` error with `message` as it is.
+#[cold]
+#[inline(never)]
+fn throw_text(cx: &mut Cx<'_>, kind: ErrorKind, message: &str) -> Throw {
+    let result = cx
+        .heap
+        .alloc_string(message)
+        .and_then(|text| new_error(cx, kind, Value::string(text)));
+    match result {
+        Ok(error) => Throw(error),
+        Err(_) => out_of_memory(cx),
+    }
+}
+
+/// A TypeError with QuickJS's `message`, or on a page with what `browser`
+/// makes of the values it is about.
+#[cold]
+#[inline(never)]
+pub(crate) fn worded(
+    cx: &mut Cx<'_>,
+    message: &str,
+    browser: impl FnOnce(&Cx<'_>) -> String,
+) -> Throw {
+    worded_kind(cx, ErrorKind::Type, message, browser)
+}
+
+/// [`worded`] of another kind of error.
+#[cold]
+#[inline(never)]
+pub(crate) fn worded_kind(
+    cx: &mut Cx<'_>,
+    kind: ErrorKind,
+    message: &str,
+    browser: impl FnOnce(&Cx<'_>) -> String,
+) -> Throw {
+    if wording::browser(cx) {
+        let message = browser(cx);
+        return throw_text(cx, kind, &message);
+    }
+    throw(cx, kind, message)
+}
+
+/// `value`, which a native function was given to call, is not callable.
+#[cold]
+#[inline(never)]
+pub(crate) fn not_callable(cx: &mut Cx<'_>, value: Value) -> Throw {
+    worded(cx, "not a function", |cx| {
+        format!("{} is not a function", wording::typed(cx, value))
+    })
+}
+
+/// `value`, which a native function was given to iterate, has no iterator.
+#[cold]
+#[inline(never)]
+pub(crate) fn not_iterable(cx: &mut Cx<'_>, value: Value) -> Throw {
+    if !wording::browser(cx) && (value.is_null() || value.is_undefined()) {
+        return not_iterable_nullish(cx, value);
+    }
+    worded(cx, "value is not iterable", |cx| {
+        format!(
+            "{} is not iterable (cannot read property Symbol(Symbol.iterator))",
+            wording::typed(cx, value)
+        )
+    })
+}
+
+/// The result of an iterator's `next` is not an object.
+#[cold]
+#[inline(never)]
+pub(crate) fn bad_iterator_result(cx: &mut Cx<'_>, message: &str, value: Value) -> Throw {
+    worded(cx, message, |cx| {
+        format!(
+            "Iterator result {} is not an object",
+            wording::shown(cx, value)
+        )
+    })
+}
+
+/// What `Map`, `WeakMap` or `Object.fromEntries` was given as an entry.
+#[cold]
+#[inline(never)]
+pub(crate) fn bad_entry(cx: &mut Cx<'_>, value: Value) -> Throw {
+    worded(cx, "not an object", |cx| {
+        format!(
+            "Iterator value {} is not an entry object",
+            wording::shown(cx, value)
+        )
+    })
+}
+
+/// A prototype that is neither an object nor `null`.
+#[cold]
+#[inline(never)]
+pub(crate) fn bad_prototype(cx: &mut Cx<'_>, message: &str, value: Value) -> Throw {
+    worded(cx, message, |cx| {
+        format!(
+            "Object prototype may only be an Object or null: {}",
+            wording::shown(cx, value)
+        )
+    })
+}
+
+/// A comparator for `sort` that is neither a function nor `undefined`.
+#[cold]
+#[inline(never)]
+pub(crate) fn bad_comparator(cx: &mut Cx<'_>, value: Value) -> Throw {
+    worded(cx, "not a function", |cx| {
+        format!(
+            "The comparison function must be either a function or undefined: {}",
+            wording::shown(cx, value)
+        )
+    })
+}
+
+/// `call` or `apply` of a value that is not a function.
+#[cold]
+#[inline(never)]
+pub(crate) fn bad_apply(cx: &mut Cx<'_>, value: Value) -> Throw {
+    worded(cx, "not a function", |cx| {
+        let kind = wording::typed(cx, value);
+        let kind = kind.split(' ').next().unwrap_or_default();
+        let article = if kind.starts_with(['o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!(
+            "Function.prototype.{} was called on {}, which is {article} {kind} and not a function",
+            wording::native_name(cx),
+            wording::shown(cx, value)
+        )
+    })
+}
+
+/// `key in value` of a value that is not an object.
+#[cold]
+#[inline(never)]
+pub(crate) fn bad_in(cx: &mut Cx<'_>, key: Value, value: Value) -> Throw {
+    worded(cx, "invalid 'in' operand", |cx| {
+        format!(
+            "Cannot use 'in' operator to search for '{}' in {}",
+            wording::shown(cx, key),
+            wording::shown(cx, value)
+        )
+    })
+}
+
+/// `instanceof` a function whose `prototype` is not an object.
+#[cold]
+#[inline(never)]
+pub(crate) fn bad_instance_prototype(cx: &mut Cx<'_>, value: Value) -> Throw {
+    worded(cx, "operand 'prototype' property is not an object", |cx| {
+        format!(
+            "Function has non-object prototype '{}' in instanceof check",
+            wording::shown(cx, value)
+        )
+    })
+}
+
+/// A property that cannot be written, on `receiver`.
+#[cold]
+#[inline(never)]
+pub(crate) fn read_only(cx: &mut Cx<'_>, key: PropertyKey, receiver: Value) -> Throw {
+    if !wording::browser(cx) {
+        let message = atom_message(cx.heap, "'", key, "' is read-only");
+        return throw_units(cx, ErrorKind::Type, &message);
+    }
+    worded(cx, "", |cx| {
+        let kind = wording::typed(cx, receiver);
+        format!(
+            "Cannot assign to read only property '{}' of {} '{}'",
+            super::property::key_text(cx.heap, key),
+            kind.split(' ').next().unwrap_or_default(),
+            wording::shown(cx, receiver)
+        )
+    })
+}
+
+/// A property that cannot be added, as its object takes no more.
+#[cold]
+#[inline(never)]
+pub(crate) fn not_extensible(cx: &mut Cx<'_>, key: PropertyKey, doing: &str) -> Throw {
+    worded(cx, "object is not extensible", |cx| {
+        format!(
+            "Cannot {doing} property {}, object is not extensible",
+            super::property::key_text(cx.heap, key)
+        )
+    })
+}
+
+/// A native of `owner` got something else than an object to work on.
+#[cold]
+#[inline(never)]
+pub(crate) fn non_object(cx: &mut Cx<'_>, owner: &str) -> Throw {
+    worded(cx, "not an object", |cx| {
+        format!("{owner}.{} called on non-object", wording::native_name(cx))
+    })
 }
 
 /// QuickJS's `JS_ThrowError2` message: the formatted text through a
@@ -742,6 +946,15 @@ pub(crate) fn buffered_message(units: &[u16]) -> Vec<u16> {
 /// surrogate keeps it).
 #[inline(never)]
 pub(crate) fn throw_units(cx: &mut Cx<'_>, kind: ErrorKind, units: &[u16]) -> Throw {
+    if wording::browser(cx)
+        && let Some(message) = wording::translate(cx, kind, &String::from_utf16_lossy(units))
+    {
+        return throw_text(cx, kind, &message);
+    }
+    throw_buffered(cx, kind, units)
+}
+
+fn throw_buffered(cx: &mut Cx<'_>, kind: ErrorKind, units: &[u16]) -> Throw {
     let units = buffered_message(units);
     let result = cx
         .heap
@@ -759,6 +972,10 @@ pub(crate) fn throw_units(cx: &mut Cx<'_>, kind: ErrorKind, units: &[u16]) -> Th
 #[cold]
 #[inline(never)]
 pub(crate) fn throw_prologue(cx: &mut Cx<'_>, kind: ErrorKind, message: &str) -> Throw {
+    let translated = wording::browser(cx)
+        .then(|| wording::translate(cx, kind, message))
+        .flatten();
+    let message = translated.as_deref().unwrap_or(message);
     let result = cx
         .heap
         .alloc_string(message)
@@ -805,6 +1022,10 @@ fn located(
     location: Location<'_>,
     frames: bool,
 ) -> Throw {
+    let translated = wording::browser(cx)
+        .then(|| wording::translate(cx, kind, message))
+        .flatten();
+    let message = translated.as_deref().unwrap_or(message);
     let result = cx.heap.alloc_string(message).and_then(|text| {
         let omit = if frames { 0 } else { usize::MAX };
         new_error_at(cx, kind, Value::string(text), Some(location), omit)
@@ -948,6 +1169,11 @@ pub(crate) fn catchable(cx: &Cx<'_>) -> bool {
 #[cold]
 #[inline(never)]
 pub(crate) fn not_a_constructor(cx: &mut Cx<'_>, value: Value) -> Throw {
+    if wording::browser(cx) {
+        return worded(cx, "", |cx| {
+            format!("{} is not a constructor", wording::shown(cx, value))
+        });
+    }
     match function_name_units(cx, value) {
         Some(mut name) => {
             name.extend(" is not a constructor".encode_utf16());
@@ -1008,12 +1234,24 @@ pub(crate) fn atom_message(
     units
 }
 
+/// `new` of a native that only is a function, as it says itself.
+#[cold]
+#[inline(never)]
+pub(crate) fn native_not_a_constructor(cx: &mut Cx<'_>, value: Value) -> Throw {
+    if wording::browser(cx) {
+        return worded(cx, "", |cx| {
+            format!("{} is not a constructor", wording::native_name(cx))
+        });
+    }
+    not_a_constructor(cx, value)
+}
+
 /// QuickJS's `JS_CallConstructor` failure on `value`: a non-object is
 /// `not a function`, an object [`not_a_constructor`].
 #[cold]
 #[inline(never)]
 pub(crate) fn construct_error(cx: &mut Cx<'_>, value: Value) -> Throw {
-    if value.as_object().is_none() {
+    if value.as_object().is_none() && !wording::browser(cx) {
         return type_error(cx, "not a function");
     }
     not_a_constructor(cx, value)
@@ -1061,8 +1299,14 @@ fn function_name_units(cx: &Cx<'_>, value: Value) -> Option<Vec<u16>> {
 /// `"{class} object expected"`, QuickJS's `JS_ThrowTypeErrorInvalidClass`.
 #[cold]
 #[inline(never)]
-pub(crate) fn object_expected(cx: &mut Cx<'_>, class: &str) -> Throw {
-    type_error(cx, &format!("{class} object expected"))
+pub(crate) fn object_expected(cx: &mut Cx<'_>, class: &str, receiver: Value) -> Throw {
+    worded(cx, &format!("{class} object expected"), |cx| {
+        format!(
+            "Method {class}.prototype.{} called on incompatible receiver {}",
+            wording::native_name(cx),
+            wording::shown(cx, receiver)
+        )
+    })
 }
 
 /// InternalError `string too long`, QuickJS's string-building overflow.
@@ -1080,6 +1324,9 @@ pub(crate) fn string_too_long(cx: &mut Cx<'_>) -> Throw {
 #[cold]
 #[inline(never)]
 pub(crate) fn not_iterable_nullish(cx: &mut Cx<'_>, value: Value) -> Throw {
+    if wording::browser(cx) {
+        return not_iterable(cx, value);
+    }
     let base = if value.is_null() { "null" } else { "undefined" };
     type_error(
         cx,

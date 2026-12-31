@@ -246,7 +246,7 @@ fn this_collection(
     let this = site.this(cx);
     match this.as_object() {
         Some(object) if cx.heap.internal_tag(object) == tag => Ok(object),
-        _ => Err(error::type_error(cx, &format!("{name} object expected"))),
+        _ => Err(error::object_expected(cx, name, this)),
     }
 }
 
@@ -341,7 +341,7 @@ fn construct_collection(
         let result = (|| {
             if pairs {
                 let Some(entry) = item.as_object() else {
-                    return Err(error::type_error(cx, "not an object"));
+                    return Err(error::bad_entry(cx, item));
                 };
                 let key = super::object::entry_part(cx, entry, 0)?;
                 root(cx, key);
@@ -492,7 +492,7 @@ fn get_or_insert_computed(
 ) -> Result<Value, Throw> {
     let (key, callback) = (site.arg(cx, 0), site.arg(cx, 1));
     if !ops::is_callable(cx.heap, callback) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, callback));
     }
     if weak {
         weak_key(cx, key, false)?;
@@ -519,7 +519,7 @@ fn get_or_insert_computed(
 fn for_each(cx: &mut Cx<'_>, site: &CallSite, object: ObjectId, set: bool) -> Result<Value, Throw> {
     let (callback, this_arg) = (site.arg(cx, 0), site.arg(cx, 1));
     if !ops::is_callable(cx.heap, callback) {
-        return Err(error::type_error(cx, "not a function"));
+        return Err(error::not_callable(cx, callback));
     }
     let cursor = cx
         .heap
@@ -598,7 +598,7 @@ fn iterator_next(cx: &mut Cx<'_>, site: &CallSite, tag: InternalTag) -> Result<V
             } else {
                 "Set Iterator"
             };
-            return Err(error::object_expected(cx, class));
+            return Err(error::object_expected(cx, class, this));
         }
     };
     step_collection(cx, iterator, tag)?.into_result(cx)
@@ -1076,7 +1076,9 @@ pub(super) fn weak_ref_constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<Va
     }
     let target = site.arg(cx, 0);
     if !can_be_held_weakly(cx, target) {
-        return Err(error::type_error(cx, "invalid target"));
+        return Err(error::worded(cx, "invalid target", |_| {
+            "WeakRef: invalid target".into()
+        }));
     }
     let prototype =
         internal::prototype_from_constructor(cx, site.new_target, Intrinsic::WeakRefPrototype)?;
@@ -1146,7 +1148,9 @@ pub(super) fn finalization_registry_register(
     )?;
     let (target, held, token) = (site.arg(cx, 0), site.arg(cx, 1), site.arg(cx, 2));
     if !can_be_held_weakly(cx, target) {
-        return Err(error::type_error(cx, "invalid target"));
+        return Err(error::worded(cx, "invalid target", |_| {
+            "FinalizationRegistry.prototype.register: invalid target".into()
+        }));
     }
     if ops::same_value_zero_heap(cx.heap, target, held) {
         return Err(error::type_error(cx, "held value cannot be the target"));

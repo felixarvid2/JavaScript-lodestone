@@ -382,7 +382,11 @@ fn strict_end(
 fn step_done(cx: &mut Cx<'_>, iterator: Value, next: Value) -> Result<bool, Throw> {
     let result = crate::vm::call(cx, next, iterator, &[])?;
     let Some(result) = result.as_object() else {
-        return Err(error::type_error(cx, "iterator must return an object"));
+        return Err(error::bad_iterator_result(
+            cx,
+            "iterator must return an object",
+            result,
+        ));
     };
     root(cx, Value::object(result));
     let done = internal::get_property(cx, result, Names::key(cx.realm.names.done))?;

@@ -6,32 +6,52 @@
 
 use alloc::{format, string::String};
 
-use super::{Cx, property::key_text};
-use crate::bytecode::{Format, Insn, Opcode};
+use super::{Cx, property::key_text, wording};
+use crate::{
+    Value,
+    bytecode::{Format, Insn, Opcode},
+};
 
 /// The longest chain `a.b.c` that is spelled out.
 const MAX_LINKS: usize = 4;
 
 /// The message for the call at `pc` of the running function: with the name of
 /// the callee when it is a variable of the global scope or a property, else
-/// `not a function`.
+/// `not a function`. On a page the name is how the source calls it, where
+/// its text is known.
 #[cold]
 #[inline(never)]
-pub(super) fn message(cx: &Cx<'_>, pc: usize) -> String {
-    let name = (cx.heap.vm.frames.last()).and_then(|frame| {
+pub(super) fn message(cx: &Cx<'_>, pc: usize, function: Value) -> String {
+    match named(cx, pc) {
+        Some(name) => format!("{name} is not a function"),
+        None if wording::browser(cx) => {
+            format!("{} is not a function", wording::typed(cx, function))
+        }
+        None => "not a function".into(),
+    }
+}
+
+/// What the script calls the callee of the call or construction at `pc`.
+pub(super) fn named(cx: &Cx<'_>, pc: usize) -> Option<String> {
+    if wording::browser(cx)
+        && let Some(name) = wording::called(cx, pc)
+    {
+        return Some(name);
+    }
+    (cx.heap.vm.frames.last()).and_then(|frame| {
         let code = &cx.unit(frame.unit).code;
         let call = code.get(pc)?;
         let callee = match call.op {
-            Opcode::Call | Opcode::TailCall | Opcode::CallSpread => call.b,
+            Opcode::Call
+            | Opcode::TailCall
+            | Opcode::CallSpread
+            | Opcode::New
+            | Opcode::NewSpread => call.b,
             Opcode::CallMethod | Opcode::TailCallMethod => call.b.checked_add(1)?,
             _ => return None,
         };
         name(cx, code, callee, pc, MAX_LINKS)
-    });
-    match name {
-        Some(name) => format!("{name} is not a function"),
-        None => "not a function".into(),
-    }
+    })
 }
 
 /// The name of what `register` holds before the instruction at `before`.

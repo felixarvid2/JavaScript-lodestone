@@ -432,8 +432,12 @@ pub(crate) fn append_spread(
             return Ok(());
         }
         let key = crate::runtime::WellKnown::key(cx.realm.symbols.iterator);
+        let browser = super::wording::browser(cx);
+        if browser && (source.is_null() || source.is_undefined()) {
+            return Err(super::iter::not_iterable(cx, source));
+        }
         let Some(method) = super::object::get_method(cx, source, key)? else {
-            return Err(error::type_error(cx, "value is not iterable"));
+            return Err(super::iter::not_iterable(cx, source));
         };
         cx.heap.roots().push(method);
         let array_values = method == Value::object(cx.realm.intrinsic(Intrinsic::ArrayValues));

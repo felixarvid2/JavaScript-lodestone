@@ -1,6 +1,8 @@
 //! `Symbol`: the constructor (callable, not constructible), the registry
 //! (`for`, `keyFor`), the well-known symbols, and `Symbol.prototype`.
 
+use crate::vm::wording;
+use alloc::format;
 use alloc::vec::Vec;
 
 use super::{
@@ -70,7 +72,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
 /// `Symbol(description)`; `new Symbol` throws.
 pub(super) fn constructor(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if site.construct {
-        return Err(error::not_a_constructor(cx, site.new_target));
+        return Err(error::native_not_a_constructor(cx, site.new_target));
     }
     let description = site.arg(cx, 0);
     let description = if description.is_undefined() {
@@ -107,8 +109,11 @@ pub(super) fn for_(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 /// `Symbol.keyFor(symbol)`.
 pub(super) fn key_for(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let Some(symbol) = site.arg(cx, 0).as_symbol() else {
-        return Err(error::type_error(cx, "not a symbol"));
+    let value = site.arg(cx, 0);
+    let Some(symbol) = value.as_symbol() else {
+        return Err(error::worded(cx, "not a symbol", |cx| {
+            format!("{} is not a symbol", wording::shown(cx, value))
+        }));
     };
     let registered = cx.host.symbol_registry.values().any(|&id| id == symbol);
     if !registered {
@@ -131,7 +136,12 @@ fn this_symbol(cx: &mut Cx<'_>, site: &CallSite) -> Result<SymbolId, Throw> {
     {
         return Ok(cx.heap.internal_slot(object, 0).as_symbol().unwrap());
     }
-    Err(error::type_error(cx, "not a symbol"))
+    Err(error::worded(cx, "not a symbol", |cx| {
+        format!(
+            "Symbol.prototype.{} requires that 'this' be a Symbol",
+            wording::native_name(cx)
+        )
+    }))
 }
 
 /// `SymbolDescriptiveString`: `Symbol(description)`.

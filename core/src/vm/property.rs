@@ -9,6 +9,7 @@
 //! slow paths call them through the re-entrant [`call`](super::call). No
 //! accessor is cached.
 
+use crate::vm::wording;
 use alloc::{
     format,
     string::{String, ToString},
@@ -227,9 +228,15 @@ pub(crate) fn get_computed(cx: &mut Cx<'_>, receiver: Value, key: Value) -> Resu
         } else {
             "undefined"
         };
-        return Err(error::type_error(
+        return Err(error::worded(
             cx,
             &format!("cannot read property of {base}"),
+            |cx| {
+                format!(
+                    "Cannot read properties of {base} (reading '{}')",
+                    wording::shown(cx, key)
+                )
+            },
         ));
     }
     if let (Some(string), Some(index)) = (receiver.as_string(), key.as_int32())
@@ -745,7 +752,7 @@ fn write_missed(
     };
     if let Some(Rare::Accessor(_, setter)) = cx.heap.rare_entry(object, key) {
         cx.heap.ics.count_poly_hit(IcKind::Set);
-        return call_setter(cx, setter, receiver, value, strict);
+        return call_setter(cx, setter, receiver, key, value, strict);
     }
     let heap = &*cx.heap;
     let header = *heap.header(object);
@@ -763,7 +770,7 @@ fn write_missed(
         let filled = cx.heap.record_rare(object, key, Some(found), None);
         cx.heap.ics.count_miss(site, filled);
         let setter = cx.heap.get_slot(found.0, found.1 + 1);
-        return call_setter(cx, setter, receiver, value, strict);
+        return call_setter(cx, setter, receiver, key, value, strict);
     }
     set_on(cx, object, key, value, strict)?;
     let heap = &mut *cx.heap;
@@ -908,10 +915,13 @@ pub(crate) fn set(
                         KeyKind::Symbol(_) => false,
                     };
                     if own {
-                        if strict && matches!(key.kind(), KeyKind::Index(_)) {
+                        if strict
+                            && matches!(key.kind(), KeyKind::Index(_))
+                            && !wording::browser(cx)
+                        {
                             return Err(error::type_error(cx, "not an object"));
                         }
-                        return read_only(cx, key, strict);
+                        return read_only(cx, key, receiver, strict);
                     }
                     cx.realm.intrinsic(Intrinsic::StringPrototype)
                 }
@@ -923,7 +933,7 @@ pub(crate) fn set(
             };
             match lookup(cx.heap, &cx.realm.names, prototype, key) {
                 Lookup::Hit(Found::Accessor(_, setter)) => {
-                    return call_setter(cx, setter, receiver, value, strict);
+                    return call_setter(cx, setter, receiver, key, value, strict);
                 }
                 Lookup::Exotic(holder) => {
                     let done = super::object::set(cx, holder, key, value, receiver)?;
@@ -934,7 +944,7 @@ pub(crate) fn set(
                 _ => {}
             }
             if strict {
-                return Err(primitive_set_error(cx, prototype, key));
+                return Err(primitive_set_error(cx, receiver, prototype, key));
             }
             Ok(())
         }
@@ -964,7 +974,7 @@ pub(crate) fn set_on(
                     heap.cell_set(cell, value);
                     return Ok(());
                 }
-                return read_only(cx, key, strict);
+                return read_only(cx, key, Value::object(object), strict);
             }
             if !heap.get_element(object, index).is_empty() {
                 // An existing element is writable data.
@@ -993,7 +1003,7 @@ pub(crate) fn set_on(
                 // `OrdinarySet` fails on a read-only `length` before any
                 // conversion; a writable one goes through `ArraySetLength`.
                 if header.has(flags::LENGTH_READONLY) {
-                    return read_only(cx, key, strict);
+                    return read_only(cx, key, Value::object(object), strict);
                 }
                 if let Some(length) = value.as_int32().and_then(|n| u32::try_from(n).ok())
                     && !header.has(flags::SPARSE)
@@ -1006,7 +1016,7 @@ pub(crate) fn set_on(
                     ..Default::default()
                 };
                 if !super::object::array_set_length(cx, object, &descriptor)? {
-                    return read_only(cx, key, strict);
+                    return read_only(cx, key, Value::object(object), strict);
                 }
                 return Ok(());
             }
@@ -1019,13 +1029,13 @@ pub(crate) fn set_on(
         }
         if property.has(PropertyFlags::ACCESSOR) {
             let setter = heap.get_slot(object, slot + 1);
-            return call_setter(cx, setter, Value::object(object), value, strict);
+            return call_setter(cx, setter, Value::object(object), key, value, strict);
         }
         if property.has(PropertyFlags::WRITABLE) {
             heap.set_slot(object, slot, value);
             return Ok(());
         }
-        return read_only(cx, key, strict);
+        return read_only(cx, key, Value::object(object), strict);
     }
     // An inherited setter runs; an inherited read-only property blocks the
     // write; an exotic prototype decides itself.
@@ -1051,14 +1061,14 @@ pub(crate) fn set_on(
             _ => match heap.lookup_own(prototype, key) {
                 Some((slot, property)) if property.has(PropertyFlags::ACCESSOR) => {
                     let setter = heap.get_slot(prototype, slot + 1);
-                    return call_setter(cx, setter, Value::object(object), value, strict);
+                    return call_setter(cx, setter, Value::object(object), key, value, strict);
                 }
                 found => found.map(|(_, property)| property),
             },
         };
         if let Some(property) = inherited {
             if !property.has(PropertyFlags::WRITABLE) {
-                return read_only(cx, key, strict);
+                return read_only(cx, key, Value::object(object), strict);
             }
             break;
         }
@@ -1158,10 +1168,9 @@ pub(crate) fn set_failed(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) ->
         && let Some(first) = first
         && !cx.heap.header(first).has(flags::EXTENSIBLE)
     {
-        return error::type_error(cx, "object is not extensible");
+        return error::not_extensible(cx, key, "add");
     }
-    let message = error::atom_message(cx.heap, "'", key, "' is read-only");
-    error::throw_units(cx, error::ErrorKind::Type, &message)
+    error::read_only(cx, key, Value::object(object))
 }
 
 /// A strict write of a property a primitive's prototype chain (from
@@ -1169,7 +1178,12 @@ pub(crate) fn set_failed(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) ->
 /// object`, or `'{key}' is read-only` for an inherited read-only property.
 #[cold]
 #[inline(never)]
-fn primitive_set_error(cx: &mut Cx<'_>, prototype: ObjectId, key: PropertyKey) -> Throw {
+fn primitive_set_error(
+    cx: &mut Cx<'_>,
+    receiver: Value,
+    prototype: ObjectId,
+    key: PropertyKey,
+) -> Throw {
     let mut current = Some(prototype);
     while let Some(holder) = current {
         if cx.heap.object_kind(holder).is_exotic() {
@@ -1177,14 +1191,21 @@ fn primitive_set_error(cx: &mut Cx<'_>, prototype: ObjectId, key: PropertyKey) -
         }
         if let Some((_, property)) = cx.heap.lookup_own(holder, key) {
             if !property.has(PropertyFlags::ACCESSOR) && !property.has(PropertyFlags::WRITABLE) {
-                let message = error::atom_message(cx.heap, "'", key, "' is read-only");
-                return error::throw_units(cx, error::ErrorKind::Type, &message);
+                return error::read_only(cx, key, receiver);
             }
             break;
         }
         current = cx.heap.prototype_of(holder);
     }
-    error::type_error(cx, "not an object")
+    error::worded(cx, "not an object", |cx| {
+        let kind = wording::typed(cx, receiver);
+        format!(
+            "Cannot create property '{}' on {} '{}'",
+            key_text(cx.heap, key),
+            kind.split(' ').next().unwrap_or_default(),
+            wording::shown(cx, receiver)
+        )
+    })
 }
 
 /// Calls a setter with `receiver` as `this`; an absent setter is a
@@ -1194,22 +1215,33 @@ fn call_setter(
     cx: &mut Cx<'_>,
     setter: Value,
     receiver: Value,
+    key: PropertyKey,
     value: Value,
     strict: bool,
 ) -> Result<(), Throw> {
     if setter.is_undefined() {
         if strict {
-            return Err(error::type_error(cx, "no setter for property"));
+            return Err(error::worded(cx, "no setter for property", |cx| {
+                format!(
+                    "Cannot set property {} of {} which has only a getter",
+                    key_text(cx.heap, key),
+                    wording::shown(cx, receiver)
+                )
+            }));
         }
         return Ok(());
     }
     super::call(cx, setter, receiver, &[value]).map(|_| ())
 }
 
-fn read_only(cx: &mut Cx<'_>, key: PropertyKey, strict: bool) -> Result<(), Throw> {
+fn read_only(
+    cx: &mut Cx<'_>,
+    key: PropertyKey,
+    receiver: Value,
+    strict: bool,
+) -> Result<(), Throw> {
     if strict {
-        let message = error::atom_message(cx.heap, "'", key, "' is read-only");
-        Err(error::throw_units(cx, error::ErrorKind::Type, &message))
+        Err(error::read_only(cx, key, receiver))
     } else {
         Ok(())
     }
@@ -1229,7 +1261,7 @@ fn add(
     }
     if !heap.header(object).has(flags::EXTENSIBLE) {
         if strict {
-            return Err(error::type_error(cx, "object is not extensible"));
+            return Err(error::not_extensible(cx, key, "add"));
         }
         return Ok(());
     }
@@ -1361,7 +1393,7 @@ pub(crate) fn delete(
                 KeyKind::Index(index) => (index as usize) < length,
                 KeyKind::Symbol(_) => false,
             };
-            return non_configurable(cx, key, own, strict);
+            return non_configurable(cx, receiver, key, own, strict);
         }
         _ => return Ok(true),
     };
@@ -1370,7 +1402,7 @@ pub(crate) fn delete(
         let mark = cx.heap.roots().mark();
         super::object::root_keys(cx, &[key]);
         let result = super::object::delete(cx, object, key)
-            .and_then(|done| non_configurable(cx, key, !done, strict).map(|_| done));
+            .and_then(|done| non_configurable(cx, receiver, key, !done, strict).map(|_| done));
         cx.heap.roots().truncate(mark);
         return result;
     }
@@ -1379,7 +1411,7 @@ pub(crate) fn delete(
         KeyKind::Index(index) => {
             if super::arguments::mapped_cell(heap, object, index).is_some() {
                 let done = super::object::ordinary_delete(cx, object, key)?;
-                return non_configurable(cx, key, !done, strict).map(|_| done);
+                return non_configurable(cx, receiver, key, !done, strict).map(|_| done);
             }
             if !heap.get_element(object, index).is_empty() {
                 heap.set_element(object, index, Value::EMPTY)
@@ -1389,7 +1421,7 @@ pub(crate) fn delete(
         }
         KeyKind::String(id) if id == cx.realm.names.length => {
             if heap.object_kind(object) == ObjectKind::Array {
-                return non_configurable(cx, key, true, strict);
+                return non_configurable(cx, receiver, key, true, strict);
             }
         }
         _ => {}
@@ -1397,7 +1429,7 @@ pub(crate) fn delete(
     match heap.lookup_own(object, key) {
         None => Ok(true),
         Some((_, property)) if !property.has(PropertyFlags::CONFIGURABLE) => {
-            non_configurable(cx, key, true, strict)
+            non_configurable(cx, receiver, key, true, strict)
         }
         Some(_) => {
             super::object::materialize(cx, object)?;
@@ -1411,7 +1443,8 @@ pub(crate) fn delete(
 
 fn non_configurable(
     cx: &mut Cx<'_>,
-    _key: PropertyKey,
+    receiver: Value,
+    key: PropertyKey,
     present: bool,
     strict: bool,
 ) -> Result<bool, Throw> {
@@ -1419,9 +1452,21 @@ fn non_configurable(
         return Ok(true);
     }
     if strict {
-        return Err(error::type_error(cx, "could not delete property"));
+        return Err(cannot_delete(cx, receiver, key));
     }
     Ok(false)
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn cannot_delete(cx: &mut Cx<'_>, receiver: Value, key: PropertyKey) -> Throw {
+    error::worded(cx, "could not delete property", |cx| {
+        format!(
+            "Cannot delete property '{}' of {}",
+            key_text(cx.heap, key),
+            wording::shown(cx, receiver)
+        )
+    })
 }
 
 /// `key in object`, along the prototype chain.

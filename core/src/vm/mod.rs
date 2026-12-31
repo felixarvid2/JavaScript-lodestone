@@ -24,6 +24,7 @@ mod interp;
 pub(crate) mod iter;
 pub(crate) mod jobs;
 pub mod module;
+mod naming;
 pub mod native;
 pub(crate) mod number;
 pub(crate) mod object;
@@ -35,6 +36,7 @@ pub(crate) mod suspend;
 pub(crate) mod typed;
 pub(crate) mod via;
 pub mod waiter;
+pub(crate) mod wording;
 // Public for the root crate's differential test.
 #[doc(hidden)]
 pub mod radix;
