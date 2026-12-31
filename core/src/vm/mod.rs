@@ -194,6 +194,9 @@ pub struct VmStack {
     /// forwarded to: QuickJS throws `proxy: cannot set property` or `proxy:
     /// defineProperty exception` only for the former.
     pub(crate) proxy_refused: bool,
+    /// The getter and the receiver a `GetField` found last, from its miss path to the entry of
+    /// the getter's frame (`interp::enter_getter`): nothing allocates between the two.
+    pub(crate) getter: (Value, Value),
     /// The bookkeeping of rewritten `call`s and `apply`s, boxed to keep the
     /// loop's hot fields where they were.
     pub(crate) via: Box<via::ViaCalls>,
@@ -230,6 +233,7 @@ impl Default for VmStack {
             unpositioned: None,
             active: Vec::new(),
             proxy_refused: false,
+            getter: (Value::UNDEFINED, Value::UNDEFINED),
             poll: INTERRUPT_INTERVAL,
             interrupted: false,
         }

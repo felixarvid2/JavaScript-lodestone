@@ -71,6 +71,122 @@ fn callee(heap: &Heap, value: Value) -> Callee {
     }
 }
 
+/// The value of `getter` for `receiver` as a `GetField` reads it, or a throw of [`Value::EMPTY`]
+/// when the loop is to run it on a frame of its own ([`enter_getter`]), as it does a call: that
+/// takes no second loop, and [`unwind_catchable`] sees it where the loop looks for throws anyway. A
+/// getter that a plan completes, a native, bound or proxy one and one of another realm run here.
+pub(super) fn getter_value(
+    cx: &mut Cx<'_>,
+    getter: Value,
+    receiver: Value,
+) -> Result<Value, Throw> {
+    let bytecode = match callee(cx.heap, getter) {
+        Callee::Bytecode(_, bytecode) => bytecode,
+        Callee::Native(native) => return native_getter(cx, native, getter, receiver),
+        _ if getter.is_undefined() => return Ok(getter),
+        _ => return super::call(cx, getter, receiver, &[]),
+    };
+    let id = cx.heap.bytecode_unit(bytecode);
+    if !id.is_dynamic() {
+        let (unit, plan) = cx.static_code.call_entry(id);
+        if !matches!(plan, crate::bytecode::call_plan::CallPlan::None) {
+            let base = cx.heap.vm.top as usize;
+            let value = call_plan::value(cx, unit, plan, base, 0, receiver, bytecode);
+            if !value.is_empty() {
+                return Ok(value);
+            }
+        }
+    }
+    cx.heap.vm.getter = (getter, receiver);
+    Err(Throw(Value::EMPTY))
+}
+
+/// [`super::call`] of a native getter: with no arguments and its kind known, there is less to
+/// pass on. Most properties of an embedder's objects are one.
+#[inline]
+fn native_getter(
+    cx: &mut Cx<'_>,
+    native: Native,
+    function: Value,
+    receiver: Value,
+) -> Result<Value, Throw> {
+    let base = cx.heap.vm.top;
+    let at = base as usize;
+    if !cx.heap.vm.reserve(at + 1) || !cx.heap.vm.enter_native() {
+        return Err(error::stack_overflow(cx));
+    }
+    let vm = &mut cx.heap.vm;
+    vm.registers[at] = receiver;
+    vm.top = base + 1;
+    let framed = !native.frameless();
+    if framed {
+        vm.natives.push(super::NativeSite {
+            depth: vm.frames.len() as u32,
+            pc: super::site_of(cx.site_pc),
+            callee: function,
+        });
+    }
+    let result = native::call(
+        cx,
+        native,
+        CallSite {
+            this: at,
+            args: at + 1,
+            argc: 0,
+            construct: false,
+            function,
+            new_target: Value::UNDEFINED,
+        },
+    );
+    if framed {
+        cx.heap.vm.natives.pop();
+    }
+    cx.heap.vm.leave_native();
+    cx.heap.vm.top = base;
+    result
+}
+
+/// Enters the getter [`getter_value`] left for the `GetField a` before `pc`: its frame starts
+/// above the running one's registers and returns to `a`.
+#[inline]
+fn enter_getter(cx: &mut Cx<'_>, a: u8, pc: usize) -> Result<Resume, Throw> {
+    let (getter, receiver) = cx.heap.vm.getter;
+    let Callee::Bytecode(function, bytecode) = callee(cx.heap, getter) else {
+        unreachable!("a bytecode getter");
+    };
+    let caller = cx.heap.vm.frames.last().expect("a frame").base;
+    let dst = caller + u32::from(a);
+    let base = cx.heap.vm.top;
+    if !cx.heap.vm.reserve(base as usize + 1) {
+        return Err(error::stack_overflow(cx));
+    }
+    let id = cx.heap.bytecode_unit(bytecode);
+    let unit = cx.unit(id);
+    let frame = Frame {
+        unit: id,
+        function,
+        bytecode,
+        base,
+        return_pc: pc as u32,
+        return_dst: dst,
+        argc: 0,
+        flags: 0,
+    };
+    match enter_frame(cx, &unit, &frame, receiver) {
+        // The loop writes the receiver once more as it takes the frame up.
+        Ok(()) => Ok(Resume {
+            pc: 0,
+            dst: base,
+            value: cx.heap.vm.registers[base as usize],
+        }),
+        Err(throw) => entry_failed(cx, &unit, throw, false).map(|value| Resume {
+            pc: pc as u32,
+            dst,
+            value,
+        }),
+    }
+}
+
 /// Pushes a frame for a bytecode function whose window starts at `base`, where
 /// `this` and `frame.argc` arguments already are. Clears the rest of the window
 /// (missing parameters, locals, temporaries) and coerces a sloppy function's
@@ -3790,12 +3906,33 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
     }
 }
 
+/// Enters the getter that the instruction before `next` left; one that cannot be entered unwinds.
+#[inline(never)]
+fn getter_or_unwind(cx: &mut Cx<'_>, next: usize) -> Result<Resume, Throw> {
+    let id = top_frame(&cx.heap.vm.frames).unit;
+    let unit = cx.unit(id);
+    match enter_getter(cx, unit.code[next - 1].a, next) {
+        Ok(resume) => Ok(resume),
+        Err(Throw(thrown)) => {
+            error::place_frame(cx, thrown, &unit, next as u32);
+            if cx.heap.vm.interrupted {
+                return Err(unwind_uncatchable(cx, thrown));
+            }
+            unwind_catchable(cx, thrown, next)
+        }
+    }
+}
+
 /// Handler search is cold. No allocation occurs while frames are popped;
 /// the shared continuation restores the handler's roots before writing its value.
-/// `next` is the instruction after the one that threw.
+/// `next` is the instruction after the one that threw. [`Value::EMPTY`] is no throw but a getter
+/// to enter ([`getter_value`]): here, so that the loop has no code for it.
 #[cold]
 #[inline(never)]
 fn unwind_catchable(cx: &mut Cx<'_>, thrown: Value, mut next: usize) -> Result<Resume, Throw> {
+    if thrown.is_empty() {
+        return getter_or_unwind(cx, next);
+    }
     loop {
         let at = next - 1;
         let frame = top_frame(&cx.heap.vm.frames);

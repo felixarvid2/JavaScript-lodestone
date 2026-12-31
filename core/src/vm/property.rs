@@ -291,7 +291,7 @@ fn get_named(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Result<Valu
             // The key's atom may have no other holder.
             let mark = cx.heap.roots().mark();
             super::object::root_keys(cx, &[key]);
-            cx.heap.record_rare(object, key, end);
+            cx.heap.record_rare(object, key, end, None);
             cx.heap.roots().truncate(mark);
         }
     }
@@ -364,7 +364,7 @@ fn known_data_missed(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Opt
             return Some(cx.heap.get_slot(holder, slot));
         }
         let Some(prototype) = heap.prototype_of(holder) else {
-            cx.heap.record_rare(object, key, None);
+            cx.heap.record_rare(object, key, None, None);
             return Some(Value::UNDEFINED);
         };
         holder = prototype;
@@ -389,7 +389,7 @@ pub(crate) fn known_getter(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) 
             if !property.has(PropertyFlags::ACCESSOR) || property.has(PropertyFlags::AUTOINIT) {
                 return None;
             }
-            cx.heap.record_rare(object, key, Some((holder, slot)));
+            cx.heap.record_rare(object, key, Some((holder, slot)), None);
             return Some(cx.heap.get_slot(holder, slot));
         }
         holder = heap.prototype_of(holder)?;
@@ -443,7 +443,8 @@ pub(crate) fn get(cx: &mut Cx<'_>, receiver: Value, key: PropertyKey) -> Result<
 /// `%String.prototype%`'s chain for a string receiver. Accessors, index keys,
 /// complete misses and dictionaries edited too often
 /// ([`Heap::may_cache_dictionary`]) leave the entry as it was. `fill` is false for the reserved no-cache
-/// site.
+/// site. A throw of [`Value::EMPTY`] says that a getter is left for the
+/// loop to enter (`interp::getter_value`).
 #[inline(never)]
 pub(crate) fn get_cached(
     cx: &mut Cx<'_>,
@@ -459,6 +460,14 @@ pub(crate) fn get_cached(
     result
 }
 
+#[inline]
+fn rare_value(cx: &mut Cx<'_>, rare: Rare, receiver: Value) -> Result<Value, Throw> {
+    match rare {
+        Rare::Absent => Ok(Value::UNDEFINED),
+        Rare::Accessor(getter, _) => super::interp::getter_value(cx, getter, receiver),
+    }
+}
+
 #[inline(always)]
 fn read_missed(
     cx: &mut Cx<'_>,
@@ -467,6 +476,12 @@ fn read_missed(
     site: usize,
     fill: bool,
 ) -> Result<Value, Throw> {
+    if let Some(object) = receiver.as_object()
+        && let Some(rare) = cx.heap.rare_hit(cx.heap.ics.entries[site], object)
+    {
+        cx.heap.ics.count_poly_hit(IcKind::Get);
+        return rare_value(cx, rare, receiver);
+    }
     if cx.heap.ics.is_megamorphic(site)
         && let Some(object) = receiver.as_object()
     {
@@ -505,16 +520,20 @@ fn read_missed(
                 cx.heap.ics.promote(site, entry);
                 return Ok(value);
             }
+            if let Some(object) = receiver.as_object()
+                && let Some(rare) = heap.rare_hit(entry, object)
+            {
+                cx.heap.ics.count_poly_hit(IcKind::Get);
+                cx.heap.ics.promote(site, entry);
+                return rare_value(cx, rare, receiver);
+            }
         }
     }
     if let Some(object) = receiver.as_object()
         && let Some(rare) = cx.heap.rare_entry(object, key)
     {
         cx.heap.ics.count_poly_hit(IcKind::Get);
-        return match rare {
-            Rare::Absent => Ok(Value::UNDEFINED),
-            Rare::Accessor(getter, _) => call_getter(cx, getter, receiver),
-        };
+        return rare_value(cx, rare, receiver);
     }
     let names = cx.realm.names;
     let named = matches!(key.kind(), KeyKind::String(id) if id != names.length)
@@ -554,7 +573,11 @@ fn read_missed(
     let mut holder = start;
     let mut pending = false;
     let walked = loop {
-        if heap.object_kind(holder).is_exotic() {
+        let kind = heap.object_kind(holder);
+        // A typed array is ordinary but for keys that write a number.
+        if kind.is_exotic()
+            && !(kind == ObjectKind::TypedArray && super::typed::numeric_index(heap, key).is_none())
+        {
             cx.heap.ics.count_miss(site, false);
             return get(cx, receiver, key);
         }
@@ -571,10 +594,12 @@ fn read_missed(
             // while its shape changes with what the entry holds.
             let accessor = property.has(PropertyFlags::ACCESSOR);
             if accessor && named && !string {
-                let filled = cx.heap.record_rare(start, key, Some((holder, slot)));
+                let filled = cx
+                    .heap
+                    .record_rare(start, key, Some((holder, slot)), Some(site));
                 cx.heap.ics.count_miss(site, filled);
                 let getter = cx.heap.get_slot(holder, slot);
-                return call_getter(cx, getter, receiver);
+                return super::interp::getter_value(cx, getter, receiver);
             }
             if accessor
                 || (!string && heap.is_dictionary(start) && !heap.may_cache_dictionary(start))
@@ -587,7 +612,7 @@ fn read_missed(
             Some(prototype) => holder = prototype,
             // Nothing would keep a symbol that no object has.
             None if !string && named && matches!(key.kind(), KeyKind::String(_)) => {
-                let filled = cx.heap.record_rare(start, key, None);
+                let filled = cx.heap.record_rare(start, key, None, Some(site));
                 cx.heap.ics.count_miss(site, filled);
                 return Ok(Value::UNDEFINED);
             }
@@ -735,7 +760,7 @@ fn write_missed(
         && !inherited_plain
         && let Some(found) = inherited_accessor(heap, object, key)
     {
-        let filled = cx.heap.record_rare(object, key, Some(found));
+        let filled = cx.heap.record_rare(object, key, Some(found), None);
         cx.heap.ics.count_miss(site, filled);
         let setter = cx.heap.get_slot(found.0, found.1 + 1);
         return call_setter(cx, setter, receiver, value, strict);

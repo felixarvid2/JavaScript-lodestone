@@ -189,3 +189,125 @@ fn many_shapes_and_collections_keep_the_answers() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A getter's frame is one of the running loop: whatever kind of function it is, however it ends
+/// and however deep it is.
+#[test]
+fn a_getter_runs_as_any_function() {
+    let own = "(get) => Object.defineProperty({ v: 1 }, 'x', { get, configurable: true })";
+    let twice = |setup: &str, expected: &str| {
+        let runtime = Runtime::new();
+        let context = runtime.new_context().unwrap();
+        let source = format!(
+            "{{ const own = {own}, read = (o) => o.x;
+               const text = (o) => {{ try {{ return String(read(o)) }} catch (e) {{ return e.name }} }};
+               {setup}; [text(o), text(o), text(o)].join(' ') }}"
+        );
+        match context.eval(&source) {
+            Ok(Value::String(text)) => {
+                assert_eq!(text.to_utf8_lossy(), [expected; 3].join(" "), "{setup}");
+            }
+            other => panic!("{setup}: {other:?}"),
+        }
+    };
+    for (get, expected) in [
+        ("function () { return this.v + 1 }", "2"),
+        (
+            "function () { return arguments.length + typeof this }",
+            "0object",
+        ),
+        (
+            "function (a, b = 4) { let s = b; for (const q of [1, 2]) s += q; return s + typeof a }",
+            "7undefined",
+        ),
+        ("function () { throw new RangeError }", "RangeError"),
+        (
+            "function () { try { return this.none.x } catch (e) { return e.name } }",
+            "TypeError",
+        ),
+        ("function () { return this.x }", "InternalError"),
+        ("function* () { yield 1 }", "[object Generator]"),
+        ("async function () { }", "[object Promise]"),
+        ("class { }", "TypeError"),
+        ("function () { return this.v }.bind({ v: 5 })", "5"),
+        ("new Proxy(function () { return 9 }, {})", "9"),
+        (
+            "Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.bind(new Map([[1, 2]]))",
+            "1",
+        ),
+        (
+            "Object.getOwnPropertyDescriptor(Map.prototype, 'size').get",
+            "TypeError",
+        ),
+        (
+            "function () { return [1, 2].map((v) => own(() => v + 1).x).join('') }",
+            "23",
+        ),
+    ] {
+        twice(&format!("const o = own({get})"), expected);
+    }
+    twice(
+        "class A { get x() { return 1 + this.v } } class B extends A { v = 2; get x() { return super.x + 10 } } const o = new B",
+        "13",
+    );
+    twice(
+        "Object.defineProperty(Number.prototype, 'x', { get() { 'use strict'; return typeof this } }); const o = 5",
+        "number",
+    );
+    twice(
+        "Object.defineProperty(Number.prototype, 'x', { get() { return typeof this } }); const o = 5",
+        "object",
+    );
+}
+
+/// The getter's frame says where it was read.
+#[test]
+fn a_getter_in_a_backtrace() {
+    let runtime = Runtime::new();
+    let context = runtime.new_context().unwrap();
+    let source = "const o = { get x() {\n return new Error('here').stack } };
+        const read = (o) => o.v +\n o.x;\n
+        read(o); read(o).replace(/[(][^:]*:/g, '(')";
+    match context.eval(source) {
+        Ok(Value::String(text)) => {
+            let text = text.to_utf8_lossy();
+            let lines: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("at "))
+                .collect();
+            assert!(lines[0].contains("at get x (2:"), "{text}");
+            assert!(lines[1].contains("at read (4:"), "{text}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Names on a typed array are cached as on any object; keys that write a number are its own.
+#[test]
+fn a_typed_array_is_ordinary_but_for_numbers() {
+    let runtime = Runtime::new();
+    let context = runtime.new_context().unwrap();
+    let source = "{
+        const plain = Object.create(Uint8Array.prototype), out = [];
+        Uint8Array.prototype['1.5'] = 7; Uint8Array.prototype.foo = 8;
+        const number = (o) => o['1.5'], foo = (o) => o.foo, length = (o) => o.length;
+        for (let i = 0; i < 3; i++) {
+            const typed = new Uint8Array(i + 1);
+            out.push(number(plain), String(number(typed)), foo(typed), foo(plain), length(typed));
+        }
+        const typed = new Uint8Array(3);
+        out.push(length(typed));
+        Object.defineProperty(typed, 'length', { value: 9 });
+        out.push(length(typed), length(new Uint8Array(4)));
+        const room = new Uint8Array(new ArrayBuffer(8, { maxByteLength: 16 }));
+        out.push(length(room)); room.buffer.resize(12); out.push(length(room));
+        out.join() }";
+    match context.eval(source) {
+        Ok(Value::String(text)) => assert_eq!(
+            text.to_utf8_lossy(),
+            "7,undefined,8,8,1,7,undefined,8,8,2,7,undefined,8,8,3,3,9,4,8,12"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
