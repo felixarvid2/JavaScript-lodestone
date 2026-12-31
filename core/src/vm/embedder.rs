@@ -263,20 +263,10 @@ impl NativeCx<'_> {
         let mut cx = self.cx();
         let mark = cx.heap.roots().mark();
         let constructor = cx.realm.intrinsic(crate::Intrinsic::Promise);
-        let result = super::jobs::new_capability(&mut cx, Value::object(constructor)).and_then(
-            |capability| {
-                super::jobs::perform_then(
-                    &mut cx,
-                    promise,
-                    on_fulfilled,
-                    on_rejected,
-                    Some(capability),
-                )?;
-                Ok(capability[0].as_object().expect("a promise"))
-            },
-        );
+        let constructor = Value::object(constructor);
+        let result = super::jobs::then(&mut cx, promise, constructor, on_fulfilled, on_rejected);
         cx.heap.roots().truncate(mark);
-        result
+        result.map(|derived| derived.as_object().expect("a promise"))
     }
 
     /// `Symbol.<name>`'s name, for a well-known symbol.
@@ -343,14 +333,21 @@ impl NativeCx<'_> {
 
     /// The file name `function`'s code was compiled with; `None` for a
     /// function that is not JavaScript.
-    pub fn function_file(&mut self, function: ObjectId) -> Option<String> {
+    pub fn function_file(&mut self, function: ObjectId) -> Option<Rc<str>> {
         let cx = self.cx();
         if cx.heap.object_kind(function) != ObjectKind::Function {
             return None;
         }
         let bytecode = cx.heap.function_bytecode(function)?;
         let unit = cx.unit(cx.heap.bytecode_unit(bytecode));
-        unit.filename().map(|file| file.to_string())
+        unit.shared_filename()
+    }
+
+    /// The file name of the innermost script frame's code.
+    pub fn running_file(&mut self) -> Option<Rc<str>> {
+        let cx = self.cx();
+        let frame = cx.heap.vm.frames.last()?;
+        cx.unit(frame.unit).shared_filename()
     }
 
     /// The source text of the first function inside `function`'s code, a

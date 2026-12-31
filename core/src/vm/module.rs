@@ -946,8 +946,7 @@ pub(crate) fn evaluate_deferred(cx: &mut Cx<'_>, namespace: ObjectId) -> Result<
     let promise = evaluate(cx, module)?;
     if super::jobs::state(cx, promise) == super::jobs::REJECTED {
         // The error is thrown here, so nobody else handles the promise.
-        cx.heap
-            .set_internal_slot(promise, super::jobs::HANDLED, Value::TRUE);
+        super::jobs::mark_handled(cx, promise);
         super::jobs::track_rejection(cx, promise, crate::host::RejectionEvent::Handled);
         return Err(Throw(super::jobs::result(cx, promise)));
     }
@@ -1310,8 +1309,7 @@ fn execute(cx: &mut Cx<'_>, module: ObjectId) -> Result<Value, Throw> {
         && super::jobs::is_promise(cx, result)
         && super::jobs::state(cx, promise) == super::jobs::REJECTED
     {
-        cx.heap
-            .set_internal_slot(promise, super::jobs::HANDLED, Value::TRUE);
+        super::jobs::mark_handled(cx, promise);
         // The host heard of the rejection of a promise no script sees.
         super::jobs::track_rejection(cx, promise, crate::host::RejectionEvent::Handled);
         return Err(Throw(super::jobs::result(cx, promise)));

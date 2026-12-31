@@ -1,6 +1,7 @@
 //! What runs, for whoever asks from a host function.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use oxide_core::FrameSite;
 
@@ -33,12 +34,19 @@ pub enum SourcePath {
     Path(PathBuf),
 }
 
+/// What the engine calls code compiled from strings.
+const STRINGS: &str = "<input>";
+
+/// Whether the engine's name of a file is one the embedder gave.
+pub(crate) fn is_path(file: &str) -> bool {
+    file != UNNAMED && file != STRINGS
+}
+
 impl SourcePath {
-    fn new(file: Option<String>) -> Self {
-        match file.as_deref() {
+    fn new(file: Option<&str>) -> Self {
+        match file {
             None | Some(UNNAMED) => SourcePath::None,
-            // What the engine calls code compiled from strings.
-            Some("<input>") => SourcePath::Eval,
+            Some(STRINGS) => SourcePath::Eval,
             Some(file) => SourcePath::Path(Path::new(file).to_owned()),
         }
     }
@@ -74,6 +82,15 @@ impl Context<'_> {
         }
     }
 
+    /// The source path of the innermost running script frame, shared with its
+    /// code; `None` without a frame, or for one without a path. Not in Boa.
+    pub fn running_file(&mut self) -> Option<Rc<str>> {
+        if self.state.past_stack.borrow().is_some() {
+            return None;
+        }
+        self.cx().running_file().filter(|file| is_path(file))
+    }
+
     pub fn frame_count(&mut self) -> usize {
         if let Some(past) = &*self.state.past_stack.borrow() {
             return past.len();
@@ -107,7 +124,7 @@ impl Iterator for StackTrace<'_> {
         self.index += 1;
         self.left -= 1;
         Some(CallFrame(CallFrameLocation {
-            path: SourcePath::new(site.file),
+            path: SourcePath::new(site.file.as_deref()),
             position: site
                 .position
                 .map(|(line, column)| Position { line, column }),
@@ -128,7 +145,7 @@ impl JsObject {
     pub fn code_path(&self, context: &mut Context<'_>) -> Option<SourcePath> {
         let object = context.object(self).ok()?;
         let file = context.cx().function_file(object)?;
-        Some(SourcePath::new(Some(file)))
+        Some(SourcePath::new(Some(&file)))
     }
 
     /// What a bound function calls.

@@ -1,12 +1,23 @@
 //! The job queue and the promise machinery.
 //!
 //! A promise is a [`InternalTag::Promise`] object whose internal slots are
-//! its state, its result, whether it is handled, and then its pending
-//! `then` records. A `then` record ([`InternalTag::PromiseReaction`]) holds
-//! the capability (promise, resolve, reject; `undefined` when there is
-//! none) and the fulfill and reject handlers. An `await` has no record: the
-//! suspended activation it resumes takes its place. Nothing drains the queue implicitly: the host calls
-//! [`run_jobs`] at its boundary.
+//! its flags (state, whether it is handled, whose turn it is to settle it),
+//! two for its result, and then its pending reactions. A reaction is one of
+//!
+//! - the promise `then` returned, when it is a plain one: it keeps the
+//!   handlers in its own result slots until they run, and
+//!   [`InternalData::Then`];
+//! - the suspended activation an `await` resumes;
+//! - a `then` record ([`InternalTag::PromiseReaction`]): the capability
+//!   (promise, resolve, reject; `undefined` when there is none) and the
+//!   fulfill and reject handlers.
+//!
+//! A promise's two resolving functions have no record either. Whichever is
+//! called first ends the turn they were made in, and with it what both can
+//! do. A promise resolved with a thenable gets two new ones, in the next turn.
+//!
+//! Nothing drains the queue implicitly: the host calls [`run_jobs`] at its
+//! boundary.
 
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -26,8 +37,8 @@ use crate::value::{ObjectId, Value};
 /// One pending job. Every value it names is a root until it runs.
 #[derive(Clone, Debug)]
 pub(crate) enum Job {
-    /// `PromiseReactionJob`: a `then` record, or the activation an `await`
-    /// suspended, and the settled value.
+    /// `PromiseReactionJob`: the reaction (see the module's text) and the
+    /// settled value.
     Reaction {
         record: ObjectId,
         argument: Value,
@@ -154,14 +165,21 @@ impl Job {
     }
 }
 
-/// The states in a promise's slot 0.
+/// The states in a promise's flags.
 pub(crate) const PENDING: i32 = 0;
 pub(crate) const FULFILLED: i32 = 1;
 pub(crate) const REJECTED: i32 = 2;
+const STATE: i32 = 3;
+/// The other flags: `[[PromiseIsHandled]]`, and above it the number of the
+/// turn, which wraps around.
+const HANDLED: i32 = 4;
+const TURN: i32 = 8;
 
-const STATE: usize = 0;
+/// A promise's slots. Until a promise that `then` returned is settled, the
+/// second and the third are its handlers.
+const FLAGS: usize = 0;
 const RESULT: usize = 1;
-pub(crate) const HANDLED: usize = 2;
+const SECOND: usize = 2;
 const REACTIONS: usize = 3;
 
 /// A `then` record's slots.
@@ -182,48 +200,124 @@ pub(crate) fn is_promise(cx: &Cx<'_>, value: Value) -> bool {
         .is_some_and(|object| cx.heap.internal_tag(object) == InternalTag::Promise)
 }
 
-pub(crate) fn state(cx: &Cx<'_>, promise: ObjectId) -> i32 {
+#[inline]
+fn flags(cx: &Cx<'_>, promise: ObjectId) -> i32 {
     cx.heap
-        .internal_slot(promise, STATE)
+        .internal_slot(promise, FLAGS)
         .as_int32()
-        .unwrap_or(PENDING)
+        .expect("a promise's flags")
 }
 
+#[inline]
+pub(crate) fn state(cx: &Cx<'_>, promise: ObjectId) -> i32 {
+    flags(cx, promise) & STATE
+}
+
+/// The result of a settled promise; `undefined` while it is pending.
+#[inline]
 pub(crate) fn result(cx: &Cx<'_>, promise: ObjectId) -> Value {
+    if state(cx, promise) == PENDING {
+        return Value::UNDEFINED;
+    }
     cx.heap.internal_slot(promise, RESULT)
+}
+
+pub(crate) fn mark_handled(cx: &mut Cx<'_>, promise: ObjectId) {
+    let flags = flags(cx, promise) | HANDLED;
+    cx.heap
+        .set_internal_slot(promise, FLAGS, Value::int32(flags));
 }
 
 /// A pending promise with `prototype`.
 pub(crate) fn new_promise(cx: &mut Cx<'_>, prototype: ObjectId) -> Result<ObjectId, Throw> {
+    promise_with(cx, prototype, [Value::UNDEFINED; 2], InternalData::default)
+}
+
+#[inline]
+fn promise_with(
+    cx: &mut Cx<'_>,
+    prototype: ObjectId,
+    [first, second]: [Value; 2],
+    data: impl FnOnce() -> InternalData,
+) -> Result<ObjectId, Throw> {
     cx.heap
         .alloc_internal_with(
             ObjectKind::Builtin,
             InternalTag::Promise,
             Some(prototype),
             0,
-            &[Value::int32(PENDING), Value::UNDEFINED, Value::FALSE],
+            &[Value::int32(PENDING), first, second],
             0,
             // Most promises get one reaction.
             REACTIONS + 1,
             0,
-            InternalData::default,
+            data,
         )
         .map_err(|error| error::heap_error(cx, error))
 }
 
-/// `CreateResolvingFunctions(promise)`: two closures over one shared record
-/// (the promise, then whether either has run).
+/// `CreateResolvingFunctions(promise)` for the turn the promise is in.
 pub(crate) fn resolving_functions(
     cx: &mut Cx<'_>,
     promise: ObjectId,
 ) -> Result<(ObjectId, ObjectId), Throw> {
-    let data = native_data(cx, &[Value::object(promise), Value::FALSE])?;
-    root(cx, Value::object(data));
-    let resolve = native_closure(cx, Native::PromiseResolveFunction, data)?;
-    root(cx, Value::object(resolve));
-    let reject = native_closure(cx, Native::PromiseRejectFunction, data)?;
-    root(cx, Value::object(reject));
+    let turn = turn(cx, promise);
+    let resolve = super::interp::over_promise(cx, Native::PromiseResolveFunction, promise, turn)?;
+    let reject = super::interp::over_promise(cx, Native::PromiseRejectFunction, promise, turn)?;
     Ok((resolve, reject))
+}
+
+fn turn(cx: &Cx<'_>, promise: ObjectId) -> u32 {
+    (flags(cx, promise) & -TURN) as u32
+}
+
+/// Calls the executor of `new Promise` for the new promise `promise`. An
+/// executor that cannot tell how many arguments it gets is spared those it has
+/// no parameters for: most have no `reject`.
+pub(crate) fn run_executor(
+    cx: &mut Cx<'_>,
+    promise: ObjectId,
+    executor: Value,
+) -> Result<(), Throw> {
+    let turn = turn(cx, promise);
+    let natives = [
+        Native::PromiseResolveFunction,
+        Native::PromiseRejectFunction,
+    ];
+    let count = super::interp::arguments_read(cx, executor)
+        .unwrap_or(natives.len())
+        .min(natives.len());
+    let mut functions = [Value::UNDEFINED; 2];
+    for (function, native) in functions.iter_mut().zip(natives).take(count) {
+        *function = Value::object(super::interp::over_promise(cx, native, promise, turn)?);
+    }
+    if let Err(Throw(thrown)) = super::call(cx, executor, Value::UNDEFINED, &functions[..count]) {
+        if !error::catchable(cx) {
+            return Err(Throw(thrown));
+        }
+        if end_turn(cx, promise, turn) {
+            reject_promise(cx, promise, thrown);
+        }
+    }
+    Ok(())
+}
+
+/// Ends the turn `turn` of `promise`; `false` when it is over.
+fn end_turn(cx: &mut Cx<'_>, promise: ObjectId, turn: u32) -> bool {
+    let flags = flags(cx, promise);
+    if (flags & -TURN) as u32 != turn {
+        return false;
+    }
+    let next = Value::int32(flags.wrapping_add(TURN));
+    cx.heap.set_internal_slot(promise, FLAGS, next);
+    true
+}
+
+/// The promise the called resolving function is of, unless its turn is over.
+fn take_turn(cx: &mut Cx<'_>, site: &super::native::CallSite) -> Option<ObjectId> {
+    let function = site.function.as_object().expect("a resolving function");
+    let (promise, turn) = cx.heap.function_over_promise(function);
+    end_turn(cx, promise, turn).then_some(promise)
 }
 
 /// The `resolve` half of the resolving functions: once only.
@@ -231,13 +325,10 @@ pub(crate) fn resolve_function(
     cx: &mut Cx<'_>,
     site: super::native::CallSite,
 ) -> Result<Value, Throw> {
-    if site.data(cx, 1) == Value::TRUE {
-        return Ok(Value::UNDEFINED);
+    if let Some(promise) = take_turn(cx, &site) {
+        let resolution = site.arg(cx, 0);
+        resolve_promise(cx, promise, resolution)?;
     }
-    site.set_data(cx, 1, Value::TRUE);
-    let promise = site.data(cx, 0).as_object().expect("a promise");
-    let resolution = site.arg(cx, 0);
-    resolve_promise(cx, promise, resolution)?;
     Ok(Value::UNDEFINED)
 }
 
@@ -246,13 +337,10 @@ pub(crate) fn reject_function(
     cx: &mut Cx<'_>,
     site: super::native::CallSite,
 ) -> Result<Value, Throw> {
-    if site.data(cx, 1) == Value::TRUE {
-        return Ok(Value::UNDEFINED);
+    if let Some(promise) = take_turn(cx, &site) {
+        let reason = site.arg(cx, 0);
+        reject_promise(cx, promise, reason);
     }
-    site.set_data(cx, 1, Value::TRUE);
-    let promise = site.data(cx, 0).as_object().expect("a promise");
-    let reason = site.arg(cx, 0);
-    reject_promise(cx, promise, reason);
     Ok(Value::UNDEFINED)
 }
 
@@ -314,14 +402,20 @@ pub(crate) fn reject_promise(cx: &mut Cx<'_>, promise: ObjectId, reason: Value) 
 }
 
 fn settle(cx: &mut Cx<'_>, promise: ObjectId, state: i32, value: Value) {
-    let internal = cx.heap.internal_mut(promise);
-    if internal.slots[STATE].as_int32() != Some(PENDING) {
+    let flags = flags(cx, promise);
+    if flags & STATE != PENDING {
         return;
     }
-    internal.slots[STATE] = Value::int32(state);
+    let internal = cx.heap.internal_mut(promise);
+    if let InternalData::Then { .. } = internal.data {
+        // An embedder settles a promise that has handlers to wait for.
+        internal.data = InternalData::None;
+        internal.slots[SECOND] = Value::UNDEFINED;
+    }
+    internal.slots[FLAGS] = Value::int32(flags | state);
     internal.slots[RESULT] = value;
     let rejected = state == REJECTED;
-    if rejected && internal.slots[HANDLED] != Value::TRUE {
+    if rejected && flags & HANDLED == 0 {
         track_rejection(cx, promise, crate::host::RejectionEvent::Rejected);
     }
     for slot in REACTIONS..cx.heap.internal(promise).slots.len() {
@@ -369,6 +463,51 @@ pub(crate) fn track_rejection(
     cx.host.hooks.promise_rejection(event, value);
 }
 
+/// `value` when it is callable, else `undefined`.
+fn handler(cx: &Cx<'_>, value: Value) -> Value {
+    if ops::is_callable(cx.heap, value) {
+        value
+    } else {
+        Value::UNDEFINED
+    }
+}
+
+/// `Promise.prototype.then` after `SpeciesConstructor`: `PerformPromiseThen`
+/// with a new capability of `constructor`, whose promise is returned. The
+/// caller keeps the values alive.
+pub(crate) fn then(
+    cx: &mut Cx<'_>,
+    promise: ObjectId,
+    constructor: Value,
+    on_fulfilled: Value,
+    on_rejected: Value,
+) -> Result<Value, Throw> {
+    if constructor != Value::object(cx.realm.intrinsic(Intrinsic::Promise)) {
+        let capability = new_capability(cx, constructor)?;
+        perform_then(cx, promise, on_fulfilled, on_rejected, Some(capability))?;
+        return Ok(capability[0]);
+    }
+    let on_fulfilled = handler(cx, on_fulfilled);
+    let on_rejected = handler(cx, on_rejected);
+    let registered = if !on_fulfilled.is_undefined() {
+        register(cx, on_fulfilled)
+    } else if !on_rejected.is_undefined() {
+        register(cx, on_rejected)
+    } else {
+        None
+    };
+    let realm = cx.heap.realm;
+    let derived = promise_with(
+        cx,
+        cx.realm.intrinsic(Intrinsic::PromisePrototype),
+        [on_fulfilled, on_rejected],
+        || InternalData::Then { realm, registered },
+    )?;
+    root(cx, Value::object(derived));
+    react(cx, promise, derived)?;
+    Ok(Value::object(derived))
+}
+
 /// `PerformPromiseThen(promise, onFulfilled, onRejected, capability)`; the
 /// handlers are dropped unless callable.
 pub(crate) fn perform_then(
@@ -378,16 +517,8 @@ pub(crate) fn perform_then(
     on_rejected: Value,
     capability: Option<[Value; 3]>,
 ) -> Result<(), Throw> {
-    let on_fulfilled = if ops::is_callable(cx.heap, on_fulfilled) {
-        on_fulfilled
-    } else {
-        Value::UNDEFINED
-    };
-    let on_rejected = if ops::is_callable(cx.heap, on_rejected) {
-        on_rejected
-    } else {
-        Value::UNDEFINED
-    };
+    let on_fulfilled = handler(cx, on_fulfilled);
+    let on_rejected = handler(cx, on_rejected);
     let [cap_promise, cap_resolve, cap_reject] = capability.unwrap_or([Value::UNDEFINED; 3]);
     let mut data = InternalData::None;
     if cx.host.embedder.is_some() {
@@ -435,18 +566,18 @@ pub(crate) fn perform_then(
     react(cx, promise, record)
 }
 
-/// The end of `PerformPromiseThen`: `record`, a `then` record or the
-/// activation of an `await`, is queued when `promise` settles or, if it has,
-/// now.
+/// The end of `PerformPromiseThen`: the reaction `record` is queued when
+/// `promise` settles or, if it has, now.
 fn react(cx: &mut Cx<'_>, promise: ObjectId, record: ObjectId) -> Result<(), Throw> {
-    match state(cx, promise) {
+    let flags = flags(cx, promise);
+    match flags & STATE {
         PENDING => {
             cx.heap
                 .push_internal_slot(promise, Value::object(record))
                 .map_err(|error| error::heap_error(cx, error))?;
         }
         state => {
-            if state == REJECTED && cx.heap.internal_slot(promise, HANDLED) != Value::TRUE {
+            if state == REJECTED && flags & HANDLED == 0 {
                 track_rejection(cx, promise, crate::host::RejectionEvent::Handled);
             }
             let argument = result(cx, promise);
@@ -457,7 +588,8 @@ fn react(cx: &mut Cx<'_>, promise: ObjectId, record: ObjectId) -> Result<(), Thr
             });
         }
     }
-    cx.heap.set_internal_slot(promise, HANDLED, Value::TRUE);
+    cx.heap
+        .set_internal_slot(promise, FLAGS, Value::int32(flags | HANDLED));
     Ok(())
 }
 
@@ -495,26 +627,6 @@ pub(crate) fn own_promise(cx: &mut Cx<'_>, constructor: Value) -> Result<Option<
     let promise = new_promise(cx, prototype)?;
     root(cx, Value::object(promise));
     Ok(Some(promise))
-}
-
-/// The realm that a `then` record names by its number, for the collector.
-pub(crate) fn reaction_realm(record: &crate::heap::object::Internal) -> Option<u32> {
-    let resolve = record.slots.get(CAPABILITY_RESOLVE)?;
-    resolve.as_int32().map(|realm| realm as u32)
-}
-
-/// [`new_capability`] for a `then` record, which only [`reaction_job`] reads:
-/// an intrinsic promise has, for its two functions, the number of their
-/// realm.
-pub(crate) fn then_capability(cx: &mut Cx<'_>, constructor: Value) -> Result<[Value; 3], Throw> {
-    match own_promise(cx, constructor)? {
-        Some(promise) => Ok([
-            Value::object(promise),
-            Value::int32(cx.heap.realm as i32),
-            Value::UNDEFINED,
-        ]),
-        None => new_capability(cx, constructor),
-    }
 }
 
 /// `NewPromiseCapability(C)`: `[promise, resolve, reject]`, rooted. The
@@ -636,6 +748,7 @@ fn call_registered(
 }
 
 /// Runs job `number` (nothing, if it has run), then `ClearKeptObjects`.
+#[inline]
 pub(crate) fn run_numbered(cx: &mut Cx<'_>, number: u64) -> Result<(), Throw> {
     let Some((realm, job)) = cx.heap.jobs.take(number) else {
         return Ok(());
@@ -699,6 +812,64 @@ fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
     result
 }
 
+/// The handler of a `PromiseReactionJob`, or what stands in for one.
+#[inline]
+fn handled(
+    cx: &mut Cx<'_>,
+    handler: Value,
+    registered: Option<Rc<dyn Any>>,
+    argument: Value,
+    rejected: bool,
+) -> Result<Value, Throw> {
+    if !handler.is_undefined() {
+        call_registered(cx, handler, registered, Value::UNDEFINED, &[argument])
+    } else if rejected {
+        Err(Throw(argument))
+    } else {
+        Ok(argument)
+    }
+}
+
+/// `PromiseReactionJob` of the promise `derived` that `then` returned.
+fn then_job(
+    cx: &mut Cx<'_>,
+    derived: ObjectId,
+    argument: Value,
+    rejected: bool,
+) -> Result<(), Throw> {
+    let internal = cx.heap.internal_mut(derived);
+    let InternalData::Then { realm, registered } = core::mem::take(&mut internal.data) else {
+        // An embedder has settled it.
+        return Ok(());
+    };
+    let handlers = [internal.slots[RESULT], internal.slots[SECOND]];
+    internal.slots[RESULT] = Value::UNDEFINED;
+    internal.slots[SECOND] = Value::UNDEFINED;
+    let handler = handlers[usize::from(rejected)];
+    root(cx, handler);
+    let outcome = handled(cx, handler, registered, argument, rejected);
+    match outcome {
+        Err(throw) if !error::catchable(cx) => Err(throw),
+        outcome if realm == cx.heap.realm => settle_own(cx, derived, outcome),
+        outcome => cx.in_realm(realm, |cx| settle_own(cx, derived, outcome)),
+    }
+}
+
+/// Settles a promise whose resolving functions would be known to nobody.
+fn settle_own(
+    cx: &mut Cx<'_>,
+    promise: ObjectId,
+    outcome: Result<Value, Throw>,
+) -> Result<(), Throw> {
+    match outcome {
+        Ok(value) => resolve_promise(cx, promise, value),
+        Err(Throw(reason)) => {
+            reject_promise(cx, promise, reason);
+            Ok(())
+        }
+    }
+}
+
 /// `PromiseReactionJob`.
 fn reaction_job(
     cx: &mut Cx<'_>,
@@ -706,8 +877,10 @@ fn reaction_job(
     argument: Value,
     rejected: bool,
 ) -> Result<(), Throw> {
-    if cx.heap.internal_tag(record) != InternalTag::PromiseReaction {
-        return super::suspend::resume_await(cx, record, argument, rejected);
+    match cx.heap.internal_tag(record) {
+        InternalTag::Promise => return then_job(cx, record, argument, rejected),
+        InternalTag::PromiseReaction => {}
+        _ => return super::suspend::resume_await(cx, record, argument, rejected),
     }
     let mut slots = [Value::UNDEFINED; ON_REJECTED + 1];
     slots.copy_from_slice(&cx.heap.internal(record).slots);
@@ -716,32 +889,13 @@ fn reaction_job(
     } else {
         slots[ON_FULFILLED]
     };
-    let outcome = if handler.is_undefined() {
-        if rejected {
-            Err(Throw(argument))
-        } else {
-            Ok(argument)
-        }
-    } else {
-        let registered = match &cx.heap.internal(record).data {
-            InternalData::HostData(registered) => Some(Rc::clone(registered)),
-            _ => None,
-        };
-        call_registered(cx, handler, registered, Value::UNDEFINED, &[argument])
+    let registered = match &cx.heap.internal(record).data {
+        InternalData::HostData(registered) => Some(Rc::clone(registered)),
+        _ => None,
     };
+    let outcome = handled(cx, handler, registered, argument, rejected);
     if slots[CAPABILITY_PROMISE].is_undefined() {
         return Ok(());
-    }
-    if let Some(realm) = slots[CAPABILITY_RESOLVE].as_int32() {
-        let promise = slots[CAPABILITY_PROMISE].as_object().expect("a promise");
-        return match outcome {
-            Ok(value) => cx.in_realm(realm as u32, |cx| resolve_promise(cx, promise, value)),
-            Err(Throw(reason)) if error::catchable(cx) => {
-                cx.in_realm(realm as u32, |cx| reject_promise(cx, promise, reason));
-                Ok(())
-            }
-            Err(throw) => Err(throw),
-        };
     }
     match outcome {
         Ok(value) => {

@@ -1304,19 +1304,6 @@ impl Heap {
         bytecode: BytecodeId,
         flags: u8,
     ) -> Result<Option<ObjectId>, HeapError> {
-        let need = Need {
-            objects: 1,
-            functions: 1,
-            ..Need::default()
-        };
-        let keep = scope.map_or(Value::UNDEFINED, |scope| Value::object(scope.object()));
-        self.safepoint(&need, &[Value::object(prototype), keep])?;
-        let Some(shape) = self.pending_closure_shapes[cache] else {
-            return Ok(None);
-        };
-        if self.shapes.get(shape.0).prototype != Some(prototype) {
-            return Ok(None);
-        }
         debug_assert!(self.payloads.bytecode.is_live(bytecode.0));
         let record = FunctionRecord {
             scope: scope.map_or(NONE, |scope| scope.0),
@@ -1327,6 +1314,35 @@ impl Heap {
             fields: NONE,
             realm: self.realm,
         };
+        self.alloc_shaped_function(prototype, cache, record, flags)
+    }
+
+    /// The same for the function `record` describes, which names no more than
+    /// a scope.
+    #[inline]
+    pub(crate) fn alloc_shaped_function(
+        &mut self,
+        prototype: ObjectId,
+        cache: usize,
+        record: FunctionRecord,
+        flags: u8,
+    ) -> Result<Option<ObjectId>, HeapError> {
+        let need = Need {
+            objects: 1,
+            functions: 1,
+            ..Need::default()
+        };
+        let keep = match record.scope {
+            NONE => Value::UNDEFINED,
+            scope => Value::object(ObjectId(scope)),
+        };
+        self.safepoint(&need, &[Value::object(prototype), keep])?;
+        let Some(shape) = self.pending_closure_shapes[cache] else {
+            return Ok(None);
+        };
+        if self.shapes.get(shape.0).prototype != Some(prototype) {
+            return Ok(None);
+        }
         let payload = self.payloads.functions.alloc(record, &mut self.gc.room);
         let header = ObjectHeader::new(
             ObjectKind::Function,
@@ -1363,6 +1379,15 @@ impl Heap {
         let payload = self.objects.get(function.0).payload;
         self.payloads.functions.get_mut(payload).native = native;
         Ok(function)
+    }
+
+    /// The promise a resolving function is of, and its turn.
+    pub(crate) fn function_over_promise(&self, function: ObjectId) -> (ObjectId, u32) {
+        let record = self
+            .payloads
+            .functions
+            .get(self.objects.get(function.0).payload);
+        (ObjectId(record.scope), record.captures)
     }
 
     /// Gives a fresh object a cached shape `shape` and its slot values: no

@@ -4,16 +4,15 @@ use std::any::Any;
 use std::rc::Rc;
 
 use oxide_core::host::{Host, Monotonic, RejectionEvent, Stream};
-use oxide_core::{Embedder, NativeCx, ObjectId, RealmId, Runtime, ShownFile, Throw, Value};
+use oxide_core::{Embedder, JobId, NativeCx, ObjectId, RealmId, Runtime, ShownFile, Throw, Value};
 
 use crate::builtins::promise::OperationType;
-use crate::builtins_js::JsFunction;
 use crate::context::{Cx, Group, Watch};
 use crate::job::{JobCallback, PromiseJob};
 use crate::module::ModuleRequest;
 use crate::realm::Realm;
 use crate::script::UNNAMED;
-use crate::{Context, JsString, JsValue};
+use crate::{Context, JsString};
 
 /// The machine's clock and entropy, and the watch on the running script.
 pub(crate) struct SystemHost {
@@ -88,6 +87,9 @@ impl Hooks {
 #[cold]
 pub(crate) fn announce(context: &mut Context<'_>) {
     let (jobs, rejections) = context.cx().announce();
+    if rejections.is_empty() {
+        return enqueue(jobs, context);
+    }
     let rejections: Vec<_> = rejections
         .into_iter()
         .filter_map(|rejection| {
@@ -96,10 +98,7 @@ pub(crate) fn announce(context: &mut Context<'_>) {
             Some((rejection.event, promise, rejection.realm, rejection.files))
         })
         .collect();
-    for job in jobs {
-        let executor = Rc::clone(&context.state.executor);
-        executor.enqueue_job(PromiseJob::engine(job).into(), context);
-    }
+    enqueue(jobs, context);
     for (event, promise, realm, files) in rejections {
         let operation = match event {
             RejectionEvent::Rejected => OperationType::Reject,
@@ -122,17 +121,22 @@ pub(crate) fn announce(context: &mut Context<'_>) {
     }
 }
 
+fn enqueue(jobs: impl Iterator<Item = JobId>, context: &mut Context<'_>) {
+    let executor = Rc::clone(&context.state.executor);
+    for job in jobs {
+        Rc::clone(&executor).enqueue_job(PromiseJob::engine(job).into(), context);
+    }
+}
+
 /// The engine's file name for the code of `eval` and `Function`.
 const DYNAMIC: &str = "<input>";
 
 impl Embedder for Hooks {
     fn register_callback(&self, cx: &mut NativeCx<'_>, callback: Value) -> Option<Rc<dyn Any>> {
+        let callback = JobCallback::new(callback.as_object()?);
         let mut context = self.context(cx);
-        let callback = JsFunction::from_object(context.lift_object(callback.as_object()?))?;
         let hooks = Rc::clone(&context.state.hooks);
-        hooks
-            .make_job_callback(callback, &mut context)
-            .into_host_defined()
+        hooks.register_job_callback(&callback, &mut context)
     }
 
     fn call_callback(
@@ -143,19 +147,13 @@ impl Embedder for Hooks {
         this: Value,
         args: &[Value],
     ) -> Result<Value, Throw> {
-        let mut context = self.context(cx);
-        let function = callback
-            .as_object()
-            .and_then(|callback| JsFunction::from_object(context.lift_object(callback)));
-        let Some(function) = function else {
-            return context.cx().call(callback, this, args);
-        };
-        let job = JobCallback::with_registered(function, Rc::clone(registered));
-        let this = context.lift(this);
-        let args: Vec<JsValue> = args.iter().map(|&arg| context.lift(arg)).collect();
-        let hooks = Rc::clone(&context.state.hooks);
-        let result = hooks.call_job_callback(&job, &this, &args, &mut context);
-        context.finish(result)
+        if let Some(function) = callback.as_object() {
+            let mut context = self.context(cx);
+            let hooks = Rc::clone(&context.state.hooks);
+            let callback = JobCallback::new(function);
+            hooks.enter_job_callback(&callback, &**registered, &mut context);
+        }
+        cx.call(callback, this, args)
     }
 
     fn may_compile_strings(

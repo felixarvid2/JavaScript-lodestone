@@ -49,6 +49,11 @@ Modules and jobs
 - `Module::from_value_as_default` and `Module::namespace` return `JsResult`.
 - `SimpleJobExecutor` runs promise jobs only and drops async jobs. The engine
   queues none; an embedder that does brings its own executor.
+- `HostHooks::register_job_callback` and `enter_job_callback` stand in for
+  Boa's `make_job_callback` and `call_job_callback`. The hook says what to
+  remember of a registration and hears of the call; the engine makes it. No
+  handle or argument list is made for a callback, and `JobCallback::file`
+  and `Context::running_file` share the source path with the code.
 - The promise rejection hook is called later than Boa's: when the running
   operation ends or the next host function is entered. Inside it,
   `stack_trace` answers with the files of the rejection, without positions.
