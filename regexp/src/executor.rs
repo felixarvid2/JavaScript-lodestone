@@ -13,11 +13,20 @@ use core::error::Error as StdError;
 use core::fmt;
 use core::ops::Range;
 
+use super::tried::{Cell as LiveCell, Tried};
 use super::{CharacterRange, ClassRepeat, CompiledRegExp, Instruction, RegExpFlags};
 use crate::unicode::case::regexp_canonicalize as canonicalize;
 
 const INTERRUPT_POLL_INTERVAL: u32 = 10_000;
 const REQUIRED_PREFILTER_DELAY: u32 = 128;
+/// After this many steps, and [`NOTES_AFTER_PER_UNIT`] for each unit of the
+/// input, an attempt [notes](Tried) what it has tried.
+const NOTES_AFTER: u64 = if cfg!(feature = "notes-at-once") {
+    0
+} else {
+    1 << 16
+};
+const NOTES_AFTER_PER_UNIT: u64 = 8;
 
 /// One successful match. Every range is measured in UTF-16 code units.
 /// Capture zero is the complete match; an unmatched group is `None`.
@@ -361,6 +370,14 @@ fn execute_search<T: Copy + Into<u16>, F: FnMut() -> bool>(
         }
     }
     let mut state = None;
+    let mut tried = match scratch.notes_after.get() {
+        0 => Tried::new(program, scratch.backtrack_bytes.get()),
+        _ => None,
+    };
+    let mut patience = scratch
+        .notes_after
+        .get()
+        .saturating_add(NOTES_AFTER_PER_UNIT.saturating_mul(input.len() as u64));
     loop {
         while candidate < input.len() && !search.first.contains(input[candidate].into()) {
             if sticky || search.anchored {
@@ -382,7 +399,25 @@ fn execute_search<T: Copy + Into<u16>, F: FnMut() -> bool>(
         }
         let state = &mut state.as_mut().expect("attempt state was initialized").state;
         state.reset(candidate);
-        if let Some(result) = run_attempt(program, input, unicode, &mut poller, state)? {
+        // Once one attempt took long, so may the others, and what it noted
+        // holds for them too.
+        let end = loop {
+            if let Some(tried) = tried.as_deref_mut() {
+                break run_noted(program, input, unicode, &mut poller, state, tried)?;
+            }
+            poller.patience = patience;
+            let end =
+                run_attempt::<T, _, false>(program, input, unicode, &mut poller, state, None)?;
+            poller.patience = u64::MAX;
+            if !matches!(end, AttemptEnd::Slow) {
+                break end;
+            }
+            tried = Tried::new(program, scratch.backtrack_bytes.get());
+            if tried.is_none() {
+                patience = u64::MAX;
+            }
+        };
+        if let AttemptEnd::Matched(result) = end {
             return Ok(Some(result));
         }
         if sticky || search.anchored || candidate == input.len() {
@@ -630,6 +665,8 @@ pub(super) fn validate_program(program: &CompiledRegExp) -> Result<(), ExecError
 
 struct Poller<'a, F> {
     remaining: u32,
+    /// How many steps are left before [`Poller::slow`], counted at the checkpoints.
+    patience: u64,
     checkpoint: &'a mut F,
 }
 
@@ -640,8 +677,14 @@ where
     fn new(checkpoint: &'a mut F) -> Self {
         Self {
             remaining: INTERRUPT_POLL_INTERVAL,
+            patience: u64::MAX,
             checkpoint,
         }
+    }
+
+    /// Whether there have been more steps than there was patience for.
+    fn slow(&self) -> bool {
+        self.patience == 0
     }
 
     #[inline(always)]
@@ -675,6 +718,14 @@ where
     #[inline(never)]
     fn refill(&mut self) -> Result<(), ExecutionStop> {
         self.remaining = (self.checkpoint)()?;
+        if self.patience != u64::MAX {
+            self.patience = (self.patience).saturating_sub(INTERRUPT_POLL_INTERVAL.into());
+            if self.slow() {
+                // Only the executor's loop can act on it, and its next step
+                // may not be the one that comes here next.
+                self.remaining = 1;
+            }
+        }
         Ok(())
     }
 }
@@ -759,11 +810,18 @@ const MAX_SCRATCH_BYTES: usize = 32 * 1024;
 /// A cache retains at most one workspace of 32 KiB. Executions release the
 /// storage borrow before matching or invoking interrupt hooks, so the same
 /// cache supports reentrant execution without locks or additional ownership.
-#[derive(Default)]
 pub struct ScratchCache {
     spare: RefCell<Option<AttemptState>>,
     /// The most bytes one backtracking stack may grow to; 0 for no limit.
     backtrack_bytes: Cell<usize>,
+    /// [`NOTES_AFTER`], but in tests.
+    notes_after: Cell<u64>,
+}
+
+impl Default for ScratchCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ScratchCache {
@@ -772,6 +830,7 @@ impl ScratchCache {
         Self {
             spare: RefCell::new(None),
             backtrack_bytes: Cell::new(0),
+            notes_after: Cell::new(NOTES_AFTER),
         }
     }
 
@@ -1186,33 +1245,93 @@ impl AttemptState {
     }
 }
 
-fn run_attempt<T: Copy + Into<u16>, F>(
+/// How [`run_attempt`] ended.
+enum AttemptEnd {
+    Matched(RegExpMatch),
+    Failed,
+    /// The poller lost its patience between two instructions. Another call
+    /// goes on from there.
+    Slow,
+}
+
+/// [`run_attempt`] with notes, out of the way of the ordinary one.
+#[cold]
+#[inline(never)]
+fn run_noted<T: Copy + Into<u16>, F>(
     program: &CompiledRegExp,
     input: &[T],
     unicode: bool,
     poller: &mut Poller<'_, F>,
     state: &mut AttemptState,
-) -> Result<Option<RegExpMatch>, ExecutionStop>
+    tried: &mut Tried,
+) -> Result<AttemptEnd, ExecutionStop>
+where
+    F: FnMut() -> Result<u32, ExecutionStop>,
+{
+    run_attempt::<T, F, true>(program, input, unicode, poller, state, Some(tried))
+}
+
+/// `NOTES`: there is a `tried`, and no state in it is tried again. In line, as
+/// most attempts are a few steps.
+#[inline(always)]
+fn run_attempt<T: Copy + Into<u16>, F, const NOTES: bool>(
+    program: &CompiledRegExp,
+    input: &[T],
+    unicode: bool,
+    poller: &mut Poller<'_, F>,
+    state: &mut AttemptState,
+    mut tried: Option<&mut Tried>,
+) -> Result<AttemptEnd, ExecutionStop>
 where
     F: FnMut() -> Result<u32, ExecutionStop>,
 {
     let instructions = program.instructions();
+    // Whether a control frame led here: there may be many ways to it.
+    let mut resumed = true;
 
     macro_rules! fail_branch {
         () => {{
             if state.restore_backtrack(instructions, input, unicode, poller)? {
+                resumed = true;
                 continue;
             }
-            return Ok(None);
+            return Ok(AttemptEnd::Failed);
         }};
     }
 
     loop {
-        poller.step()?;
+        poller.remaining -= 1;
+        if poller.remaining == 0 {
+            poller.refill()?;
+            if !NOTES && poller.slow() {
+                return Ok(AttemptEnd::Slow);
+            }
+        }
         let instruction_pc = state.pc;
         let instruction = instructions
             .get(instruction_pc)
             .ok_or(ProgramError::ProgramCounter { pc: instruction_pc })?;
+        // Between two of these there is one way only.
+        if NOTES
+            && (core::mem::take(&mut resumed)
+                || matches!(
+                    instruction,
+                    Instruction::Split { .. }
+                        | Instruction::ClassRepeat(_)
+                        | Instruction::LookAhead { .. }
+                ))
+            && let Some(tried) = tried.as_deref_mut()
+        {
+            let registers = &state.registers;
+            let register = |index: usize| match registers[index] {
+                RegisterValue::Unset => LiveCell::Unset,
+                RegisterValue::Counter(count) => LiveCell::Counter(count),
+                RegisterValue::Position(position) => LiveCell::Position(position),
+            };
+            if tried.again(instruction_pc, state.position, register, &state.captures) {
+                fail_branch!();
+            }
+        }
         state.pc += 1;
 
         match instruction {
@@ -1408,9 +1527,15 @@ where
                 state.push_lookahead(*negative, *target)?;
             }
             Instruction::LookAheadEnd { negative: false } => {
+                if let Some(tried) = tried.as_deref_mut() {
+                    tried.matched(instruction_pc);
+                }
                 state.finish_positive_lookahead(instruction_pc)?;
             }
             Instruction::LookAheadEnd { negative: true } => {
+                if let Some(tried) = tried.as_deref_mut() {
+                    tried.matched(instruction_pc);
+                }
                 state.reject_negative_lookahead(instruction_pc)?;
                 fail_branch!();
             }
@@ -1420,7 +1545,9 @@ where
                 state.pc = *first;
             }
             Instruction::Match => {
-                return state.finish_match().map(Some).map_err(ExecutionStop::Error);
+                return (state.finish_match())
+                    .map(AttemptEnd::Matched)
+                    .map_err(ExecutionStop::Error);
             }
             Instruction::SaveStart { capture } => {
                 state.set_capture(usize::from(*capture) * 2, Some(state.position))?;
@@ -1671,6 +1798,136 @@ fn range_contains(ranges: &[CharacterRange], character: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Runs random programs with notes from the first step on and without any.
+    /// The patterns are small and the input has few letters, so that many
+    /// ways lead to the same state, and all that a state consists of occurs:
+    /// counted loops, back-references, lookarounds in both directions.
+    #[test]
+    fn notes_change_no_result() {
+        struct Random(u64);
+        impl Random {
+            fn below(&mut self, n: u64) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0 % n
+            }
+            fn atom(&mut self, depth: u32, groups: &mut u32, out: &mut std::string::String) {
+                match self.below(if depth == 0 { 7 } else { 16 }) {
+                    0 | 1 => out.push('a'),
+                    2 => out.push('b'),
+                    3 => out.push_str("[ab]"),
+                    4 => out.push('.'),
+                    5 => out.push_str(["\\b", "^", "$", "\\B"][self.below(4) as usize]),
+                    6 => {
+                        let group = 1 + self.below(4);
+                        out.push_str(&std::format!("(?:\\{group})"));
+                    }
+                    7 | 8 => {
+                        out.push_str("(?:");
+                        self.choice(depth - 1, groups, out);
+                        out.push(')');
+                    }
+                    9 => {
+                        out.push_str(["(?=", "(?!", "(?<=", "(?<!"][self.below(4) as usize]);
+                        self.choice(depth - 1, groups, out);
+                        out.push(')');
+                        // An assertion takes no quantifier, at least in unicode mode.
+                        out.push_str("(?:)");
+                    }
+                    _ => {
+                        *groups += 1;
+                        out.push('(');
+                        self.choice(depth - 1, groups, out);
+                        out.push(')');
+                    }
+                }
+            }
+            fn choice(&mut self, depth: u32, groups: &mut u32, out: &mut std::string::String) {
+                for i in 0..1 + self.below(3) / 2 {
+                    if i > 0 {
+                        out.push('|');
+                    }
+                    for _ in 0..1 + self.below(3) {
+                        self.atom(depth, groups, out);
+                        if out.ends_with(['^', '$']) || out.ends_with("\\b") || out.ends_with("\\B")
+                        {
+                            continue;
+                        }
+                        let quantifiers = [
+                            "", "", "", "*", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{2,}",
+                            "{0,2}?", "{2,}?",
+                        ];
+                        out.push_str(quantifiers[self.below(quantifiers.len() as u64) as usize]);
+                    }
+                }
+            }
+        }
+        let (mut random, mut compared, mut matched) = (Random(0x9E37_79B9_7F4A_7C15), 0, 0);
+        let (plain, noted) = (ScratchCache::new(), ScratchCache::new());
+        plain.notes_after.set(u64::MAX);
+        noted.notes_after.set(0);
+        for _ in 0..40_000 {
+            let mut pattern = std::string::String::new();
+            random.choice(3, &mut 0, &mut pattern);
+            let flags = ["", "i", "u", "m", "y"][random.below(5) as usize];
+            let Ok(program) = crate::compile(&units(&pattern), &units(flags)) else {
+                continue;
+            };
+            for _ in 0..3 {
+                let letters = [97, 97, 97, 98, 98, 10, 0xd83d, 0xde00];
+                let some = 2 + random.below(letters.len() as u64 - 1);
+                let input: Vec<u16> = (0..random.below(14))
+                    .map(|_| letters[random.below(some) as usize])
+                    .collect();
+                let mut polls = 0;
+                let slow = || {
+                    polls += 1;
+                    polls > 20
+                };
+                match execute_with_interrupt(&plain, &program, &input, 0, slow) {
+                    Err(ExecError::Interrupted) => continue,
+                    expected => {
+                        assert_eq!(
+                            execute(&noted, &program, &input, 0),
+                            expected,
+                            "/{pattern}/{flags} in {input:?}"
+                        );
+                        compared += 1;
+                        matched += usize::from(matches!(expected, Ok(Some(_))));
+                    }
+                }
+            }
+        }
+        assert!(compared > 60_000 && matched > 10_000 && matched < compared);
+    }
+
+    /// Each took a time that doubled with every letter or two.
+    #[test]
+    fn exponential_patterns_end() {
+        for (pattern, unit) in [
+            ("^(a+)+$", "a"),
+            ("^(a|aa)+$", "a"),
+            ("^(a|a?)+$", "a"),
+            ("(x+x+)+y", "x"),
+            ("^(?:(a+)+|b)*$", "a"),
+            ("^(([a-z])+.)+[A-Z]([a-z])+$", "a"),
+            ("^(?=(a+)+$)", "a"),
+            ("(?<=^(a+)+)!$", "a"),
+            ("^(?:a{1,3}){1,40}$", "a"),
+            ("^(a+?)+?$", "a"),
+        ] {
+            let program = compile(pattern, "");
+            let input = units(&(unit.repeat(200) + "!!"));
+            let mut polls = 0;
+            let result = execute_with_interrupt(&ScratchCache::new(), &program, &input, 0, || {
+                polls += 1;
+                polls > 20_000
+            });
+            assert_eq!(result, Ok(None), "{pattern}");
+        }
+    }
+
     use super::*;
     use alloc::{format, vec};
 

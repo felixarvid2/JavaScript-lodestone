@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 # The generated tables carry Unicode 17 data (NOTICE).
-license = "MIT AND Unicode-3.0"
+license = "MIT AND BSD-3-Clause AND Unicode-3.0"
 repository.workspace = true
 publish.workspace = true
 description = "The quickjs-oxide regular-expression engine and Unicode tables, over UTF-16 code units"
@@ -23,3 +23,6 @@ default = []
 # Exposes the thread-local allocation-failure hooks of the case and
 # normalization buffers, for the root crate's String tests.
 test-hooks = []
+# Every search notes what it tried from its first step on, instead of after a
+# long time. For tests: an ordinary pattern never gets there.
+notes-at-once = []

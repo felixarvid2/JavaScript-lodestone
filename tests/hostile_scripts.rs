@@ -108,8 +108,9 @@ const CASES: &[Case] = &[
     ("parse-wide", "let s = '[' + '{},'.repeat(2**23) + '{}]'", "JSON.parse(s)"),
     ("parse-reviver", "let s = '[' + '1,'.repeat(2**20) + '1]'", "for (;;) JSON.parse(s, Math.max)"),
     // Regular expressions.
-    ("regexp-backtrack", "", "/(a+)+$/.test('a'.repeat(40) + 'b')"),
-    ("regexp-backtrack-wide", "", "/(a+)+$/.test('\\u0100' + 'a'.repeat(40) + 'b')"),
+    // Of a short text these end: the states tried are noted.
+    ("regexp-backtrack", "let s = 'a'.repeat(2**20) + 'b'", "/(a+)+$/.test(s)"),
+    ("regexp-backtrack-wide", "let s = '\\u0100' + 'a'.repeat(2**20) + 'b'", "/(a+)+$/.test(s)"),
     ("regexp-backtrack-stack", "let s = 'a'.repeat(2**26) + 'c'", "/^(?:a|a)*$/.test(s)"),
     ("regexp-backreference", "let s = 'a'.repeat(2**16) + 'b'", "/(a+)(?:\\1)+$/.test(s)"),
     ("regexp-global-replace", "let s = 'a'.repeat(2**27)", "s.replace(/a/g, 'bbbbbbbbbbbbbbbb')"),

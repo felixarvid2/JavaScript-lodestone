@@ -23,3 +23,10 @@ The generated Rust Unicode identifier, case-conversion, and normalization
 tables retain the Unicode 17.0.0 data from QuickJS 2026-06-04
 libunicode-table.h. The source table checksum and regeneration commands are
 recorded beside the generated data.
+
+regexp/src/tried.rs, the notes that end an exponential search of a regular
+expression, and core/src/vm/naming.rs, how the source names what an error is
+about, are adapted from the JavaScript engine of the Sanderling browser
+(js/vendor/regress/src/tried.rs and js/crates/j8executor/src/naming.rs of
+https://github.com/sanderlingbrowser/sanderling). Its copyright notice and
+BSD-3-Clause license are retained in LICENSES/Sanderling-BSD-3-Clause.txt.

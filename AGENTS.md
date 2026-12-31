@@ -19,7 +19,9 @@ apply here.
 - ECMA-262 decides behaviour, not QuickJS. Lodestone needs `with`, direct `eval`,
   `Symbol.species` and `Symbol.unscopables`; upstream left them out by decision, we do not.
 - Do not copy code from browser engines (LibJS, V8, JavaScriptCore, SpiderMonkey). Techniques are
-  fine. Tests may be copied with their licence notice.
+  fine. Tests may be copied with their licence notice. The owner's exception: code of Sanderling's
+  `js/` (BSD-3-Clause) may be adapted, named in the file's header and in `NOTICE`. Its `engine/` is
+  under MPL 2.0: leave that.
 - Keep licence headers and `NOTICE` for code that came from upstream.
 - The loop function `run_at` is sensitive: put rare work out of line.
 
