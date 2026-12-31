@@ -1027,7 +1027,7 @@ fn every_kind_of_function_finds_its_text() {
             if let Err(error) = context.eval(Source::from_bytes(&script)) {
                 panic!("{error} in {script}");
             }
-            context.run_jobs();
+            context.run_jobs().unwrap();
             let out = context.eval(Source::from_bytes("out")).unwrap();
             let out = out.to_string(context).unwrap().to_std_string_escaped();
             assert_eq!(out, "g.patch is not a function", "{script}");
