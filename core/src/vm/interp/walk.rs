@@ -262,9 +262,7 @@ fn failed(cx: &mut Cx<'_>, walk: &Walk, Throw(thrown): Throw) -> Result<Returned
     if cx.heap.vm.interrupted {
         return Ok(Returned::Exit(Err(unwind_uncatchable(cx, thrown))));
     }
-    // An error here has already left the entry frame.
-    Ok(unwind_catchable(cx, thrown, walk.return_pc as usize)
-        .unwrap_or_else(|throw| Returned::Exit(Err(throw))))
+    Ok(unwind_catchable(cx, thrown, walk.return_pc as usize))
 }
 
 /// Uses what the callback returned for the element of the last step: the

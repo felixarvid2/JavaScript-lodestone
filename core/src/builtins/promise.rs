@@ -138,14 +138,7 @@ pub(super) fn then(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let (on_fulfilled, on_rejected) = (site.arg(cx, 0), site.arg(cx, 1));
     let constructor = species_constructor(cx, promise)?;
     let capability = jobs::then_capability(cx, constructor)?;
-    jobs::perform_then(
-        cx,
-        promise,
-        on_fulfilled,
-        on_rejected,
-        Some(capability),
-        Value::UNDEFINED,
-    )?;
+    jobs::perform_then(cx, promise, on_fulfilled, on_rejected, Some(capability))?;
     Ok(capability[0])
 }
 

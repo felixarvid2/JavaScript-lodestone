@@ -1347,7 +1347,6 @@ fn execute_async(cx: &mut Cx<'_>, module: ObjectId) -> Result<(), Throw> {
             Value::object(fulfilled),
             Value::object(rejected),
             None,
-            Value::UNDEFINED,
         )
     })();
     cx.heap.roots().truncate(mark);
@@ -1616,7 +1615,6 @@ pub(crate) fn module_import_job(cx: &mut Cx<'_>, site: CallSite) -> Result<Value
             Value::object(fulfilled),
             Value::object(rejected),
             None,
-            Value::UNDEFINED,
         )
     })();
     if let Err(Throw(thrown)) = outcome {
@@ -1660,7 +1658,6 @@ fn import_deferred(cx: &mut Cx<'_>, module: ObjectId, promise: ObjectId) -> Resu
             Value::object(fulfilled),
             Value::object(rejected),
             None,
-            Value::UNDEFINED,
         )?;
     }
     Ok(())

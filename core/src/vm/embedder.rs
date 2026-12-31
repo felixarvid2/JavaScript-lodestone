@@ -271,7 +271,6 @@ impl NativeCx<'_> {
                     on_fulfilled,
                     on_rejected,
                     Some(capability),
-                    Value::UNDEFINED,
                 )?;
                 Ok(capability[0].as_object().expect("a promise"))
             },

@@ -316,21 +316,8 @@ pub(super) fn await_value(cx: &mut Cx<'_>, value: Value) -> Result<(), Throw> {
 /// value)` and a reaction that resumes it. Runs before the frame is saved,
 /// so a throw here is catchable at the `await`.
 fn await_in(cx: &mut Cx<'_>, record: ObjectId, value: Value) -> Result<(), Throw> {
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
     let mark = cx.heap.roots().mark();
-    let result = (|| {
-        let promise = jobs::promise_resolve(cx, constructor, value)?;
-        cx.heap.roots().push(promise);
-        let promise = promise.as_object().expect("a promise");
-        jobs::perform_then(
-            cx,
-            promise,
-            Value::UNDEFINED,
-            Value::UNDEFINED,
-            None,
-            Value::object(record),
-        )
-    })();
+    let result = jobs::await_activation(cx, value, record);
     cx.heap.roots().truncate(mark);
     result
 }

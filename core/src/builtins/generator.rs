@@ -407,7 +407,6 @@ fn continuation(
         Value::object(on_fulfilled),
         on_rejected,
         Some(capability),
-        Value::UNDEFINED,
     )?;
     Ok(capability[0])
 }

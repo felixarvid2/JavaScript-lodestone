@@ -2,12 +2,11 @@
 //! operations over the suspension of `vm::suspend`.
 //!
 //! The record's second slot is the queue: an object whose internal slots
-//! hold five values per request (kind, value, and the capability's promise,
-//! resolve and reject). The compiler already awaits a yielded value, a
-//! returned value and the value of a `return` resumption in bytecode, so the
+//! hold four values per request: kind, value, the promise it returned, and
+//! `%Promise%` of the realm it settles in (in place of a capability's
+//! functions, which nothing else would see). The compiler already
+//! awaits a yielded value, a returned value and the value of a `return` resumption in bytecode, so the
 //! driver only completes requests and drains the queue.
-
-use alloc::vec::Vec;
 
 use super::error;
 use super::iter;
@@ -22,7 +21,7 @@ use crate::value::{ObjectId, Value};
 const NEXT: i32 = 0;
 const RETURN: i32 = 1;
 const THROW: i32 = 2;
-const REQUEST: usize = 5;
+const REQUEST: usize = 4;
 
 /// The spec's `draining-queue`: the body has finished, and the queue's
 /// requests are being settled or a `return` request's value awaited
@@ -74,23 +73,25 @@ fn complete_step(
         .internal_slot(generator, 1)
         .as_object()
         .expect("a queue");
-    let request: Vec<Value> = cx.heap.internal_mut(queue).slots.drain(..REQUEST).collect();
-    for &value in &request {
-        root(cx, value);
-    }
+    let slots = &mut cx.heap.internal_mut(queue).slots;
+    let (promise, constructor) = (slots[2], slots[3]);
+    slots.drain(..REQUEST);
+    root(cx, promise);
+    let promise = promise.as_object().expect("a promise");
+    let constructor = constructor.as_object().expect("a constructor");
+    let realm = cx.heap.function_record(constructor).realm;
     match outcome {
         Ok(value) => {
             let result = iter::result_object(cx, value, done)?;
             root(cx, result);
-            super::call(cx, request[3], Value::UNDEFINED, &[result])?;
+            cx.in_realm(realm, |cx| jobs::resolve_promise(cx, promise, result))
         }
         Err(Throw(reason)) if super::error::catchable(cx) => {
-            root(cx, reason);
-            super::call(cx, request[4], Value::UNDEFINED, &[reason])?;
+            cx.in_realm(realm, |cx| jobs::reject_promise(cx, promise, reason));
+            Ok(())
         }
-        Err(throw) => return Err(throw),
+        Err(throw) => Err(throw),
     }
-    Ok(())
 }
 
 /// `AsyncGeneratorResume` with the first request's completion.
@@ -159,19 +160,8 @@ fn drain(cx: &mut Cx<'_>, generator: ObjectId) -> Result<(), Throw> {
 /// `AsyncGeneratorAwaitReturn`: awaits the value of the first (a `return`)
 /// request before completing it.
 fn await_return(cx: &mut Cx<'_>, generator: ObjectId, value: Value) -> Result<(), Throw> {
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
-    match jobs::promise_resolve(cx, constructor, value) {
-        Ok(promise) => {
-            root(cx, promise);
-            jobs::perform_then(
-                cx,
-                promise.as_object().expect("a promise"),
-                Value::UNDEFINED,
-                Value::UNDEFINED,
-                None,
-                Value::object(generator),
-            )
-        }
+    match jobs::await_activation(cx, value, generator) {
+        Ok(()) => Ok(()),
         Err(throw) if super::error::catchable(cx) => {
             complete_step(cx, generator, Err(throw), true)?;
             drain(cx, generator)
@@ -203,8 +193,9 @@ pub(crate) fn resume_await(
 /// `AsyncGenerator.prototype.next`, `return` and `throw`: enqueue the
 /// request and resume a suspended generator.
 fn request(cx: &mut Cx<'_>, site: CallSite, kind: i32) -> Result<Value, Throw> {
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
-    let capability = jobs::new_capability(cx, constructor)?;
+    let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
+    let promise = jobs::new_promise(cx, prototype)?;
+    root(cx, Value::object(promise));
     let this = site.this(cx);
     let value = site.arg(cx, 0);
     let Some(generator) = this
@@ -212,9 +203,8 @@ fn request(cx: &mut Cx<'_>, site: CallSite, kind: i32) -> Result<Value, Throw> {
         .filter(|&object| cx.heap.internal_tag(object) == InternalTag::AsyncGenerator)
     else {
         let error = error::type_error(cx, "not an AsyncGenerator object");
-        root(cx, error.0);
-        super::call(cx, capability[2], Value::UNDEFINED, &[error.0])?;
-        return Ok(capability[0]);
+        jobs::reject_promise(cx, promise, error.0);
+        return Ok(Value::object(promise));
     };
     let mut state = suspend::state(cx, generator);
     if kind == THROW && state == START {
@@ -223,21 +213,20 @@ fn request(cx: &mut Cx<'_>, site: CallSite, kind: i32) -> Result<Value, Throw> {
     }
     if state == COMPLETED && kind != RETURN {
         if kind == THROW {
-            super::call(cx, capability[2], Value::UNDEFINED, &[value])?;
+            jobs::reject_promise(cx, promise, value);
         } else {
             let result = iter::result_object(cx, Value::UNDEFINED, true)?;
             root(cx, result);
-            super::call(cx, capability[1], Value::UNDEFINED, &[result])?;
+            jobs::resolve_promise(cx, promise, result)?;
         }
-        return Ok(capability[0]);
+        return Ok(Value::object(promise));
     }
     let queue = queue(cx, generator)?;
     let request = [
         Value::int32(kind),
         value,
-        capability[0],
-        capability[1],
-        capability[2],
+        Value::object(promise),
+        Value::object(cx.realm.intrinsic(Intrinsic::Promise)),
     ];
     cx.heap
         .extend_internal_slots(queue, &request)
@@ -255,7 +244,7 @@ fn request(cx: &mut Cx<'_>, site: CallSite, kind: i32) -> Result<Value, Throw> {
         START | YIELD if queue_len(cx, generator) == 1 => resume_with_request(cx, generator)?,
         _ => {}
     }
-    Ok(capability[0])
+    Ok(Value::object(promise))
 }
 
 pub(crate) fn next(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {

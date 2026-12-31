@@ -547,6 +547,11 @@ fn rare_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn) -> Resul
     let base = frame.base as usize;
     let reg = |cx: &Cx<'_>, register: u8| cx.heap.vm.registers[base + register as usize];
     let (register, value) = match insn.op {
+        Opcode::AsyncStart => {
+            let frame = cx.heap.vm.frames.last_mut().expect("the async frame");
+            frame.flags |= frame_flags::ASYNC;
+            return Ok(());
+        }
         Opcode::DefineGetter | Opcode::DefineSetter => {
             let object = reg(cx, insn.a).as_object().expect("a literal object");
             let function = reg(cx, insn.b);
@@ -2956,7 +2961,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                 Called::Value(value) => set!($dispatch, $insn.a, value),
                 Called::Threw(throw) => Err(throw),
                 Called::Exit(value) => return value,
-                Called::Resume(resume) => break $restore resume,
+                Called::Resume(resume) => break $restore Returned::Resume(resume),
             }
         }};
     }
@@ -2966,7 +2971,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
         // locally so their inputs can be decoded together.
         let insn = &code[pc];
         pc += 1;
-        let resume = 'restore: {
+        let returned = 'restore: {
             let outcome: Result<(), Throw> = 'op: {
                 match insn.op {
                     Opcode::Nop => continue 'dispatch,
@@ -3629,7 +3634,8 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
 
                     // ---- rare forms, out of line ----
-                    Opcode::DefineGetter
+                    Opcode::AsyncStart
+                    | Opcode::DefineGetter
                     | Opcode::DefineSetter
                     | Opcode::DefineField
                     | Opcode::DefineElem
@@ -3889,7 +3895,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             };
                             if caller.unit.is_dynamic() | held.is_some() {
                                 vm.frames.truncate(vm.frames.len() - 1);
-                                break 'restore resume;
+                                break 'restore Returned::Resume(resume);
                             }
                             unit = cx.static_code.get(caller.unit);
                             code = &unit.code;
@@ -3908,16 +3914,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             regs[resume.dst as usize - base] = resume.value;
                             continue 'dispatch;
                         }
-                        match finish_return(cx, value) {
-                            Ok(Returned::Exit(value)) => return value,
-                            Ok(Returned::Resume(resume)) => break 'restore resume,
-                            Err(throw) => Err(throw),
-                        }
-                    }
-                    Opcode::AsyncStart => {
-                        let frames = &mut cx.heap.vm.frames;
-                        frames.last_mut().expect("a frame").flags |= frame_flags::ASYNC;
-                        Ok(())
+                        break 'restore return_slow(cx, value, unit, pc);
                     }
                     Opcode::Throw => Err(Throw(reg!(insn.a))),
 
@@ -3928,11 +3925,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::YieldStar
                     | Opcode::Await => {
                         let frame = current_frame!();
-                        match suspend_op(cx, &frame, unit, *insn, pc) {
-                            Ok(Returned::Exit(value)) => return value,
-                            Ok(Returned::Resume(resume)) => break 'restore resume,
-                            Err(throw) => Err(throw),
-                        }
+                        break 'restore suspend_op(cx, &frame, unit, *insn, pc);
                     }
                 }
             };
@@ -3944,37 +3937,40 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
             };
             // The helpers take the next instruction: the loop would keep this
             // one's index in a stack slot for every instruction it runs.
-            // Place the fault before unwinding removes any backtrace frames.
-            error::place_frame(cx, thrown, unit, pc as u32);
-            if cx.heap.vm.interrupted {
-                return Err(unwind_uncatchable(cx, thrown));
-            }
-            match unwind_catchable(cx, thrown, pc)? {
-                Returned::Exit(value) => return value,
-                Returned::Resume(resume) => break 'restore resume,
-            }
+            break 'restore unwind(cx, thrown, unit, pc);
         };
+        match returned {
+            Returned::Exit(value) => return value,
+            Returned::Resume(resume) => {
+                cx.heap.vm.registers[resume.dst as usize] = resume.value;
+                pc = resume.pc as usize;
+            }
+        }
         load_frame!();
-        cx.heap.vm.registers[resume.dst as usize] = resume.value;
-        pc = resume.pc as usize;
         regs = window!();
     }
 }
 
+/// The instruction of `unit` before `next` threw: what the loop does then.
+#[cold]
+#[inline(never)]
+fn unwind(cx: &mut Cx<'_>, thrown: Value, unit: &CodeUnit, next: usize) -> Returned {
+    // Place the fault before unwinding removes any backtrace frames.
+    error::place_frame(cx, thrown, unit, next as u32);
+    if cx.heap.vm.interrupted {
+        return Returned::Exit(Err(unwind_uncatchable(cx, thrown)));
+    }
+    unwind_catchable(cx, thrown, next)
+}
+
 /// Enters the getter that the instruction before `next` left; one that cannot be entered unwinds.
 #[inline(never)]
-fn getter_or_unwind(cx: &mut Cx<'_>, next: usize) -> Result<Returned, Throw> {
+fn getter_or_unwind(cx: &mut Cx<'_>, next: usize) -> Returned {
     let id = top_frame(&cx.heap.vm.frames).unit;
     let unit = cx.unit(id);
     match enter_getter(cx, unit.code[next - 1].a, next) {
-        Ok(resume) => Ok(Returned::Resume(resume)),
-        Err(Throw(thrown)) => {
-            error::place_frame(cx, thrown, &unit, next as u32);
-            if cx.heap.vm.interrupted {
-                return Err(unwind_uncatchable(cx, thrown));
-            }
-            unwind_catchable(cx, thrown, next)
-        }
+        Ok(resume) => Returned::Resume(resume),
+        Err(Throw(thrown)) => unwind(cx, thrown, &unit, next),
     }
 }
 
@@ -3985,11 +3981,7 @@ fn getter_or_unwind(cx: &mut Cx<'_>, next: usize) -> Result<Returned, Throw> {
 /// to enter ([`getter_value`]): here, so that the loop has no code for it.
 #[cold]
 #[inline(never)]
-fn unwind_catchable(
-    cx: &mut Cx<'_>,
-    mut thrown: Value,
-    mut next: usize,
-) -> Result<Returned, Throw> {
+fn unwind_catchable(cx: &mut Cx<'_>, mut thrown: Value, mut next: usize) -> Returned {
     if thrown.is_empty() {
         return getter_or_unwind(cx, next);
     }
@@ -4002,23 +3994,23 @@ fn unwind_catchable(
             .iter()
             .find(|handler| handler.start as usize <= at && at < handler.end as usize)
         {
-            return Ok(Returned::Resume(Resume {
+            return Returned::Resume(Resume {
                 pc: handler.target,
                 dst: frame.base + u32::from(handler.register),
                 value: thrown,
-            }));
+            });
         }
         if frame.flags & frame_flags::ASYNC != 0 {
             match finish_async(cx, Err(Throw(thrown))) {
-                Ok(returned) => return Ok(returned),
+                Ok(returned) => return returned,
                 // No room for the promise: the call itself throws.
                 Err(Throw(error)) if error::catchable(cx) => thrown = error,
-                Err(Throw(error)) => return Err(unwind_uncatchable(cx, error)),
+                Err(Throw(error)) => return Returned::Exit(Err(unwind_uncatchable(cx, error))),
             }
         }
         let done = cx.heap.vm.frames.pop().expect("an unwinding frame");
         if done.flags & frame_flags::ENTRY != 0 {
-            return Err(Throw(thrown));
+            return Returned::Exit(Err(Throw(thrown)));
         }
         if done.flags & frame_flags::WALK != 0 {
             walk::end(cx);
@@ -4481,17 +4473,11 @@ fn enter_compiled_pinned(
 /// and every later `Await` leave the nested loop of the resumption (their
 /// frame is its entry frame).
 #[inline(never)]
-fn suspend_op(
-    cx: &mut Cx<'_>,
-    frame: &Frame,
-    unit: &CodeUnit,
-    insn: Insn,
-    pc: usize,
-) -> Result<Returned, Throw> {
+fn suspend_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn, pc: usize) -> Returned {
     let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
     let result = suspension(cx, frame, unit, insn, pc);
     cx.site_pc = outer;
-    result
+    result.unwrap_or_else(|Throw(thrown)| unwind(cx, thrown, unit, pc))
 }
 
 fn suspension(
@@ -4546,6 +4532,12 @@ fn suspension(
             finish_return(cx, Value::UNDEFINED)
         }
     }
+}
+
+/// [`finish_return`] for the loop, in `unit` before `pc`.
+#[inline(never)]
+fn return_slow(cx: &mut Cx<'_>, value: Value, unit: &CodeUnit, pc: usize) -> Returned {
+    finish_return(cx, value).unwrap_or_else(|Throw(thrown)| unwind(cx, thrown, unit, pc))
 }
 
 /// Pops the returning frame (and the frames a tail call returns through),

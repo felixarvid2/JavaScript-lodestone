@@ -398,7 +398,6 @@ pub(super) fn async_iterator_dispose(cx: &mut Cx<'_>, site: CallSite) -> Result<
             Value::object(done),
             Value::UNDEFINED,
             Some(capability),
-            Value::UNDEFINED,
         )
     })();
     if let Err(Throw(thrown)) = outcome {
