@@ -513,6 +513,14 @@ fn raise_top(cx: &mut Cx<'_>, end: u32) {
     cx.heap.vm.top = end;
 }
 
+/// [`raise_top`] for the frame on top.
+#[inline(never)]
+fn restore_roots(cx: &mut Cx<'_>) {
+    let frame = top_frame(&cx.heap.vm.frames);
+    let end = frame_end(&frame, &cx.unit(frame.unit));
+    raise_top(cx, end);
+}
+
 #[inline(never)]
 fn clear_registers(cx: &mut Cx<'_>, range: core::ops::Range<usize>) {
     cx.heap.vm.registers[range].fill(Value::UNDEFINED);
@@ -2861,17 +2869,6 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
             top_frame(&cx.heap.vm.frames)
         };
     }
-    macro_rules! load_frame {
-        () => {{
-            let caller = current_frame!();
-            set_unit!(caller.unit);
-            code = &unit.code;
-            base = caller.base as usize;
-            ic_base = unit.active_ic_base();
-            captures = NONE;
-            raise_top(cx, frame_end(&caller, unit));
-        }};
-    }
     // Writes a value computed from the heap, then continues.
     macro_rules! set {
         ($label:lifetime, $register:expr, $value:expr) => {{
@@ -3932,8 +3929,7 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     | Opcode::Yield
                     | Opcode::YieldStar
                     | Opcode::Await => {
-                        let frame = current_frame!();
-                        break 'restore suspend_op(cx, &frame, unit, *insn, pc);
+                        break 'restore suspend_op(cx, unit, *insn, pc);
                     }
                 }
             };
@@ -3950,11 +3946,18 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
         match returned {
             Returned::Exit(value) => return value,
             Returned::Resume(resume) => {
+                // First: the value's register may be among those it clears.
+                restore_roots(cx);
                 cx.heap.vm.registers[resume.dst as usize] = resume.value;
                 pc = resume.pc as usize;
             }
         }
-        load_frame!();
+        let caller = current_frame!();
+        set_unit!(caller.unit);
+        code = &unit.code;
+        base = caller.base as usize;
+        ic_base = unit.active_ic_base();
+        captures = NONE;
         regs = window!();
     }
 }
@@ -4481,9 +4484,10 @@ fn enter_compiled_pinned(
 /// and every later `Await` leave the nested loop of the resumption (their
 /// frame is its entry frame).
 #[inline(never)]
-fn suspend_op(cx: &mut Cx<'_>, frame: &Frame, unit: &CodeUnit, insn: Insn, pc: usize) -> Returned {
+fn suspend_op(cx: &mut Cx<'_>, unit: &CodeUnit, insn: Insn, pc: usize) -> Returned {
+    let frame = top_frame(&cx.heap.vm.frames);
     let outer = core::mem::replace(&mut cx.site_pc, pc as u32);
-    let result = suspension(cx, frame, unit, insn, pc);
+    let result = suspension(cx, &frame, unit, insn, pc);
     cx.site_pc = outer;
     result.unwrap_or_else(|Throw(thrown)| unwind(cx, thrown, unit, pc))
 }
